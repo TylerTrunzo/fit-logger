@@ -1,0 +1,272 @@
+package com.fitlogger.obd.record
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class TripSummarizerTest {
+    private val ecu = "18DAF10E"
+
+    /** Builds time-ordered synthetic samples; [at] is in seconds. */
+    private class Samples {
+        val list = mutableListOf<Sample>()
+        fun at(sec: Double, key: String, v: Double?, source: String = "18DAF10E") {
+            list += Sample((sec * 1000).toLong(), source, key, v, if (v == null) "FF" else null)
+        }
+    }
+
+    private fun build(block: Samples.() -> Unit) = Samples().apply(block).list
+
+    private fun summarize(
+        samples: List<Sample>,
+        endSec: Double = 200.0,
+        once: List<OncePerTripRecord> = emptyList(),
+        events: List<TripEvent> = emptyList(),
+        closeReason: String? = null,
+    ) = TripSummarizer.summarize(0, (endSec * 1000).toLong(), samples.asSequence(), once, events, closeReason)
+
+    /** Steps of [stepSec] from [fromSec] (inclusive) to [toSec] (inclusive). */
+    private fun steps(fromSec: Double, toSec: Double, stepSec: Double = 0.5): List<Double> {
+        val n = Math.round((toSec - fromSec) / stepSec).toInt()
+        return (0..n).map { fromSec + it * stepSec }
+    }
+
+    @Test fun distanceIntegratesSpeed() {
+        val s = build { steps(0.0, 100.0).forEach { at(it, "speed", 36.0) } }
+        assertEquals(1.0, summarize(s).numbers["distance_km"]!!, 0.01)
+    }
+
+    @Test fun gapNotIntegrated() {
+        val s = build {
+            steps(0.0, 50.0).forEach { at(it, "speed", 36.0) }
+            steps(70.0, 120.0).forEach { at(it, "speed", 36.0) } // 20 s gap between 50 and 70
+        }
+        assertEquals(1.0, summarize(s).numbers["distance_km"]!!, 0.01)
+    }
+
+    @Test fun warmupNullWhenNeverWarm() {
+        val s = build { steps(0.0, 60.0, 1.0).forEach { at(it, "coolant_1", 40.0 + it / 2) } } // max 70 °C
+        val n = summarize(s).numbers
+        assertNull(n["warmup_s"])
+        assertEquals(40.0, n["coolant_start_c"])
+        assertEquals(70.0, n["coolant_end_c"])
+    }
+
+    @Test fun warmupReached() {
+        val s = build { steps(0.0, 100.0, 1.0).forEach { at(it, "coolant_1", 40.0 + it / 2) } } // 80 °C at 80 s
+        assertEquals(80.0, summarize(s).numbers["warmup_s"]!!, 1e-9)
+    }
+
+    @Test fun idleVsMoving() {
+        val s = build {
+            steps(0.0, 30.0).forEach { at(it, "rpm", 800.0); at(it, "speed", 0.0) }
+            steps(30.5, 90.0).forEach { at(it, "rpm", 2000.0); at(it, "speed", 50.0) }
+        }
+        val n = summarize(s).numbers
+        assertEquals(30.5, n["idle_s"]!!, 0.01) // the 30.0 → 30.5 interval starts at speed 0
+        assertEquals(59.5, n["moving_s"]!!, 0.01)
+        assertEquals(50.0, n["speed_moving_avg_kmh"]!!, 1e-9)
+        assertEquals(0.0, n["speed_min_kmh"])
+        assertEquals(50.0, n["speed_max_kmh"])
+        assertEquals(90.0, n["engine_on_s"]!!, 0.01)
+    }
+
+    private fun fuelTrip(status: Double, lambda: Double) = build {
+        steps(0.0, 147.0).forEach {
+            at(it, "fuel_system_1_status", status)
+            at(it, "commanded_lambda", lambda)
+            at(it, "maf_a", 10.0)
+        }
+    }
+
+    @Test fun fuelFromMaf() {
+        val n = summarize(fuelTrip(2.0, 1.0)).numbers
+        assertEquals(0.1342, n["fuel_used_est_l"]!!, 0.001)
+        assertEquals(0.0, n["fuel_est_lambda_missing_s"])
+    }
+
+    @Test fun fuelCutIsZero() = assertEquals(0.0, summarize(fuelTrip(4.0, 1.0)).numbers["fuel_used_est_l"]!!, 1e-9)
+
+    @Test fun enrichmentUsesLambda() =
+        assertEquals(0.1579, summarize(fuelTrip(4.0, 0.85)).numbers["fuel_used_est_l"]!!, 0.001)
+
+    @Test fun fuelLambdaMissingCounted() {
+        val s = build { steps(0.0, 147.0).forEach { at(it, "fuel_system_1_status", 2.0); at(it, "maf_a", 10.0) } }
+        val n = summarize(s).numbers
+        assertEquals(0.1342, n["fuel_used_est_l"]!!, 0.001)
+        assertEquals(147.0, n["fuel_est_lambda_missing_s"]!!, 0.01)
+    }
+
+    @Test fun warmTrimsOnlyWhenWarm() {
+        val s = build {
+            steps(0.0, 20.0, 1.0).forEach {
+                at(it, "coolant_1", if (it <= 9.0) 65.0 else 75.0)
+                at(it, "rpm", 800.0)
+                at(it, "stft_b1", if (it <= 9.0) -5.0 else 1.0)
+            }
+        }
+        val n = summarize(s).numbers
+        assertEquals(1.0, n["warm_stft_avg"]!!, 1e-9)
+        assertEquals(1.0, n["warm_stft_min"])
+        assertEquals(1.0, n["warm_stft_max"])
+        assertEquals((-5.0 * 10 + 1.0 * 11) / 21, n["stft_avg"]!!, 1e-9)
+    }
+
+    @Test fun warmNeedsFreshCoolant() {
+        val s = build {
+            at(0.0, "coolant_1", 75.0)
+            steps(0.0, 11.0).forEach { at(it, "rpm", 800.0) }
+            at(11.0, "stft_b1", 2.0) // coolant last read 11 s ago
+        }
+        val n = summarize(s).numbers
+        assertNull(n["warm_stft_avg"])
+        assertEquals(2.0, n["stft_avg"])
+    }
+
+    @Test fun runningVoltage() {
+        val s = build {
+            at(0.0, "rpm", 0.0)
+            at(0.5, "adapter_voltage", 12.4, "ADAPTER")
+            at(1.0, "rpm", 800.0)
+            at(1.5, "adapter_voltage", 14.1, "ADAPTER")
+            at(2.0, "rpm", 800.0)
+            at(2.5, "adapter_voltage", 10.8, "ADAPTER")
+        }
+        val n = summarize(s).numbers
+        assertEquals(10.8, n["running_voltage_min"])
+        assertEquals(1.0, n["running_samples_below_11v"])
+        assertEquals(12.4, n["adapter_voltage_before_start"])
+        assertEquals(10.8, n["adapter_voltage_min"])
+        assertEquals(14.1, n["adapter_voltage_max"])
+    }
+
+    @Test fun economyNullUnderHalfKm() {
+        val s = build {
+            steps(0.0, 40.0).forEach { at(it, "speed", 36.0); at(it, "maf_a", 10.0) } // 0.4 km
+        }
+        val n = summarize(s).numbers
+        assertEquals(0.4, n["distance_km"]!!, 0.01)
+        assertTrue(n["fuel_used_est_l"]!! > 0)
+        assertNull(n["economy_est_l_per_100km"])
+    }
+
+    @Test fun economyComputed() {
+        val s = build { steps(0.0, 100.0).forEach { at(it, "speed", 36.0); at(it, "maf_a", 14.7) } } // 1 km, 100 g
+        assertEquals(100.0 / 745 * 100, summarize(s).numbers["economy_est_l_per_100km"]!!, 0.01)
+    }
+
+    @Test fun absentChannelIsNull() {
+        val s = build {
+            steps(0.0, 10.0).forEach { at(it, "rpm", 800.0) }
+            at(5.0, "maf_a", null) // raw only: ignored
+        }
+        val r = summarize(s)
+        for (k in listOf(
+            "distance_km", "gps_distance_km", "speed_avg_kmh", "maf_avg_gs", "fuel_used_est_l", "coolant_start_c",
+            "warmup_s", "dtc_count", "catalyst_temp_max_c", "running_voltage_min", "running_samples_below_11v",
+            "adapter_voltage_before_start", "economy_est_l_per_100km", "fuel_est_lambda_missing_s", "moving_s",
+        )) assertNull(r.numbers[k], k)
+        assertEquals(800.0, r.numbers["rpm_avg"])
+        assertNull(r.texts["dtc_codes"])
+        assertNull(r.texts["readiness"])
+        assertEquals("No scan (ECU did not answer)", r.texts["dtc_scan_status"])
+        assertEquals(21.0 / 200.0, r.numbers["values_per_s"]!!, 1e-9)
+    }
+
+    @Test fun dtcTexts() {
+        val once = listOf(
+            OncePerTripRecord(1, "readiness", "mil", "1"),
+            OncePerTripRecord(1, "readiness", "dtc_count", "1"),
+            OncePerTripRecord(1, "readiness", "raw", "81076500"),
+            OncePerTripRecord(2, "dtc_stored", "P0301", "trip_start"),
+            OncePerTripRecord(3, "dtc_pending", "P0301", "trip_start"),
+            OncePerTripRecord(3, "dtc_pending", "P0420", "trip_start"),
+            OncePerTripRecord(4, "dtc_permanent", "none", "trip_start"),
+        )
+        val r = summarize(emptyList(), once = once)
+        assertEquals("P0301 (stored), P0301 (pending), P0420 (pending)", r.texts["dtc_codes"])
+        assertEquals("Full scan at trip start: stored, pending, permanent", r.texts["dtc_scan_status"])
+        assertEquals("81076500", r.texts["readiness"])
+        assertEquals(2.0, r.numbers["dtc_count"])
+    }
+
+    @Test fun dtcNoneAndPartialScan() {
+        val once = listOf(
+            OncePerTripRecord(2, "dtc_stored", "none", "trip_start"),
+            OncePerTripRecord(3, "dtc_pending", "none", "trip_start"),
+        )
+        val r = summarize(emptyList(), once = once)
+        assertEquals("none", r.texts["dtc_codes"])
+        assertEquals("Partial scan at trip start: stored, pending", r.texts["dtc_scan_status"])
+        assertEquals(0.0, r.numbers["dtc_count"])
+    }
+
+    @Test fun flags() {
+        val s = build {
+            steps(0.0, 20.0).forEach { at(it, "rpm", 800.0) }
+            steps(60.0, 70.0).forEach { at(it, "rpm", 800.0) } // one 40 s gap
+        }
+        val r = summarize(s, events = listOf(TripEvent(0, "unlogged_driving", "12.5")))
+        assertEquals("short trip; 1 gaps > 30 s; unlogged driving 12.5 km before this trip; GPS: no fix", r.texts["flags"])
+        assertEquals(1.0, r.numbers["gap_count"])
+        assertEquals(40.0, r.numbers["longest_gap_s"]!!, 1e-9)
+        assertEquals(30.0, r.numbers["engine_on_s"]!!, 0.01)
+    }
+
+    @Test fun interruptedFromAppRestart() {
+        val r = summarize(gpsAndEngine(), events = listOf(TripEvent(5, "app_restart", "")))
+        assertEquals("interrupted", r.texts["flags"])
+    }
+
+    @Test fun interruptedFromCloseReason() {
+        assertEquals("interrupted", summarize(gpsAndEngine(), closeReason = "interrupted").texts["flags"])
+        assertNull(summarize(gpsAndEngine(), closeReason = "engine_off").texts["flags"])
+    }
+
+    private fun gpsAndEngine() = (gpsTrip() + longEngine()).sortedBy { it.tMs }
+
+    private fun longEngine() = build { steps(0.0, 100.0).forEach { at(it, "rpm", 800.0) } }
+
+    /** Due north along a meridian: 0.0001° latitude ≈ 11.12 m per second, accuracy 5 m (one 40 m fix ignored). */
+    private fun gpsTrip() = build {
+        steps(0.0, 100.0, 1.0).forEach {
+            at(it, "gps_lat", 45.0 + it * 0.0001, "GPS")
+            at(it, "gps_lon", 20.0, "GPS")
+            at(it, "gps_accuracy_m", if (it == 50.0) 40.0 else 5.0, "GPS")
+        }
+    }
+
+    @Test fun gpsDistance() {
+        val n = summarize(gpsTrip()).numbers
+        assertEquals(1.112, n["gps_distance_km"]!!, 0.005)
+    }
+
+    @Test fun gpsGapSkipped() {
+        // 40..49 s missing and the 50 s fix is inaccurate → 39 → 51 s (12 s) is skipped; 39 + 49 one-second steps remain
+        val s = gpsTrip().filter { it.tMs !in 40_000L..49_000L }
+        assertEquals(1.112 * 88 / 100, summarize(s).numbers["gps_distance_km"]!!, 0.005)
+    }
+
+    @Test fun plainStatistics() {
+        val s = build {
+            at(0.0, "engine_load", 10.0); at(1.0, "engine_load", 20.0); at(2.0, "engine_load", 60.0)
+            at(0.0, "iat_1", 20.0); at(1.0, "iat_1", 30.0)
+            at(0.0, "catalyst_temp_b1s1", 400.0); at(1.0, "catalyst_temp_b1s1", 650.0)
+            at(0.0, "fuel_level", 80.0); at(2.0, "fuel_level", 78.0)
+        }
+        val n = summarize(s).numbers
+        assertEquals(10.0, n["load_min"]); assertEquals(30.0, n["load_avg"]); assertEquals(60.0, n["load_max"])
+        assertEquals(25.0, n["iat_avg_c"]); assertEquals(30.0, n["iat_max_c"])
+        assertEquals(650.0, n["catalyst_temp_max_c"])
+        assertEquals(80.0, n["fuel_level_start"]); assertEquals(78.0, n["fuel_level_end"])
+        assertEquals(200.0, n["duration_s"])
+    }
+
+    @Test fun everyColumnDocumented() {
+        val r = summarize(gpsAndEngine())
+        assertEquals(TripSummarizer.columnDocs.keys.toList(), (r.numbers.keys + r.texts.keys).toList())
+        for (k in r.numbers.keys + r.texts.keys) assertTrue(TripSummarizer.columnDocs[k]!!.isNotBlank(), k)
+        assertTrue("fuel_est_lambda_missing_s" in r.numbers)
+    }
+}
