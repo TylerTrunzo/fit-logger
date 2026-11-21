@@ -107,7 +107,7 @@ class BluetoothSppTransport(private val device: BluetoothDevice, private val con
         }
         val registered = runCatching {
             ContextCompat.registerReceiver(
-                ctx, r, IntentFilter(BluetoothDevice.ACTION_ACL_DISCONNECTED), ContextCompat.RECEIVER_NOT_EXPORTED,
+                ctx, r, IntentFilter(BluetoothDevice.ACTION_ACL_DISCONNECTED), ContextCompat.RECEIVER_EXPORTED,
             )
         }.isSuccess
         if (registered) synchronized(this) { aclReceiver = r }

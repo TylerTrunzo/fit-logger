@@ -68,3 +68,14 @@ internal fun notificationContent(state: ServiceState, nowMs: Long): Notification
             else -> NotificationContent("Looking for adapter", connected = false)
         }
     }
+
+/**
+ * Foreground type masks to try, in order. Not yet in the foreground: [bt] plus [location] when fine location is
+ * granted, then [bt] alone. Already in the foreground with [current]: only [current] again, so a later start command
+ * never narrows a running service (e.g. dropping location mid-trip); if that fails the caller keeps its state.
+ */
+internal fun foregroundMasksToTry(current: Int?, fineLocationGranted: Boolean, bt: Int, location: Int): List<Int> = when {
+    current != null -> listOf(current)
+    fineLocationGranted -> listOf(bt or location, bt)
+    else -> listOf(bt)
+}

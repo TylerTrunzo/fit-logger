@@ -87,6 +87,8 @@ class TripService : Service() {
     private var session: Session? = null
     private var lastStartId = 0
     private var destroyed = false
+    /** Foreground service type mask in effect, or null while not in the foreground. */
+    private var foregroundMask: Int? = null
 
     @Volatile private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var lastNotified: NotificationContent? = null
@@ -456,33 +458,37 @@ class TripService : Service() {
             .build()
     }
 
-    /** startForeground with connectedDevice, plus location when fine location is granted. False if not allowed. */
+    /**
+     * startForeground with connectedDevice, plus location when fine location is granted. While already in the
+     * foreground it re-asserts the mask that worked and never narrows it (a failure keeps the running state).
+     * False if the service could not enter the foreground.
+     */
     private fun enterForeground(): Boolean {
         val content = notificationContent(_status.value, System.currentTimeMillis())
         val n = buildNotification(content, ongoing = true)
-        val bt = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+        val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val current = foregroundMask
+        var error: Exception? = null
+        for (mask in foregroundMasksToTry(current, fine, BT_TYPE, LOCATION_TYPE)) {
             try {
-                startForeground(NOTIFICATION_ID, n, bt or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                startForeground(NOTIFICATION_ID, n, mask)
+                foregroundMask = mask
                 lastNotified = content
                 return true
             } catch (e: Exception) {
-                // E.g. started from the background without background location: fall back to connectedDevice alone.
+                // E.g. started from the background without background location: try the next (narrower) mask.
+                error = e
             }
         }
-        return try {
-            startForeground(NOTIFICATION_ID, n, bt)
-            lastNotified = content
-            true
-        } catch (e: Exception) {
-            // SecurityException (missing permission) or ForegroundServiceStartNotAllowedException.
-            setError("foreground start not allowed: ${e.message ?: e.javaClass.simpleName}")
-            false
-        }
+        if (current != null) return true // still in the foreground with the mask it had
+        // SecurityException (missing permission) or ForegroundServiceStartNotAllowedException.
+        setError("foreground start not allowed: ${error?.message ?: error?.javaClass?.simpleName}")
+        return false
     }
 
     private fun removeNotification() {
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        foregroundMask = null
         runCatching { getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID) }
         lastNotified = null
     }
@@ -490,6 +496,7 @@ class TripService : Service() {
     /** Leaves a non-ongoing notice (with "Start logging now") after the service stops. */
     private fun showFinalNotification(text: String) {
         runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
+        foregroundMask = null
         runCatching {
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIFICATION_ID, buildNotification(NotificationContent(text, connected = false), ongoing = false))
@@ -590,6 +597,8 @@ class TripService : Service() {
         private const val FLUSH_TICK_MS = 500L
         private const val NOTIFY_MIN_GAP_MS = 5_000L
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 60 * 1000L
+        private const val BT_TYPE = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        private const val LOCATION_TYPE = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         private const val CHANNEL_ID = "trip"
         private const val NOTIFICATION_ID = 2
 

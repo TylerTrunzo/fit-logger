@@ -61,4 +61,23 @@ class TripServiceLogicTest {
         val paused = notificationContent(ServiceState(paused = true, recorder = RecorderStatus.Ended("paused")), 0)
         assertEquals(NotificationContent("Paused", connected = false), paused)
     }
+
+    @Test
+    fun firstStartTriesLocationThenBluetoothOnly() {
+        assertEquals(listOf(BT or LOC, BT), foregroundMasksToTry(null, fineLocationGranted = true, BT, LOC))
+        assertEquals(listOf(BT), foregroundMasksToTry(null, fineLocationGranted = false, BT, LOC))
+    }
+
+    @Test
+    fun runningServiceReassertsItsMaskAndNeverNarrows() {
+        assertEquals(listOf(BT or LOC), foregroundMasksToTry(BT or LOC, fineLocationGranted = true, BT, LOC))
+        // Even if location was revoked meanwhile, only the current mask is tried; a failure keeps it.
+        assertEquals(listOf(BT or LOC), foregroundMasksToTry(BT or LOC, fineLocationGranted = false, BT, LOC))
+        assertEquals(listOf(BT), foregroundMasksToTry(BT, fineLocationGranted = true, BT, LOC))
+    }
+
+    private companion object {
+        const val BT = 0x10
+        const val LOC = 0x08
+    }
 }
