@@ -55,6 +55,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.fitlogger.app.auto.registerAll
 import com.fitlogger.obd.CaptureStatus
 import com.fitlogger.obd.DiscoveryReport
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerAll(this) // hands-free start triggers; idempotent
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(), typography = LargeTypography) {
                 Surface(Modifier.fillMaxSize()) {

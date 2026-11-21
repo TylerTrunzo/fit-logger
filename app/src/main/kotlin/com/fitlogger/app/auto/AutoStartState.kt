@@ -1,0 +1,119 @@
+package com.fitlogger.app.auto
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Looper
+import com.fitlogger.app.TripService
+import com.fitlogger.app.data.RoomTripStore
+import com.fitlogger.obd.record.TripEvent
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+/**
+ * Loads [AutoState], runs one trigger through [AutoStartPolicy] and saves the result, all under one lock, so the
+ * short-lived receivers, the worker and [TripService] share one policy memory in SharedPreferences [PREFS].
+ *
+ * **Who owns the pause.** The pause lives in the keys [TripService] already uses: [TripService.PREF_PAUSED] and
+ * [TripService.PREF_PAUSED_AT_MS] (epoch ms). TripService writes them on `ACTION_PAUSE` and removes them on any
+ * START / PROBE / RESUME (logging `resumed`). The policy reads them as its `paused` / `pausedAtMs` on every load and
+ * is the only other writer: when one of its own rules ends a pause (leaving the vehicle, the car's Bluetooth
+ * disconnecting, 4 h passed) it removes the same keys, logs `resumed` with the rule, and refreshes
+ * [TripService.status]. The rest of the policy state (probing, connected, last attempt) is a small JSON under
+ * [PREF_STATE].
+ *
+ * **Connected / idle.** TripService calls [onConnected] when it has a link and [onIdle] when its session ends. Because
+ * a killed process never calls [onIdle], every external trigger first checks the live [TripService.status] of this
+ * process: if nothing runs there, a remembered probing / connected state is stale and is cleared.
+ */
+object AutoStartState {
+    const val PREFS = TripService.AUTO_PREFS
+    /** JSON: probing, connected, lastAttemptMs. */
+    const val PREF_STATE = "policy_state"
+    /** Why the last background start of TripService was refused (for the Live screen); removed after a start works. */
+    const val PREF_LAST_BLOCK = "last_block"
+    const val PREF_LAST_BLOCK_MS = "last_block_ms"
+    /** Address of the car's own Bluetooth (audio) device; empty or missing = the Bluetooth trigger is off. */
+    const val PREF_CAR_BT_ADDRESS = "car_bt_address"
+
+    private val lock = Any()
+    private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "auto-start-io").apply { isDaemon = true } }
+
+    fun onConnected(context: Context) {
+        apply(context, Trigger.AdapterConnected)
+    }
+
+    fun onIdle(context: Context) {
+        apply(context, Trigger.RecorderIdle)
+    }
+
+    /** Feeds [t] to the policy with the persisted state and saves the state it leaves. */
+    fun apply(context: Context, t: Trigger): Decision = synchronized(lock) {
+        val ctx = context.applicationContext
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val before = load(prefs)
+        val policy = AutoStartPolicy(System::currentTimeMillis, before)
+        val external = t != Trigger.AdapterConnected && t != Trigger.RecorderIdle
+        if (external && (before.probing || before.connected) && TripService.isIdle()) policy.on(Trigger.RecorderIdle)
+        val decision = policy.on(t)
+        save(ctx, prefs, before, policy.state, t)
+        decision
+    }
+
+    private fun load(prefs: SharedPreferences): AutoState {
+        val json = runCatching { JSONObject(prefs.getString(PREF_STATE, null) ?: "{}") }.getOrElse { JSONObject() }
+        return AutoState(
+            probing = json.optBoolean("probing", false),
+            connected = json.optBoolean("connected", false),
+            lastAttemptMs = if (json.has("lastAttemptMs")) json.optLong("lastAttemptMs") else null,
+            paused = prefs.getBoolean(TripService.PREF_PAUSED, false),
+            pausedAtMs = if (prefs.contains(TripService.PREF_PAUSED_AT_MS)) prefs.getLong(TripService.PREF_PAUSED_AT_MS, 0) else null,
+        )
+    }
+
+    private fun save(ctx: Context, prefs: SharedPreferences, before: AutoState, after: AutoState, t: Trigger) {
+        val json = JSONObject()
+            .put("probing", after.probing)
+            .put("connected", after.connected)
+        after.lastAttemptMs?.let { json.put("lastAttemptMs", it) }
+        val edit = prefs.edit().putString(PREF_STATE, json.toString())
+        val pauseEnded = before.paused && !after.paused
+        when {
+            after.paused && (!before.paused || after.pausedAtMs != before.pausedAtMs) -> edit
+                .putBoolean(TripService.PREF_PAUSED, true)
+                .putLong(TripService.PREF_PAUSED_AT_MS, after.pausedAtMs ?: System.currentTimeMillis())
+            pauseEnded -> edit.remove(TripService.PREF_PAUSED).remove(TripService.PREF_PAUSED_AT_MS)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) edit.apply() else edit.commit()
+        if (after.paused != before.paused) TripService.reloadPaused(ctx)
+        if (pauseEnded && t != Trigger.Resume) {
+            val why = when (t) {
+                Trigger.InVehicleExit -> "auto: left the vehicle"
+                Trigger.CarBtDisconnected -> "auto: car Bluetooth disconnected"
+                else -> "auto: paused for 4 h"
+            }
+            writeEvent(ctx, TripEvent(System.currentTimeMillis(), "resumed", why))
+        }
+    }
+
+    /** Records why a background start of TripService was refused: a `note` event (no trip) and [PREF_LAST_BLOCK]. */
+    fun recordBlocked(context: Context, reason: String) {
+        val ctx = context.applicationContext
+        val now = System.currentTimeMillis()
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(PREF_LAST_BLOCK, reason)
+            .putLong(PREF_LAST_BLOCK_MS, now)
+            .apply()
+        writeEvent(ctx, TripEvent(now, "note", "auto-start blocked: $reason"))
+    }
+
+    fun clearBlocked(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.contains(PREF_LAST_BLOCK)) prefs.edit().remove(PREF_LAST_BLOCK).remove(PREF_LAST_BLOCK_MS).apply()
+    }
+
+    /** Room refuses the main thread: write there via [io], elsewhere (a receiver's goAsync thread, the worker) inline. */
+    private fun writeEvent(ctx: Context, e: TripEvent) {
+        val write = { runCatching { RoomTripStore.get(ctx).insertEvent(null, e) } }
+        if (Looper.myLooper() == Looper.getMainLooper()) io.execute { write() } else write()
+    }
+}

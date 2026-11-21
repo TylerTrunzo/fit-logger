@@ -17,6 +17,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import com.fitlogger.app.auto.AutoStartState
 import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.TripCloser
@@ -206,6 +207,7 @@ class TripService : Service() {
     private fun onSessionFinished(s: Session) {
         if (destroyed || session !== s) return // superseded by a newer START, or the instance is gone
         session = null
+        runCatching { AutoStartState.onIdle(applicationContext) }
         if (s.endReason == PAUSED) showFinalNotification("Paused") else removeNotification()
         // Only stops when no command arrived after the last one handled; a queued START keeps the service.
         stopSelf(lastStartId)
@@ -235,6 +237,7 @@ class TripService : Service() {
             while (true) {
                 transport = t
                 s.phase = Phase.CONNECTED
+                runCatching { AutoStartState.onConnected(applicationContext) }
                 wall = newWallClock()
                 acquireWakeLock() // renews the timeout for each connection
                 val ended = runConnection(s, t, recSink, sink, gps, wall)
@@ -368,7 +371,7 @@ class TripService : Service() {
             setError("Bluetooth permission not granted", s.run)
             return null
         }
-        val address = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_DEVICE, null)
+        val address = getSharedPreferences(ADAPTER_PREFS, Context.MODE_PRIVATE).getString(PREF_DEVICE, null)
         if (address == null) {
             setError("no adapter selected", s.run)
             return null
@@ -528,6 +531,7 @@ class TripService : Service() {
         session?.let {
             if (it.endReason == null) it.endReason = STOPPED
             it.job.cancel()
+            runCatching { AutoStartState.onIdle(applicationContext) }
         }
         session = null
         scope.cancel()
@@ -577,14 +581,18 @@ class TripService : Service() {
         const val EXTRA_INTERVAL_MS = "intervalMs"
         const val EXTRA_ONLY_IF_PROBING = "onlyIfProbing"
 
-        /** SharedPreferences read by the auto-start policy: [PREF_PAUSED] and [PREF_PAUSED_AT_MS] (epoch ms). */
+        /**
+         * SharedPreferences shared with the auto-start policy: [PREF_PAUSED] and [PREF_PAUSED_AT_MS] (epoch ms) are the
+         * one pause state. This service sets them on PAUSE and clears them on START / PROBE / RESUME; the policy
+         * ([AutoStartState]) reads them and clears them when its own rules end a pause.
+         */
         const val AUTO_PREFS = "auto"
         const val PREF_PAUSED = "paused"
         const val PREF_PAUSED_AT_MS = "paused_at_ms"
 
         // Same file and key MainActivity stores the chosen adapter under.
-        private const val PREFS = "fitlogger"
-        private const val PREF_DEVICE = "device_address"
+        internal const val ADAPTER_PREFS = "fitlogger"
+        internal const val PREF_DEVICE = "device_address"
 
         private const val PAUSED = "paused"
         private const val STOPPED = "stopped"
@@ -610,5 +618,18 @@ class TripService : Service() {
 
         private val _status = MutableStateFlow(ServiceState())
         val status: StateFlow<ServiceState> = _status.asStateFlow()
+
+        /** True when no session runs in this process (not probing, no active connection). */
+        internal fun isIdle(): Boolean {
+            val st = _status.value
+            val r = st.recorder
+            return !st.probing && (r == null || r is RecorderStatus.Ended)
+        }
+
+        /** Re-reads the persisted pause into [status] after the auto-start policy changed it. */
+        internal fun reloadPaused(context: Context) {
+            val paused = context.getSharedPreferences(AUTO_PREFS, Context.MODE_PRIVATE).getBoolean(PREF_PAUSED, false)
+            _status.update { it.copy(paused = paused) }
+        }
     }
 }
