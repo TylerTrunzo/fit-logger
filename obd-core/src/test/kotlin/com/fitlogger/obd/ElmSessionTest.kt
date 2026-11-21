@@ -72,4 +72,28 @@ class ElmSessionTest {
         assertEquals("010C", sink.entries[0].text)
         assertEquals("7E8044" + "10C1AF8\r\r>", sink.entries.drop(1).joinToString("") { it.text })
     }
+
+    @Test fun lateReplyAfterTimeoutIsDiscarded() = runTest {
+        val fake = FakeAdapter(mapOf("010C" to listOf("7E80"), "010D" to listOf("7E803410D3C\r\r>")))
+        val sink = RecordingSink()
+        val session = ElmSession(fake, sink, { testScheduler.currentTime })
+        assertTrue(session.command("010C", timeoutMs = 500) is ElmResponse.Timeout)
+        fake.inject("44\r\r>") // the late remainder of the first reply
+        val r = session.command("010D")
+        assertEquals(listOf("7E803410D3C"), (r as ElmResponse.Lines).lines)
+        val texts = sink.entries.map { it.dir to it.text }
+        val noteIdx = texts.indexOf(Dir.NOTE to "late reply discarded")
+        assertTrue(noteIdx > 0)
+        assertEquals(Dir.RX to "44\r\r>", texts[noteIdx - 1])
+        assertEquals(Dir.TX to "010D", texts[noteIdx + 1])
+    }
+
+    @Test fun noLateReplyCostsAtMostWindow() = runTest {
+        val fake = FakeAdapter(mapOf("010C" to listOf("7E80"), "010D" to listOf("7E803410D3C\r\r>")))
+        val session = ElmSession(fake, NullSink, { 0L })
+        session.command("010C", timeoutMs = 500)
+        val t0 = testScheduler.currentTime
+        assertTrue(session.command("010D") is ElmResponse.Lines)
+        assertEquals(500L, testScheduler.currentTime - t0)
+    }
 }

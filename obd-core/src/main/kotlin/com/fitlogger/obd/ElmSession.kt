@@ -1,5 +1,7 @@
 package com.fitlogger.obd
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.time.Instant
@@ -13,16 +15,51 @@ class ElmSession(
     private val clock: () -> Long,
 ) {
     private val start = clock()
+    private val lock = Mutex()
+    private var lastTimedOut = false
 
     private fun note(dir: Dir, text: String) {
         val now = clock()
         sink.record(TranscriptEntry(now - start, Instant.ofEpochMilli(now).toString(), dir, text))
     }
 
-    suspend fun command(cmd: String, timeoutMs: Long = 2000): ElmResponse {
+    /** Serialized: concurrent callers queue, so commands and replies never interleave. */
+    suspend fun command(cmd: String, timeoutMs: Long = 2000): ElmResponse = lock.withLock { send(cmd, timeoutMs) }
+
+    /** After a timeout the adapter may still answer; read and drop that late reply so it is not taken for the next one. */
+    private suspend fun discardLateReply() {
+        val buf = ByteArray(256)
+        var seen = false
+        var closed = false
+        withTimeoutOrNull(LATE_REPLY_WINDOW_MS) {
+            var gotPrompt = false
+            while (!gotPrompt) {
+                val n = transport.read(buf)
+                if (n < 0) {
+                    closed = true
+                    return@withTimeoutOrNull
+                }
+                val chunk = String(buf, 0, n, Charsets.ISO_8859_1)
+                note(Dir.RX, chunk)
+                seen = true
+                gotPrompt = chunk.contains('>')
+            }
+        }
+        if (seen) note(Dir.NOTE, "late reply discarded")
+        if (closed) {
+            note(Dir.NOTE, "transport closed")
+            throw IOException("Transport closed while discarding a late reply")
+        }
+    }
+
+    private suspend fun send(cmd: String, timeoutMs: Long): ElmResponse {
         val normalized = cmd.replace(" ", "").uppercase()
         requireAllowed(cmd, normalized)
 
+        if (lastTimedOut) {
+            lastTimedOut = false
+            discardLateReply()
+        }
         note(Dir.TX, cmd)
         transport.write((cmd + "\r").toByteArray(Charsets.ISO_8859_1))
 
@@ -47,6 +84,7 @@ class ElmSession(
         }
         if (done == null) {
             note(Dir.NOTE, "timeout after ${timeoutMs}ms")
+            lastTimedOut = true
             return ElmResponse.Timeout(raw.toString())
         }
         return classify(raw.toString(), normalized)
@@ -92,6 +130,7 @@ class ElmSession(
     }
 
     private companion object {
+        const val LATE_REPLY_WINDOW_MS = 500L
         val SAFE_CHARS: Set<Char> = (('0'..'9') + ('A'..'Z') + ('a'..'z') + " ?<>.,=:".toList()).toSet()
         val ALLOWED_MODES = setOf("01", "03", "06", "07", "09", "0A")
     }

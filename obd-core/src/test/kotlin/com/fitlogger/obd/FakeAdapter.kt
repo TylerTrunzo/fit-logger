@@ -1,6 +1,7 @@
 package com.fitlogger.obd
 
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 
 /** Scripted in-memory adapter. Lives in test sources only. */
 class FakeAdapter(
@@ -8,6 +9,8 @@ class FakeAdapter(
     private val failAfterReads: Int? = null,
     /** Optional per-current-header overrides (key: header as sent to ATSH, e.g. "7E0"); falls back to [script]. */
     private val headerScripts: Map<String, Map<String, List<String>>> = emptyMap(),
+    /** Delay (virtual time under runTest) before each reply is made available. */
+    private val replyDelayMs: Long = 0,
 ) : Transport {
     private var header: String? = null
 
@@ -19,12 +22,18 @@ class FakeAdapter(
     val written = mutableListOf<String>()
 
     override suspend fun write(bytes: ByteArray) {
+        if (replyDelayMs > 0) delay(replyDelayMs)
         val text = String(bytes, Charsets.ISO_8859_1)
         written += text
         val key = text.trimEnd('\r', '\n').replace(" ", "").uppercase()
         if (key.startsWith("ATSH")) header = key.removePrefix("ATSH")
         val reply = headerScripts[header]?.get(key) ?: script[key] ?: listOf("?\r\r>")
         reply.forEach { chunks.trySend(it.toByteArray(Charsets.ISO_8859_1)) }
+    }
+
+    /** Makes [text] arrive as if the adapter sent it unprompted (e.g. a late reply). */
+    fun inject(text: String) {
+        chunks.trySend(text.toByteArray(Charsets.ISO_8859_1))
     }
 
     override suspend fun read(buf: ByteArray): Int {
@@ -37,7 +46,12 @@ class FakeAdapter(
         return n
     }
 
+    /** True once [close] was called. */
+    var closed = false
+        private set
+
     override fun close() {
+        closed = true
         chunks.close()
     }
 }
