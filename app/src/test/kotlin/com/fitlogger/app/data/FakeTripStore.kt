@@ -1,0 +1,80 @@
+package com.fitlogger.app.data
+
+import com.fitlogger.obd.DiscoveryReport
+import com.fitlogger.obd.record.OncePerTripRecord
+import com.fitlogger.obd.record.PollStat
+import com.fitlogger.obd.record.Sample
+import com.fitlogger.obd.record.TripEvent
+import com.fitlogger.obd.record.TripSummary
+
+/** In-memory [TripStore] for JVM tests. */
+class FakeTripStore : TripStore {
+    class Trip(
+        val id: Long,
+        val startMs: Long,
+        val utcOffsetMin: Int,
+        val zoneId: String,
+        val report: DiscoveryReport,
+        val appVersion: String,
+    ) {
+        var endMs: Long? = null
+        var reason: String? = null
+        var summary: TripSummary? = null
+        var stats: List<PollStat> = emptyList()
+        var shortTrip: Boolean = false
+        val samples = mutableListOf<Sample>()
+        val events = mutableListOf<TripEvent>()
+        val once = mutableListOf<OncePerTripRecord>()
+    }
+
+    val trips = linkedMapOf<Long, Trip>()
+    val looseEvents = mutableListOf<TripEvent>()
+    val odometer = mutableListOf<List<Any>>()
+
+    /** Number of insertSamples calls (one per flushed batch). */
+    var insertCalls = 0
+
+    override fun openTrip(startMs: Long, utcOffsetMin: Int, zoneId: String, report: DiscoveryReport, appVersion: String): Long {
+        val id = trips.size + 1L
+        trips[id] = Trip(id, startMs, utcOffsetMin, zoneId, report, appVersion)
+        return id
+    }
+
+    override fun openTripIds() = trips.values.filter { it.endMs == null }.map { it.id }
+    override fun tripStartMs(tripId: Long) = trips[tripId]?.startMs
+
+    override fun insertSamples(tripId: Long, samples: List<Sample>) {
+        insertCalls++
+        trips.getValue(tripId).samples += samples
+    }
+
+    override fun insertEvent(tripId: Long?, e: TripEvent) {
+        if (tripId == null) looseEvents += e else trips.getValue(tripId).events += e
+    }
+
+    override fun insertOnce(tripId: Long, r: OncePerTripRecord) {
+        trips.getValue(tripId).once += r
+    }
+
+    override fun samples(tripId: Long) = trips.getValue(tripId).samples.sortedBy { it.tMs }.asSequence()
+    override fun once(tripId: Long) = trips.getValue(tripId).once.toList()
+    override fun events(tripId: Long) = trips.getValue(tripId).events.toList()
+    override fun lastSampleMs(tripId: Long) = trips.getValue(tripId).samples.maxOfOrNull { it.tMs }
+
+    override fun closeTrip(tripId: Long, endMs: Long, reason: String, summary: TripSummary, stats: List<PollStat>, shortTrip: Boolean) {
+        val t = trips.getValue(tripId)
+        t.endMs = endMs
+        t.reason = reason
+        t.summary = summary
+        t.stats = stats
+        t.shortTrip = shortTrip
+    }
+
+    override fun lastDistanceSinceClearKm() =
+        trips.values.flatMap { it.samples }.filter { it.key == "distance_since_clear" && it.value != null }
+            .maxByOrNull { it.tMs }?.value
+
+    override fun addOdometer(tMs: Long, utcOffsetMin: Int, km: Double, unit: String) {
+        odometer += listOf(tMs, utcOffsetMin, km, unit)
+    }
+}
