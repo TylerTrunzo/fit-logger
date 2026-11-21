@@ -15,6 +15,8 @@ object LogExporter {
     /** Zips every folder in `filesDir/captures/` into `cacheDir/fit-logger-captures-<date>.zip`. */
     fun zipCaptures(context: Context): File {
         val date = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        context.cacheDir.listFiles { f -> f.name.startsWith("fit-logger-captures-") && f.name.endsWith(".zip") }
+            .orEmpty().forEach { it.delete() }
         val out = File(context.cacheDir, "fit-logger-captures-$date.zip")
         zipDirectory(capturesDir(context), out)
         return out

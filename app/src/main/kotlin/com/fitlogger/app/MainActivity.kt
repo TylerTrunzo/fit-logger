@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -128,13 +130,16 @@ private fun CaptureScreen(resumeTick: Int) {
     val status by CaptureService.status.collectAsState()
 
     var btGranted by remember { mutableStateOf(hasPermission(context, Manifest.permission.BLUETOOTH_CONNECT)) }
-    var asked by remember { mutableStateOf(false) }
+    var asked by rememberSaveable { mutableStateOf(false) }
+    var autoRequested by rememberSaveable { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         btGranted = hasPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
         asked = true
     }
     val permissions = arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.POST_NOTIFICATIONS)
     LaunchedEffect(Unit) {
+        if (autoRequested) return@LaunchedEffect
+        autoRequested = true
         if (!btGranted || !hasPermission(context, Manifest.permission.POST_NOTIFICATIONS)) launcher.launch(permissions)
     }
     // Re-check after returning from system settings.
@@ -157,14 +162,7 @@ private fun CaptureScreen(resumeTick: Int) {
     LaunchedEffect(status is CaptureStatus.Ended, resumeTick) {
         captures = withContext(Dispatchers.IO) { captureDirs(context).map { it.name to dirSize(it) } }
     }
-    var report by remember { mutableStateOf<DiscoveryReport?>(null) }
-    LaunchedEffect(status) {
-        when (val s = status) {
-            is CaptureStatus.Initializing -> report = null
-            is CaptureStatus.Discovered -> report = s.report
-            else -> Unit
-        }
-    }
+    val report by CaptureService.discovery.collectAsState()
 
     var sharing by remember { mutableStateOf(false) }
     var shareError by remember { mutableStateOf<String?>(null) }
@@ -198,6 +196,7 @@ private fun CaptureScreen(resumeTick: Int) {
                     Text("No paired Bluetooth devices. Pair the OBDLink MX+ in Android settings first.", color = MaterialTheme.colorScheme.error)
                 } else {
                     Text("Adapter", style = MaterialTheme.typography.titleMedium)
+                    Box {
                     OutlinedButton(onClick = { menuOpen = true }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
                         Text(chosen?.let { "${it.name} (${it.address})" } ?: "Choose a device")
                     }
@@ -212,6 +211,7 @@ private fun CaptureScreen(resumeTick: Int) {
                                 },
                             )
                         }
+                    }
                     }
                 }
                 null -> Unit

@@ -86,6 +86,7 @@ class CaptureService : Service() {
         val dir = File(filesDir, "captures/" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(clock())))
         dir.mkdirs()
         _currentLogDir.value = dir
+        _discovery.value = null
         _status.value = CaptureStatus.Initializing
         acquireWakeLock()
         var sink: JsonlTranscriptSink? = null
@@ -104,6 +105,7 @@ class CaptureService : Service() {
             }
             Capture.run(transport, sink, clock).collect { st ->
                 if (st is CaptureStatus.Discovered) {
+                    _discovery.value = st.report
                     try {
                         writeDiscovery(dir, st.report)
                     } catch (e: Exception) {
@@ -227,6 +229,10 @@ class CaptureService : Service() {
 
         private val _status = MutableStateFlow<CaptureStatus?>(null)
         val status: StateFlow<CaptureStatus?> = _status.asStateFlow()
+
+        private val _discovery = MutableStateFlow<DiscoveryReport?>(null)
+        /** Discovery result of the current capture; cleared when a new capture starts. */
+        val discovery: StateFlow<DiscoveryReport?> = _discovery.asStateFlow()
 
         private val _currentLogDir = MutableStateFlow<File?>(null)
         val currentLogDir: StateFlow<File?> = _currentLogDir.asStateFlow()
