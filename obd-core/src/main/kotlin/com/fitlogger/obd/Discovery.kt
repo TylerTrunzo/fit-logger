@@ -22,6 +22,7 @@ data class DiscoveryReport(
 /** Asks the car what it supports. Never throws on adapter-level failures; a dead transport's IOException propagates. */
 object Discovery {
     private const val PROBE_TIMEOUT_MS = 500L
+    private const val AUTO_SEARCH_TIMEOUT_MS = 20_000L
     private val INIT = listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATSP6")
     private val INFO = listOf("ATI", "STDI", "ATDPN", "ATRV")
 
@@ -51,6 +52,14 @@ object Discovery {
             if (req + 8 in found) continue
             session.command("ATSH%03X".format(req))
             payloads(obd("0100", PROBE_TIMEOUT_MS)).forEach { (h, p) -> if (h == req + 8 && isReply(p, 0x41, 0x00)) found += h }
+        }
+
+        // Nothing answered on CAN 11-bit/500k: let the adapter search every protocol itself, and record what it picked.
+        if (found.isEmpty()) {
+            session.command("ATSP0")
+            session.command("ATSH7DF")
+            payloads(obd("0100", AUTO_SEARCH_TIMEOUT_MS)).forEach { (h, p) -> if (isReply(p, 0x41, 0x00)) found += h }
+            info["ATDPN_AUTO"] = session.command("ATDPN").raw
         }
 
         suspend fun walk(header: Int, mode: Int, reply: Int): Set<Int> {

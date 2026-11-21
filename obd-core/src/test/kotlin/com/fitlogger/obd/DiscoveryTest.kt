@@ -106,4 +106,33 @@ class DiscoveryTest {
         assertFalse(report.multiPidSupported)
         assertNull(report.meanResponseMs)
     }
+
+    @Test fun fallsBackToAutomaticProtocolWhenCan11Silent() = runTest {
+        // Real-car transcript: every 0100 on ATSP6 answered NO DATA. Discovery must then try ATSP0.
+        var auto = false
+        val fake = FakeAdapter(
+            initScript + mapOf("ATSP0" to ok("OK"), "0900" to noData, "0600" to noData),
+            replyOverride = { cmd, _ ->
+                when {
+                    cmd == "ATSP0" -> { auto = true; null }
+                    cmd == "ATDPN" && auto -> ok("A6")
+                    cmd == "0100" && !auto -> noData
+                    cmd == "0100" -> ok("SEARCHING...", sf("7E8", "4100BE3FA813"))
+                    else -> null
+                }
+            },
+        )
+        val report = Discovery.run(ElmSession(fake, NullSink, { 0L }), { 0L })
+        val sent = fake.written.map { it.trim() }
+        val autoAt = sent.indexOf("ATSP0")
+        assertTrue(autoAt > sent.indexOf("ATSP6"), "ATSP0 sent after ATSP6 failed: $sent")
+        assertEquals(listOf(0x7E8), report.ecus.map { it.responseHeader })
+        assertEquals("A6\r\r>", report.adapterInfo["ATDPN_AUTO"])
+    }
+
+    @Test fun noFallbackWhenCan11Answers() = runTest {
+        val fake = FakeAdapter(initScript + mapOf("0100" to ok(sf("7E8", "4100BE3FA813")), "0900" to noData, "0600" to noData))
+        Discovery.run(ElmSession(fake, NullSink, { 0L }), { 0L })
+        assertFalse(fake.written.any { it.trim() == "ATSP0" })
+    }
 }
