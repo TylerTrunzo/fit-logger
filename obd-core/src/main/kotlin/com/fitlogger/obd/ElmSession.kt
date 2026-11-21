@@ -26,6 +26,40 @@ class ElmSession(
     /** Serialized: concurrent callers queue, so commands and replies never interleave. */
     suspend fun command(cmd: String, timeoutMs: Long = 2000): ElmResponse = lock.withLock { send(cmd, timeoutMs) }
 
+    /**
+     * Diagnostic: passively listens to all bus traffic (`ATMA`) for [durationMs], then stops it by sending a
+     * lone carriage return and waits for the prompt. Sends nothing onto the car's bus (call `ATCSM1` first so
+     * the adapter does not even acknowledge frames). Returns everything heard, including the stop reply.
+     */
+    suspend fun monitor(durationMs: Long): String = lock.withLock {
+        if (lastTimedOut) {
+            lastTimedOut = false
+            discardLateReply()
+        }
+        val raw = StringBuilder()
+        val buf = ByteArray(256)
+        suspend fun readUntil(deadlineMs: Long, stopOnPrompt: Boolean) {
+            withTimeoutOrNull(deadlineMs) {
+                while (!(stopOnPrompt && raw.contains('>'))) {
+                    val n = transport.read(buf)
+                    if (n < 0) throw IOException("Transport closed while monitoring")
+                    val chunk = String(buf, 0, n, Charsets.ISO_8859_1)
+                    note(Dir.RX, chunk)
+                    raw.append(chunk)
+                }
+            }
+        }
+        note(Dir.TX, "ATMA")
+        transport.write("ATMA\r".toByteArray(Charsets.ISO_8859_1))
+        readUntil(durationMs, stopOnPrompt = false)
+        note(Dir.TX, "(stop monitoring)")
+        transport.write("\r".toByteArray(Charsets.ISO_8859_1))
+        val before = raw.length
+        readUntil(2000, stopOnPrompt = true)
+        if (!raw.substring(before).contains('>')) lastTimedOut = true
+        raw.toString()
+    }
+
     /** After a timeout the adapter may still answer; read and drop that late reply so it is not taken for the next one. */
     private suspend fun discardLateReply() {
         val buf = ByteArray(256)

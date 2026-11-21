@@ -96,4 +96,12 @@ class ElmSessionTest {
         assertTrue(session.command("010D") is ElmResponse.Lines)
         assertEquals(500L, testScheduler.currentTime - t0)
     }
+
+    @Test fun monitorListensThenStopsWithCarriageReturn() = runTest {
+        val fake = FakeAdapter(mapOf("ATMA" to listOf("1A0 8 00 11\r", "3B4 8 22 33\r"), "" to listOf("STOPPED\r\r>")))
+        val heard = ElmSession(fake, NullSink, { 0L }).monitor(3000)
+        assertEquals(listOf("ATMA\r", "\r"), fake.written)
+        assertTrue("1A0 8 00 11" in heard && "3B4 8 22 33" in heard && "STOPPED" in heard, heard)
+        assertEquals(3000L, testScheduler.currentTime)
+    }
 }

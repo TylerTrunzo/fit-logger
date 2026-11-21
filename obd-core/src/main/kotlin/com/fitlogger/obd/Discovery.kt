@@ -23,6 +23,7 @@ data class DiscoveryReport(
 object Discovery {
     private const val PROBE_TIMEOUT_MS = 500L
     private const val AUTO_SEARCH_TIMEOUT_MS = 20_000L
+    private const val MONITOR_MS = 3_000L
     private val INIT = listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATSP6")
     private val INFO = listOf("ATI", "STDI", "ATDPN", "ATRV")
 
@@ -60,6 +61,16 @@ object Discovery {
             session.command("ATSH7DF")
             payloads(obd("0100", AUTO_SEARCH_TIMEOUT_MS)).forEach { (h, p) -> if (isReply(p, 0x41, 0x00)) found += h }
             info["ATDPN_AUTO"] = session.command("ATDPN").raw
+        }
+
+        // Still nothing: record read-only bus diagnostics so the transcript shows whether the adapter
+        // can hear the car's CAN bus at all, its CAN error counters, and its stored settings.
+        if (found.isEmpty()) {
+            session.command("ATSP6")
+            session.command("ATCSM1") // silent monitoring: never acknowledge frames
+            info["MONITOR_CAN11"] = session.monitor(MONITOR_MS)
+            info["ATCS"] = session.command("ATCS").raw
+            info["ATPPS"] = session.command("ATPPS").raw
         }
 
         suspend fun walk(header: Int, mode: Int, reply: Int): Set<Int> {

@@ -135,4 +135,20 @@ class DiscoveryTest {
         Discovery.run(ElmSession(fake, NullSink, { 0L }), { 0L })
         assertFalse(fake.written.any { it.trim() == "ATSP0" })
     }
+
+    @Test fun recordsBusDiagnosticsWhenNothingAnswers() = runTest {
+        val fake = FakeAdapter(
+            initScript + mapOf(
+                "0100" to noData, "ATSP0" to ok("OK"), "ATCSM1" to ok("OK"),
+                "ATMA" to listOf("1A0 8 00 11\r"), "" to ok("STOPPED"),
+                "ATCS" to ok("T:00 R:00"), "ATPPS" to ok("00:FF F"),
+            ),
+        )
+        val report = Discovery.run(ElmSession(fake, NullSink, { 0L }), { 0L })
+        val sent = fake.written.map { it.trim() }
+        assertTrue(sent.indexOf("ATCSM1") in 0 until sent.indexOf("ATMA"), "silent mode before monitoring: $sent")
+        assertTrue("1A0 8 00 11" in report.adapterInfo.getValue("MONITOR_CAN11"))
+        assertEquals("T:00 R:00\r\r>", report.adapterInfo["ATCS"])
+        assertEquals("00:FF F\r\r>", report.adapterInfo["ATPPS"])
+    }
 }
