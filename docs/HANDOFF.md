@@ -14,14 +14,16 @@ into one dataset. No AI inside the app. iPhone is out of scope.
    anti-goals, data model, phases, agreed follow-ons).
 2. `docs/superpowers/phase0-findings.md` — what the real car does (29-bit CAN, ECU `18DAF10E`,
    40 PIDs, ~117 values/s, PIDs 55/56 are 1 byte).
-3. `docs/superpowers/plans/2026-11-21-phase1a-trip-recording.md` — **next plan to execute**
-   (written, not yet approved by the owner at the time of handoff).
+3. `docs/superpowers/plans/2026-11-21-phase1-v1-build.md` — **next plan to execute**: 1A + 1B + 1C
+   in one build, released once as v0.2.0 (replaces the earlier 1A-only plan; awaiting owner approval).
 4. `docs/superpowers/phase0-followups.md` — known small issues and earlier rulings.
 
 ## State
 - `main` holds Phase 0 plus fixes, app **v0.1.4**, installed on the owner's phone and working:
   connects, discovers, polls everything, saves a raw transcript, on-screen log viewer, "Save logs to
   Downloads".
+- Owner decisions after reviewing the master workbook are at the end of the spec (metric exports,
+  workbook-matching sheets, optional odometer entry, one release).
 - Roadmap: 1A trip recording → 1B hands-free start → 1C exports (single Excel workbook + full zip +
   README) and automatic backups with restore → warnings, weather backfill, trip tags → Phase 2 Honda
   enhanced data (verified codes only) → Phase 3+ phone sensors → master-spreadsheet integration.

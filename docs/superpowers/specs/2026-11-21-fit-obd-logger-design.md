@@ -383,3 +383,29 @@ the column name. CSV is plain RFC 4180, UTF-8, ISO-8601 timestamps.
   recorded/real adapter responses, including multi-frame and error responses.
   A recorded-response "replay" mode for testing is fine **only** in debug
   builds, and replayed data must never enter the real database.
+
+## Owner decisions for the v1 build (2026-11-21, after reviewing the master workbook)
+
+These override earlier text where they conflict.
+
+- **One build:** 1A (trip recording), 1B (hands-free start) and 1C (exports, backups with restore) are
+  built together and released once as v0.2.0, with no intermediate test release.
+- **Export units are metric** (km, km/h, °C, kPa, L, g/s, V) with the unit in each column name, matching
+  the owner's master workbook. Screens still default to US units.
+- **Workbook-matching sheets:** the Excel export adds `OBD Vehicle Health` (same 50 columns and order as
+  the master workbook, one row per trip, Drive ID `yyyy-MM-dd HH-mm-ss` in the trip's local time) and
+  `OBD Metrics` (same 15 columns, one row per trip and reading). CVT and torque-converter columns stay
+  blank until Phase 2. "Warm" fuel trims use the workbook's rule: coolant ≥ 70 °C and RPM > 500, both
+  readings at most 10 s old.
+- **Optional owner-entered odometer:** an "Odometer now" entry on the Live screen, stored with time and
+  UTC offset and marked owner-entered. Trips get a start/end odometer only from a reading entered close
+  to the trip; never extrapolated. Readings are also exported on their own sheet.
+- **Time zones:** each trip stores its UTC offset and zone at start; local times in exports use them.
+- **Battery:** after a trip ends, or when the engine never starts, the app disconnects after 3 minutes
+  of engine off so the car and adapter can sleep.
+- **Fuel estimate** uses MAF with the commanded equivalence ratio (PID 44) and zero during deceleration
+  fuel cut; it is labelled as an estimate (`fuel_used_est_l`) to be checked against full-to-full fill-ups
+  from the workbook.
+- **Backups** go to `Download/FitLogger/backups/` on the phone (the owner copies them off by USB); exports
+  go to `Download/FitLogger/exports/` and the share sheet.
+- The master workbook contains personal data and is never committed to the repository.
