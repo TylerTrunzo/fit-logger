@@ -6,7 +6,11 @@ import kotlinx.coroutines.channels.Channel
 class FakeAdapter(
     private val script: Map<String, List<String>>,
     private val failAfterReads: Int? = null,
+    /** Optional per-current-header overrides (key: header as sent to ATSH, e.g. "7E0"); falls back to [script]. */
+    private val headerScripts: Map<String, Map<String, List<String>>> = emptyMap(),
 ) : Transport {
+    private var header: String? = null
+
     private val chunks = Channel<ByteArray>(Channel.UNLIMITED)
     private var reads = 0
     private var pending: ByteArray? = null
@@ -18,7 +22,8 @@ class FakeAdapter(
         val text = String(bytes, Charsets.ISO_8859_1)
         written += text
         val key = text.trimEnd('\r', '\n').replace(" ", "").uppercase()
-        val reply = script[key.uppercase()] ?: listOf("?\r\r>")
+        if (key.startsWith("ATSH")) header = key.removePrefix("ATSH")
+        val reply = headerScripts[header]?.get(key) ?: script[key] ?: listOf("?\r\r>")
         reply.forEach { chunks.trySend(it.toByteArray(Charsets.ISO_8859_1)) }
     }
 
