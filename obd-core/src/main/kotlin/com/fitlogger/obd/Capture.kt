@@ -3,6 +3,7 @@ package com.fitlogger.obd
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
 import java.io.IOException
@@ -35,14 +36,15 @@ object Capture {
         try {
             emit(CaptureStatus.Initializing)
             runCapture(transport, sink, clock, config)
-        } catch (e: IOException) {
-            emit(CaptureStatus.Ended("connection lost: ${e.message}"))
         } finally {
             // Also runs on collector cancellation; none of these suspend.
             runCatching { sink.flush() }
             runCatching { sink.close() }
             runCatching { transport.close() }
         }
+    }.catch { e ->
+        // Upstream only: exceptions thrown by the collector never reach this operator.
+        if (e is IOException) emit(CaptureStatus.Ended("connection lost: ${e.message}")) else throw e
     }
 
     private suspend fun FlowCollector<CaptureStatus>.runCapture(
@@ -91,6 +93,10 @@ object Capture {
         lastHeader = null
         val perRequest = if (report.multiPidSupported) config.maxPidsPerRequest.coerceAtLeast(1) else 1
         val plan = report.ecus.map { ecu -> ecu to ecu.mode01Pids.sorted().chunked(perRequest) }
+        if (plan.all { it.second.isEmpty() }) {
+            emit(CaptureStatus.Ended("no Mode 01 PIDs supported"))
+            return
+        }
 
         val pollStart = clock()
         var lastLinesAt = pollStart

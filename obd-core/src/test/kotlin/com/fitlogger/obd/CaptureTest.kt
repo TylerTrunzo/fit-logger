@@ -158,6 +158,7 @@ class CaptureTest {
         val ended = statuses.last() as CaptureStatus.Ended
         assertTrue(ended.reason.contains("connection lost"), ended.reason)
         assertTrue(statuses.any { it is CaptureStatus.Discovered })
+        assertEquals(1, statuses.count { it is CaptureStatus.Ended })
         assertTrue(sink.flushed && sink.closed)
         assertTrue(fake.closed)
     }
@@ -221,5 +222,30 @@ class CaptureTest {
         assertTrue(ecu1Polls > 0 && ecu2Polls > 0)
         // ECU 2 supports only 0x01, so Mode 01 polls total = ecu1 + ecu2 and ecu2 polls are only "0101"
         assertTrue(seq.contains("ATSH7E1"))
+    }
+
+    @Test fun endsWhenEcuHasNoMode01Pids() = runTest {
+        val m = car()
+        m["0100"] = ok(sf("7E8", "410000000000")) // answers, but supports nothing
+        val fake = FakeAdapter(m)
+        val sink = TrackingSink()
+        val statuses = Capture.run(fake, sink, clock()).toList()
+        assertEquals(CaptureStatus.Ended("no Mode 01 PIDs supported"), statuses.last())
+        assertTrue(statuses.none { it is CaptureStatus.Polling })
+        assertTrue(sink.flushed && sink.closed && fake.closed)
+    }
+
+    @Test fun collectorExceptionPropagatesUnchanged() = runTest {
+        val fake = FakeAdapter(car(), replyDelayMs = 100)
+        val sink = TrackingSink()
+        val boom = java.io.IOException("collector failed")
+        val thrown = try {
+            Capture.run(fake, sink, clock()).collect { if (it is CaptureStatus.Discovered) throw boom }
+            null
+        } catch (e: Throwable) {
+            e
+        }
+        assertTrue(thrown === boom, "got $thrown")
+        assertTrue(sink.flushed && sink.closed && fake.closed)
     }
 }
