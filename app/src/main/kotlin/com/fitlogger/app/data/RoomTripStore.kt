@@ -10,6 +10,14 @@ import com.fitlogger.obd.record.TripSummary
 
 /** [TripStore] on Room. Thin by design: the logic lives in [RoomRecordSink], [TripCloser] and [TripRow]. */
 class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_000) : TripStore {
+    companion object {
+        @Volatile private var instance: RoomTripStore? = null
+
+        /** The process-wide store over [FitDatabase.get] (one channel-id cache per process). No I/O here. */
+        fun get(context: android.content.Context): RoomTripStore =
+            instance ?: synchronized(this) { instance ?: RoomTripStore(FitDatabase.get(context)).also { instance = it } }
+    }
+
     private val channelIds = HashMap<Pair<String, String>, Int>()
     private val channelsById = HashMap<Int, ChannelEntity>()
 

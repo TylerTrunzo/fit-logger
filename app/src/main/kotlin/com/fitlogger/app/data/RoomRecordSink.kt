@@ -35,6 +35,9 @@ class RoomRecordSink(
 
     @Synchronized override fun openTripStartMs(): Long? = tripStartMs
 
+    /** Id of the trip currently open in this sink, or null. */
+    @Synchronized fun openTripId(): Long? = tripId
+
     @Synchronized override fun tripStarted(tMs: Long, report: DiscoveryReport) {
         flush()
         val z = zone()

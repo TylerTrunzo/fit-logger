@@ -24,7 +24,13 @@ abstract class FitDatabase : RoomDatabase() {
     abstract fun events(): EventDao
 
     companion object {
+        @Volatile private var instance: FitDatabase? = null
+
         fun open(context: Context): FitDatabase =
             Room.databaseBuilder(context.applicationContext, FitDatabase::class.java, "fitlogger.db").build()
+
+        /** The process-wide database (opening is lazy in Room, so this does no I/O itself). */
+        fun get(context: Context): FitDatabase =
+            instance ?: synchronized(this) { instance ?: open(context).also { instance = it } }
     }
 }

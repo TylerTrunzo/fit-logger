@@ -1,0 +1,605 @@
+package com.fitlogger.app
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import com.fitlogger.app.data.RoomRecordSink
+import com.fitlogger.app.data.RoomTripStore
+import com.fitlogger.app.data.TripCloser
+import com.fitlogger.app.gps.GpsSampler
+import com.fitlogger.obd.CaptureStatus
+import com.fitlogger.obd.JsonlTranscriptSink
+import com.fitlogger.obd.TranscriptEntry
+import com.fitlogger.obd.TranscriptSink
+import com.fitlogger.obd.record.PollStat
+import com.fitlogger.obd.record.RecordSink
+import com.fitlogger.obd.record.RecorderStatus
+import com.fitlogger.obd.record.TripEvent
+import com.fitlogger.obd.record.TripRecorder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.time.ZoneId
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Foreground service that finds the adapter, runs [TripRecorder] while connected and stores everything through
+ * [RoomRecordSink]. One session (one coroutine job) per start: probe → connection(s) → stop. Commands arrive on the
+ * main thread and are the only writers of [session]; the session job runs on [Dispatchers.IO] and tells the main thread
+ * when it is done. A new session always waits for the previous one (also of an earlier service instance) to unwind.
+ */
+class TripService : Service() {
+    private enum class Phase { PROBING, CONNECTED, RECONNECTING }
+
+    /** One start-to-stop run. Fields written on the main thread are read by the job: hence volatile. */
+    private class Session(val run: Long, val window: ProbeWindow) {
+        lateinit var job: Job
+        @Volatile var phase = Phase.PROBING
+        /** Set by PAUSE / STOP (or an error) before cancelling; the reason any open trip is ended with. */
+        @Volatile var endReason: String? = null
+        @Volatile var cancelling = false
+        /** Set when the job starts unwinding; a START after that gets a new session. */
+        @Volatile var done = false
+        /** START_NOW during probing: attempt now instead of waiting for the next interval. */
+        val kick = Channel<Unit>(Channel.CONFLATED)
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val main = Handler(Looper.getMainLooper())
+    private val store by lazy { RoomTripStore.get(this) }
+
+    // Main thread only.
+    private var session: Session? = null
+    private var lastStartId = 0
+    private var destroyed = false
+
+    @Volatile private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var lastNotified: NotificationContent? = null
+    @Volatile private var lastNotifiedAt = 0L
+
+    private lateinit var tapIntent: PendingIntent
+    private lateinit var startNowIntent: PendingIntent
+    private lateinit var pauseIntent: PendingIntent
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL_ID, "Trip logging", NotificationManager.IMPORTANCE_LOW))
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        tapIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+        startNowIntent = PendingIntent.getForegroundService(
+            this, 1, Intent(this, TripService::class.java).setAction(ACTION_START_NOW), flags,
+        )
+        pauseIntent = PendingIntent.getForegroundService(
+            this, 2, Intent(this, TripService::class.java).setAction(ACTION_PAUSE), flags,
+        )
+        val paused = autoPrefs().getBoolean(PREF_PAUSED, false)
+        _status.update { it.copy(paused = paused) }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        // startForegroundService promised a startForeground call: make it before anything can return early.
+        val foreground = enterForeground()
+        when (intent?.action) {
+            ACTION_PROBE -> if (foreground) {
+                start(intent.getLongExtra(EXTRA_WINDOW_MS, 0), intent.getLongExtra(EXTRA_INTERVAL_MS, DEFAULT_INTERVAL_MS))
+            }
+            ACTION_START_NOW -> if (foreground) start(MANUAL_WINDOW_MS, MANUAL_INTERVAL_MS, kick = true)
+            ACTION_PAUSE -> pause()
+            ACTION_RESUME -> resume()
+            ACTION_STOP -> stop(intent.getBooleanExtra(EXTRA_ONLY_IF_PROBING, false))
+        }
+        if (session == null) {
+            if (_status.value.paused && intent?.action == ACTION_PAUSE) showFinalNotification("Paused") else removeNotification()
+            stopSelf(startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    // ---- commands (main thread) ----
+
+    private fun start(windowMs: Long, intervalMs: Long, kick: Boolean = false) {
+        clearPause()
+        if (CaptureService.status.value.let { it != null && it !is CaptureStatus.Ended }) {
+            setError("diagnostic capture is running")
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val current = session
+        if (current != null && !current.cancelling && !current.done) {
+            when (current.phase) {
+                Phase.PROBING -> if (current.window.extend(now, windowMs, intervalMs)) {
+                    if (kick) current.kick.trySend(Unit)
+                    return
+                }
+                // Connected (or reconnecting): already doing what a start asks for.
+                Phase.CONNECTED, Phase.RECONNECTING -> return
+            }
+            // The probe window closed just now: this start gets a session of its own.
+        }
+        val run = currentRun.incrementAndGet()
+        val s = Session(run, ProbeWindow(now, windowMs, intervalMs))
+        session = s
+        _status.update { it.copy(recorder = null, probing = true, lastError = null) }
+        notifyState()
+        val previous = lastJob
+        s.job = scope.launch { runSession(s, previous) }
+        lastJob = s.job
+        s.job.invokeOnCompletion { main.post { onSessionFinished(s) } }
+    }
+
+    private fun pause() {
+        val now = System.currentTimeMillis()
+        autoPrefs().edit().putBoolean(PREF_PAUSED, true).putLong(PREF_PAUSED_AT_MS, now).apply()
+        _status.update { it.copy(paused = true) }
+        val s = session
+        if (s != null) {
+            s.endReason = PAUSED
+            s.cancelling = true
+            s.job.cancel()
+        } else {
+            writeEvent(TripEvent(now, PAUSED, ""))
+        }
+    }
+
+    private fun resume() {
+        clearPause()
+        notifyState()
+    }
+
+    private fun clearPause() {
+        val prefs = autoPrefs()
+        if (!prefs.getBoolean(PREF_PAUSED, false)) return
+        prefs.edit().remove(PREF_PAUSED).remove(PREF_PAUSED_AT_MS).apply()
+        _status.update { it.copy(paused = false) }
+        writeEvent(TripEvent(System.currentTimeMillis(), "resumed", ""))
+    }
+
+    private fun stop(onlyIfProbing: Boolean) {
+        val s = session ?: return
+        if (onlyIfProbing && s.phase != Phase.PROBING) return
+        if (s.endReason == null) s.endReason = STOPPED
+        s.cancelling = true
+        s.job.cancel()
+    }
+
+    private fun onSessionFinished(s: Session) {
+        if (destroyed || session !== s) return // superseded by a newer START, or the instance is gone
+        session = null
+        if (s.endReason == PAUSED) showFinalNotification("Paused") else removeNotification()
+        // Only stops when no command arrived after the last one handled; a queued START keeps the service.
+        stopSelf(lastStartId)
+    }
+
+    // ---- session (IO) ----
+
+    private suspend fun runSession(s: Session, previous: Job?) {
+        var wall = newWallClock()
+        val sink = RoomRecordSink(store, { wall.now() }, { ZoneId.systemDefault() }, appVersion())
+        val recSink = ServiceSink(sink, s)
+        val gps = GpsSampler(this) { sink.gpsSamples(it) }
+        var transport: BluetoothSppTransport? = null
+        var carriedStats: List<PollStat> = emptyList()
+        var holdsWakeLock = false
+        try {
+            // A stopped session may still be unwinding (BluetoothSocket.connect is not cancellable); never overlap it.
+            previous?.join()
+            acquireWakeLock()
+            holdsWakeLock = true
+            closeInterruptedOnce()
+            val device = adapterDevice(s) ?: return
+            var t: BluetoothSppTransport = probe(s, device) ?: run {
+                setError("adapter not found", s.run)
+                return
+            }
+            while (true) {
+                transport = t
+                s.phase = Phase.CONNECTED
+                wall = newWallClock()
+                acquireWakeLock() // renews the timeout for each connection
+                val ended = runConnection(s, t, recSink, sink, gps, wall)
+                t.close()
+                transport = null
+                carriedStats = ended?.stats.orEmpty()
+                if (ended?.reason != LINK_LOST || sink.openTripStartMs() == null) break
+                val lossMs = wall.now()
+                val tripId = sink.openTripId()
+                sink.event(TripEvent(lossMs, LINK_LOST, "retrying for ${RECONNECT_WINDOW_MS / 1000} s"))
+                s.phase = Phase.RECONNECTING
+                publish(s.run) { it.copy(probing = true) }
+                t = reconnect(device) ?: run {
+                    val endMs = tripId?.let { store.lastSampleMs(it) } ?: lossMs
+                    sink.tripEnded(endMs, LINK_LOST, carriedStats)
+                    null
+                } ?: break
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (s.endReason == null) s.endReason = "error"
+            setError("error: ${e.message ?: e.javaClass.simpleName}", s.run)
+        } finally {
+            s.done = true
+            withContext(NonCancellable) {
+                runCatching { gps.stop() }
+                runCatching { transport?.close() }
+                val reason = s.endReason ?: STOPPED
+                runCatching {
+                    if (reason == PAUSED) recSink.logPaused(wall.now())
+                    // E.g. cancelled while waiting for the engine after a reconnect: the recorder left the trip open.
+                    if (sink.openTripStartMs() != null) sink.tripEnded(wall.now(), reason, carriedStats)
+                }
+                runCatching { sink.close() }
+                if (holdsWakeLock) releaseWakeLock() // not while a previous session it waited for still runs
+                publish(s.run) {
+                    val r = it.recorder
+                    it.copy(probing = false, recorder = if (r == null || r is RecorderStatus.Ended) r else RecorderStatus.Ended(reason))
+                }
+            }
+        }
+    }
+
+    /** Runs one recorder over [t] until its flow completes; returns its Ended status (null if it had none). */
+    private suspend fun runConnection(
+        s: Session,
+        t: BluetoothSppTransport,
+        recSink: ServiceSink,
+        sink: RoomRecordSink,
+        gps: GpsSampler,
+        wall: WallClock,
+    ): RecorderStatus.Ended? = coroutineScope {
+        val ticker = launch {
+            while (isActive) {
+                delay(FLUSH_TICK_MS)
+                sink.flushIfDue()
+            }
+        }
+        val transcript = openTranscript(wall) ?: NoTranscript
+        var ended: RecorderStatus.Ended? = null
+        var gpsOn = false
+        try {
+            TripRecorder.run(t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm()).collect { st ->
+                if (st is RecorderStatus.Recording) {
+                    if (!gpsOn) {
+                        // GpsSampler counts itself started even when permission was missing: restart it each trip.
+                        gps.stop()
+                        gps.start()
+                        gpsOn = true
+                    }
+                } else if (gpsOn) {
+                    gps.stop()
+                    gpsOn = false
+                }
+                if (st is RecorderStatus.Ended) ended = st
+                publish(s.run) { it.copy(recorder = st, probing = false) }
+            }
+        } finally {
+            ticker.cancel()
+            gps.stop()
+            runCatching { transcript.close() }
+        }
+        ended
+    }
+
+    private suspend fun probe(s: Session, device: BluetoothDevice): BluetoothSppTransport? {
+        var lastStart: Long? = null
+        while (true) {
+            if (lastStart != null) {
+                val wait = s.window.nextDelay(SystemClock.elapsedRealtime(), lastStart) ?: return null
+                if (wait > 0) withTimeoutOrNull(wait) { s.kick.receive() }
+            }
+            lastStart = SystemClock.elapsedRealtime()
+            tryConnect(device)?.let { return it }
+        }
+    }
+
+    /** After a link loss: an attempt every 5 s for 30 s. */
+    private suspend fun reconnect(device: BluetoothDevice): BluetoothSppTransport? {
+        val start = SystemClock.elapsedRealtime()
+        val window = ProbeWindow(start, RECONNECT_WINDOW_MS, RECONNECT_INTERVAL_MS)
+        var lastStart = start
+        while (true) {
+            val wait = window.nextDelay(SystemClock.elapsedRealtime(), lastStart) ?: return null
+            delay(wait)
+            lastStart = SystemClock.elapsedRealtime()
+            tryConnect(device)?.let { return it }
+        }
+    }
+
+    private suspend fun tryConnect(device: BluetoothDevice): BluetoothSppTransport? {
+        val t = BluetoothSppTransport(device, applicationContext)
+        return try {
+            t.connect(rounds = 1)
+            t
+        } catch (e: CancellationException) {
+            t.close()
+            throw e
+        } catch (e: IOException) {
+            t.close()
+            null
+        } catch (e: SecurityException) {
+            t.close()
+            null
+        }
+    }
+
+    private fun adapterDevice(s: Session): BluetoothDevice? {
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            setError("Bluetooth permission not granted", s.run)
+            return null
+        }
+        val address = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_DEVICE, null)
+        if (address == null) {
+            setError("no adapter selected", s.run)
+            return null
+        }
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+        if (adapter == null) {
+            setError("Bluetooth unavailable", s.run)
+            return null
+        }
+        return try {
+            adapter.getRemoteDevice(address)
+        } catch (e: IllegalArgumentException) {
+            setError("invalid adapter address", s.run)
+            null
+        }
+    }
+
+    private fun closeInterruptedOnce() {
+        synchronized(interruptedClosed) {
+            if (interruptedClosed.get()) return
+            TripCloser.closeInterrupted(store)
+            interruptedClosed.set(true)
+        }
+    }
+
+    /** Discovery and length-learning transcript of one connection, in `filesDir/trips/transcripts/`. */
+    private fun openTranscript(wall: WallClock): TranscriptSink? = runCatching {
+        val dir = File(filesDir, "trips/transcripts").apply { mkdirs() }
+        val name = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(wall.now())) + ".jsonl"
+        JsonlTranscriptSink(File(dir, name), clock = wall::now)
+    }.getOrNull()
+
+    private fun newWallClock() =
+        WallClock(System.currentTimeMillis(), SystemClock.elapsedRealtime(), SystemClock::elapsedRealtime)
+
+    private fun appVersion(): String = runCatching {
+        packageManager.getPackageInfo(packageName, 0).versionName
+    }.getOrNull() ?: "?"
+
+    private fun writeEvent(e: TripEvent) {
+        val st = store
+        eventScope.launch { runCatching { st.insertEvent(null, e) } }
+    }
+
+    // ---- status and notification ----
+
+    private fun publish(run: Long, change: (ServiceState) -> ServiceState) {
+        if (currentRun.get() != run) return // a superseded session must not touch shared status or the notification
+        _status.update(change)
+        notifyState()
+    }
+
+    private fun setError(reason: String, run: Long? = null) {
+        if (run != null && currentRun.get() != run) return
+        _status.update { it.copy(lastError = reason) }
+    }
+
+    private fun notifyState() {
+        if (destroyed) return
+        val content = notificationContent(_status.value, System.currentTimeMillis())
+        val now = SystemClock.elapsedRealtime()
+        val last = lastNotified
+        if (content == last) return
+        // Recording text changes every second; only the connected/not change (the action button) is urgent.
+        if (last != null && last.connected == content.connected && now - lastNotifiedAt < NOTIFY_MIN_GAP_MS) return
+        lastNotified = content
+        lastNotifiedAt = now
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(content, ongoing = true))
+        }
+    }
+
+    private fun buildNotification(content: NotificationContent, ongoing: Boolean): Notification {
+        val action = if (content.connected) {
+            Notification.Action.Builder(null, "Pause logging", pauseIntent).build()
+        } else {
+            Notification.Action.Builder(null, "Start logging now", startNowIntent).build()
+        }
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle("Fit Logger")
+            .setContentText(content.text)
+            .setOngoing(ongoing)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(tapIntent)
+            .addAction(action)
+            .build()
+    }
+
+    /** startForeground with connectedDevice, plus location when fine location is granted. False if not allowed. */
+    private fun enterForeground(): Boolean {
+        val content = notificationContent(_status.value, System.currentTimeMillis())
+        val n = buildNotification(content, ongoing = true)
+        val bt = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            try {
+                startForeground(NOTIFICATION_ID, n, bt or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                lastNotified = content
+                return true
+            } catch (e: Exception) {
+                // E.g. started from the background without background location: fall back to connectedDevice alone.
+            }
+        }
+        return try {
+            startForeground(NOTIFICATION_ID, n, bt)
+            lastNotified = content
+            true
+        } catch (e: Exception) {
+            // SecurityException (missing permission) or ForegroundServiceStartNotAllowedException.
+            setError("foreground start not allowed: ${e.message ?: e.javaClass.simpleName}")
+            false
+        }
+    }
+
+    private fun removeNotification() {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID) }
+        lastNotified = null
+    }
+
+    /** Leaves a non-ongoing notice (with "Start logging now") after the service stops. */
+    private fun showFinalNotification(text: String) {
+        runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification(NotificationContent(text, connected = false), ongoing = false))
+        }
+        lastNotified = null
+    }
+
+    // ---- wake lock ----
+
+    private fun acquireWakeLock() {
+        synchronized(this) {
+            val wl = wakeLock ?: getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fitlogger:trip")
+                .apply { setReferenceCounted(false) }
+                .also { wakeLock = it }
+            wl.acquire(WAKE_LOCK_TIMEOUT_MS)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        synchronized(this) {
+            // Not reference counted: releasing twice (job end and onDestroy) is harmless.
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        session?.let {
+            if (it.endReason == null) it.endReason = STOPPED
+            it.job.cancel()
+        }
+        session = null
+        scope.cancel()
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    private fun autoPrefs() = getSharedPreferences(AUTO_PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * The recorder ends a trip as `stopped` when it is cancelled; for a pause that becomes `paused`, preceded by the
+     * `paused` event (so the event belongs to the trip).
+     */
+    private class ServiceSink(private val inner: RoomRecordSink, private val s: Session) : RecordSink by inner {
+        private var pausedLogged = false
+
+        override fun tripEnded(tMs: Long, reason: String, stats: List<PollStat>) {
+            val r = if (reason == STOPPED) s.endReason ?: reason else reason
+            if (r == PAUSED) logPaused(tMs)
+            inner.tripEnded(tMs, r, stats)
+        }
+
+        @Synchronized
+        fun logPaused(tMs: Long) {
+            if (pausedLogged) return
+            pausedLogged = true
+            inner.event(TripEvent(tMs, PAUSED, ""))
+        }
+    }
+
+    private object NoTranscript : TranscriptSink {
+        override fun record(e: TranscriptEntry) = Unit
+        override fun flush() = Unit
+        override fun close() = Unit
+    }
+
+    companion object {
+        /** Extras [EXTRA_WINDOW_MS], [EXTRA_INTERVAL_MS]: attempt every interval until connected or the window passes. */
+        const val ACTION_PROBE = "com.fitlogger.app.action.PROBE"
+        /** Manual start: connect now, probing for 10 min at 20 s. */
+        const val ACTION_START_NOW = "com.fitlogger.app.action.START_NOW"
+        const val ACTION_PAUSE = "com.fitlogger.app.action.PAUSE"
+        const val ACTION_RESUME = "com.fitlogger.app.action.RESUME"
+        /** Ends the session (an open trip ends as `stopped`). With [EXTRA_ONLY_IF_PROBING] true, only while not connected. */
+        const val ACTION_STOP = "com.fitlogger.app.action.STOP"
+        const val EXTRA_WINDOW_MS = "windowMs"
+        const val EXTRA_INTERVAL_MS = "intervalMs"
+        const val EXTRA_ONLY_IF_PROBING = "onlyIfProbing"
+
+        /** SharedPreferences read by the auto-start policy: [PREF_PAUSED] and [PREF_PAUSED_AT_MS] (epoch ms). */
+        const val AUTO_PREFS = "auto"
+        const val PREF_PAUSED = "paused"
+        const val PREF_PAUSED_AT_MS = "paused_at_ms"
+
+        // Same file and key MainActivity stores the chosen adapter under.
+        private const val PREFS = "fitlogger"
+        private const val PREF_DEVICE = "device_address"
+
+        private const val PAUSED = "paused"
+        private const val STOPPED = "stopped"
+        private const val LINK_LOST = "link_lost"
+        private const val MANUAL_WINDOW_MS = 10 * 60_000L
+        private const val MANUAL_INTERVAL_MS = 20_000L
+        private const val DEFAULT_INTERVAL_MS = 20_000L
+        private const val RECONNECT_WINDOW_MS = 30_000L
+        private const val RECONNECT_INTERVAL_MS = 5_000L
+        private const val FLUSH_TICK_MS = 500L
+        private const val NOTIFY_MIN_GAP_MS = 5_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 60 * 1000L
+        private const val CHANNEL_ID = "trip"
+        private const val NOTIFICATION_ID = 2
+
+        private val currentRun = AtomicLong(0)
+        @Volatile private var lastJob: Job? = null
+        private val interruptedClosed = AtomicBoolean(false)
+        /** Fire-and-forget event writes that must outlive the service instance (pause / resume with no session). */
+        private val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        private val _status = MutableStateFlow(ServiceState())
+        val status: StateFlow<ServiceState> = _status.asStateFlow()
+    }
+}
