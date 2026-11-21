@@ -52,8 +52,9 @@ accelerometer later). Data is only added if it is real and verifiable.
 ## Non-goals (v1)
 
 - iPhone support. (The MX+ uses Apple's accessory program on iOS; not pursued.)
-- Calling an AI service from inside the app. The phone has no cellular data;
-  the owner exports and uploads by hand. May be added later.
+- Calling an AI service from inside the app. Not wanted (confirmed 2026-11-21): the analysis
+  happens outside the app, on one combined dataset built from these exports and the owner's
+  ChatGPT master spreadsheet.
 - Cloud sync or accounts. Everything stays on the phone until exported.
 - Honda-specific ("enhanced", Mode 22) readings such as CVT fluid temperature.
   These are a planned **phase 2**, only after the standard logger is solid and
@@ -62,7 +63,9 @@ accelerometer later). Data is only added if it is real and verifiable.
 - Play Store publishing. The app is installed directly from an APK file.
 - Fancy charts and in-app trend analysis. The AI does the analysis.
 - Integrating the owner's existing ChatGPT-made master spreadsheet for the car.
-  Planned as a **later project**, once v1 works. v1 should not block it: keep
+  Planned as a **later project**, once v1 works. The end goal is **one big dataset** (spreadsheet or
+  database) combining the app's data with that log (maintenance, fuel-ups, odometer), which is
+  what gets analyzed. v1 should not block it: keep
   the trip summary columns clearly named and documented so they can be mapped
   onto that spreadsheet later.
 - The old app's extras (checkup wizard, idle relearn timer, parts/torque table,
@@ -200,6 +203,20 @@ are exactly what B and C do worst.
 - **Phase 1, v1:** everything in this document, tuned from the Phase 0 logs
   (tiers, rates, which PIDs to batch, timeouts). Phase 0 transcripts become the
   test fixtures for the parser and decoders.
+- **Phase 1 follow-ons (agreed 2026-11-21):**
+  - **Automatic backups with restore** (part of v1): when on Wi-Fi, copy a backup of the database to
+    Google Drive or Download; a tested restore lets a new phone continue the full history.
+  - **In-app warnings** (after 1C): rule-based, no AI. After a trip, flag e.g. LTFT drifting past
+    ±10 %, charging voltage < 13.5 V with the engine running, coolant hotter than this car's normal,
+    a new DTC, rising misfire counts on one cylinder.
+  - **Weather backfill** (after 1C): when next on Wi-Fi, look up historical temperature, humidity and
+    precipitation for each trip's time and place and store it with the trip. This sends trip time and
+    approximate location to a weather service; the owner accepted that. Pick a free historical
+    weather API that needs no account.
+  - **Trip tags and notes** (after 1C): one tap after a trip (commute, highway, loaded, hot day, A/C,
+    felt rough) plus free text.
+  - Maintenance, fuel-ups and odometer are **not** built into the app: the owner already keeps them in
+    the ChatGPT master spreadsheet, which the later integration joins with this data.
 - **Phase 2:** Honda enhanced readings (CVT, and as many other modules as
   can be verified), verified codes only.
 - **Phase 3+:** keep widening coverage, e.g. phone accelerometer and anything
