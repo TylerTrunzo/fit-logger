@@ -91,16 +91,19 @@ object TripSummarizer {
         "fuel_est_lambda_missing_s" to "s; part of the fuel estimate's maf_a intervals with no commanded_lambda ≤ 5 s old (λ 1.0 assumed)",
         "economy_est_l_per_100km" to "L/100 km; ESTIMATE: fuel_used_est_l / distance_km · 100; null when distance_km < 0.5",
         "catalyst_temp_max_c" to "°C; maximum of catalyst_temp_b1s1 samples",
-        "dtc_count" to "count; distinct stored + pending + permanent codes read at trip start; null if no DTC read answered",
+        "dtc_count" to "count; distinct decoded stored + pending + permanent codes from the trip-start reads and the " +
+            "trip-end stored re-read (excluding none and undecodable replies); null if no DTC read answered",
         "values_per_s" to "1/s; samples with a numeric value (all sources) / duration_s",
         "gap_count" to "count; intervals > 5 s between consecutive rpm samples",
         "longest_gap_s" to "s; longest interval between consecutive rpm samples",
     )
 
     private val textDocs: List<Pair<String, String>> = listOf(
-        "dtc_codes" to "text; codes read at trip start, comma-separated, e.g. \"P0301 (stored)\"; \"none\" if the reads " +
-            "answered with no codes; undecodable replies as \"raw <hex> (kind)\"; null if no read answered",
-        "dtc_scan_status" to "text; which of Mode 03 (stored), 07 (pending), 0A (permanent) answered at trip start",
+        "dtc_codes" to "text; distinct codes, comma-separated: trip-start codes as \"P0301 (stored)\", a code seen only " +
+            "in the trip-end stored re-read as \"P0420 (stored, at trip end)\"; \"none\" if the reads answered with no " +
+            "codes; undecodable replies as \"raw <hex> (kind)\" with the same trip-end marking; null if no read answered",
+        "dtc_scan_status" to "text; which of Mode 03 (stored), 07 (pending), 0A (permanent) answered at trip start " +
+            "(Full scan / Partial scan / No scan), then \"; trip-end stored read: answered\" or \"no answer\"",
         "readiness" to "text; raw Mode 01 PID 01 reply data bytes (hex) read at trip start",
         "flags" to "text; factual, \"; \"-separated: interrupted, short trip (engine_on_s < 60), N gaps > 30 s, " +
             "unlogged driving X km before this trip, GPS: no fix; null when none",
@@ -434,26 +437,40 @@ object TripSummarizer {
     private fun base(code: String) = code.substringAfterLast(':')
     private fun prefixOf(code: String) = if (':' in code) code.substringBeforeLast(':') + ":" else ""
 
+    private val rawDtc = Regex("^(.*:)?raw(?::([A-Za-z_]+))?$")
+
+    /** Trip-start DTC reads as listed; trip-end re-reads only add codes not seen at start. */
     private fun dtcSummary(once: List<OncePerTripRecord>): DtcSummary {
-        val answered = LinkedHashSet<String>()
-        val entries = mutableListOf<String>()
+        val startAnswered = HashSet<String>()
+        var endAnswered = false
+        // entry text without the label → (kind label, seen at start)
+        val entries = LinkedHashMap<Pair<String, String>, Boolean>()
         val distinct = HashSet<String>()
         for (r in once) {
             val label = dtcKinds[r.kind] ?: continue
-            answered += r.kind
-            when (base(r.code)) {
-                "none" -> Unit
-                "raw" -> entries += "${prefixOf(r.code)}raw ${r.value} ($label)"
-                else -> {
-                    entries += "${r.code} ($label)"
-                    distinct += r.code
-                }
-            }
+            val raw = rawDtc.matchEntire(r.code)
+            val atEnd = (raw?.groupValues?.get(2)?.ifEmpty { null } ?: r.value) == "trip_end"
+            if (atEnd) endAnswered = true else startAnswered += r.kind
+            val entry = when {
+                raw != null -> raw.groupValues[1] + "raw " + r.value
+                r.code.substringAfterLast(':') == "none" -> null
+                else -> r.code.also { distinct += it }
+            } ?: continue
+            val k = entry to label
+            entries[k] = (entries[k] ?: false) || !atEnd
         }
-        if (answered.isEmpty()) return DtcSummary(null, "No scan (ECU did not answer)", null)
-        val which = dtcKinds.keys.filter { it in answered }.joinToString(", ") { dtcKinds.getValue(it) }
-        val status = (if (answered.size == dtcKinds.size) "Full scan" else "Partial scan") + " at trip start: $which"
-        return DtcSummary(entries.joinToString(", ").ifEmpty { "none" }, status, distinct.size)
+        val endText = "; trip-end stored read: " + if (endAnswered) "answered" else "no answer"
+        val which = dtcKinds.keys.filter { it in startAnswered }.joinToString(", ") { dtcKinds.getValue(it) }
+        val status = when {
+            startAnswered.isEmpty() -> "No scan (ECU did not answer)"
+            startAnswered.size == dtcKinds.size -> "Full scan at trip start: $which"
+            else -> "Partial scan at trip start: $which"
+        } + endText
+        if (startAnswered.isEmpty() && !endAnswered) return DtcSummary(null, status, null)
+        val codes = entries.entries.joinToString(", ") { (k, atStart) ->
+            "${k.first} (${k.second}${if (atStart) "" else ", at trip end"})"
+        }
+        return DtcSummary(codes.ifEmpty { "none" }, status, distinct.size)
     }
 
     private fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

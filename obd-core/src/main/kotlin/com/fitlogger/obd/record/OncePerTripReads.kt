@@ -43,13 +43,16 @@ internal suspend fun Recorder.onceReads(report: DiscoveryReport): List<String> {
     return codes.toList()
 }
 
-/** One record per code, one `none` record, or one `raw` record if the reply is malformed. [value] says when. */
+/**
+ * One record per code, one `none` record, or one `raw:<when>` record (value = the reply hex) if the reply is malformed.
+ * [value] says when (`trip_start` / `trip_end`); a raw record carries it in its code instead.
+ */
 internal suspend fun Recorder.dtcRead(ecu: EcuInfo, report: DiscoveryReport, cmd: String, kind: String, value: String): List<String> {
     val p = request(ecu, cmd) ?: return emptyList()
     val pre = prefix(ecu, report)
     val codes = decodeDtcs(p)
     when {
-        codes == null -> once(kind, pre + "raw", hex(p))
+        codes == null -> once(kind, pre + "raw:" + value, hex(p))
         codes.isEmpty() -> once(kind, pre + "none", value)
         else -> codes.forEach { once(kind, pre + it, value) }
     }

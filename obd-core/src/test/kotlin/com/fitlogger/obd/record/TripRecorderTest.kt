@@ -312,6 +312,15 @@ class TripRecorderTest {
         assertTrue(sink.once.any { it.kind == "mode09" && it.value == "1HGGK5H40KM000001" })
     }
 
+    @Test fun undecodableDtcReplyKeepsPhase() = runTest {
+        val sink = FakeRecordSink()
+        record(car(dtc03 = "43020301"), sink, untilMs = 10_000) // count 2, one code present
+        val raw = sink.once.filter { it.kind == "dtc_stored" }
+        assertTrue(raw.isNotEmpty())
+        assertEquals("raw:trip_start", raw.first().code)
+        assertEquals("43020301", raw.first().value)
+    }
+
     @Test fun misalignedReplyStoredRaw() = runTest {
         val sink = FakeRecordSink()
         record(car(override = { cmd, _ -> if (cmd == fastChunk) "4104400B210C0C800D" else null }), sink, untilMs = 60_000)

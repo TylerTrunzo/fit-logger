@@ -170,7 +170,7 @@ class TripSummarizerTest {
         assertEquals(800.0, r.numbers["rpm_avg"])
         assertNull(r.texts["dtc_codes"])
         assertNull(r.texts["readiness"])
-        assertEquals("No scan (ECU did not answer)", r.texts["dtc_scan_status"])
+        assertEquals("No scan (ECU did not answer); trip-end stored read: no answer", r.texts["dtc_scan_status"])
         assertEquals(21.0 / 200.0, r.numbers["values_per_s"]!!, 1e-9)
     }
 
@@ -186,7 +186,7 @@ class TripSummarizerTest {
         )
         val r = summarize(emptyList(), once = once)
         assertEquals("P0301 (stored), P0301 (pending), P0420 (pending)", r.texts["dtc_codes"])
-        assertEquals("Full scan at trip start: stored, pending, permanent", r.texts["dtc_scan_status"])
+        assertEquals("Full scan at trip start: stored, pending, permanent; trip-end stored read: no answer", r.texts["dtc_scan_status"])
         assertEquals("81076500", r.texts["readiness"])
         assertEquals(2.0, r.numbers["dtc_count"])
     }
@@ -198,8 +198,50 @@ class TripSummarizerTest {
         )
         val r = summarize(emptyList(), once = once)
         assertEquals("none", r.texts["dtc_codes"])
-        assertEquals("Partial scan at trip start: stored, pending", r.texts["dtc_scan_status"])
+        assertEquals("Partial scan at trip start: stored, pending; trip-end stored read: no answer", r.texts["dtc_scan_status"])
         assertEquals(0.0, r.numbers["dtc_count"])
+    }
+
+    private fun startScan(stored: String) = listOf(
+        OncePerTripRecord(2, "dtc_stored", stored, "trip_start"),
+        OncePerTripRecord(3, "dtc_pending", "none", "trip_start"),
+        OncePerTripRecord(4, "dtc_permanent", "none", "trip_start"),
+    )
+
+    @Test fun dtcSeenAtStartAndEndListedOnce() {
+        val r = summarize(emptyList(), once = startScan("P0301") + OncePerTripRecord(9, "dtc_stored", "P0301", "trip_end"))
+        assertEquals("P0301 (stored)", r.texts["dtc_codes"])
+        assertEquals(1.0, r.numbers["dtc_count"])
+        assertEquals("Full scan at trip start: stored, pending, permanent; trip-end stored read: answered", r.texts["dtc_scan_status"])
+    }
+
+    @Test fun dtcOnlyAtEndMarked() {
+        val r = summarize(emptyList(), once = startScan("P0301") + listOf(
+            OncePerTripRecord(9, "dtc_stored", "P0301", "trip_end"),
+            OncePerTripRecord(9, "dtc_stored", "P0420", "trip_end"),
+        ))
+        assertEquals("P0301 (stored), P0420 (stored, at trip end)", r.texts["dtc_codes"])
+        assertEquals(2.0, r.numbers["dtc_count"])
+    }
+
+    @Test fun onlyEndReadAnsweredIsNoScan() {
+        val r = summarize(emptyList(), once = listOf(OncePerTripRecord(9, "dtc_stored", "none", "trip_end")))
+        val status = r.texts["dtc_scan_status"]!!
+        assertTrue(status.startsWith("No scan"), status)
+        assertTrue("Partial scan" !in status, status)
+        assertEquals("No scan (ECU did not answer); trip-end stored read: answered", status)
+        assertEquals("none", r.texts["dtc_codes"])
+        assertEquals(0.0, r.numbers["dtc_count"])
+    }
+
+    @Test fun rawDtcKeepsPhase() {
+        val r = summarize(emptyList(), once = listOf(
+            OncePerTripRecord(2, "dtc_stored", "raw:trip_start", "43FF"),
+            OncePerTripRecord(9, "dtc_stored", "18DAF10E:raw:trip_end", "43EE"),
+        ))
+        assertEquals("raw 43FF (stored), 18DAF10E:raw 43EE (stored, at trip end)", r.texts["dtc_codes"])
+        assertEquals(0.0, r.numbers["dtc_count"])
+        assertEquals("Partial scan at trip start: stored; trip-end stored read: answered", r.texts["dtc_scan_status"])
     }
 
     @Test fun flags() {
