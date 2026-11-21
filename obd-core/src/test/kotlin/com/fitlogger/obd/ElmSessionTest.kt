@@ -53,7 +53,7 @@ class ElmSessionTest {
     @Test fun forbiddenModesRejected() = runTest {
         val fake = FakeAdapter(emptyMap())
         val session = ElmSession(fake, NullSink, { 0L })
-        listOf("04", "08 01", "2F0101", "3101", "3B01", "").forEach {
+        listOf("04", "08 01", "2F0101", "3101", "3B01", "", "0100\r04", "ATZ\n04", "0100\u000004").forEach {
             assertThrows<ForbiddenCommandException> { runBlocking { session.command(it) } }
         }
         assertEquals(emptyList<String>(), fake.written)

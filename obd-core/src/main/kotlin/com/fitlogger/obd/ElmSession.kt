@@ -53,6 +53,8 @@ class ElmSession(
     }
 
     private fun requireAllowed(cmd: String, normalized: String) {
+        // Embedded CR/LF or other unusual characters would let the adapter run a second command.
+        if (!cmd.all { it in SAFE_CHARS }) throw ForbiddenCommandException(cmd)
         if (normalized.startsWith("AT") || normalized.startsWith("ST")) return
         if (normalized.length < 2 || normalized.substring(0, 2) !in ALLOWED_MODES) {
             throw ForbiddenCommandException(cmd)
@@ -90,6 +92,7 @@ class ElmSession(
     }
 
     private companion object {
+        val SAFE_CHARS: Set<Char> = (('0'..'9') + ('A'..'Z') + ('a'..'z') + " ?<>.,=:".toList()).toSet()
         val ALLOWED_MODES = setOf("01", "03", "06", "07", "09", "0A")
     }
 }
