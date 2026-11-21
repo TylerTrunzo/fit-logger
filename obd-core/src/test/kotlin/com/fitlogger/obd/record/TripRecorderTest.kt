@@ -295,7 +295,8 @@ class TripRecorderTest {
         assertTrue("12" in e.detail, e.detail)
 
         val none = FakeRecordSink()
-        record(car(), none, previousKm = 111.5, untilMs = 5_000)
+        record(car(), none, previousKm = 111.5, untilMs = testScheduler.currentTime + 20_000)
+        assertTrue(none.samples.any { it.key == "distance_since_clear" && it.value == 112.0 })
         assertTrue(none.events.none { it.type == "unlogged_driving" })
     }
 
@@ -313,10 +314,33 @@ class TripRecorderTest {
 
     @Test fun misalignedReplyStoredRaw() = runTest {
         val sink = FakeRecordSink()
-        record(car(override = { cmd, _ -> if (cmd == fastChunk) "4104400B210C0C800D" else null }), sink, untilMs = 10_000)
+        record(car(override = { cmd, _ -> if (cmd == fastChunk) "4104400B210C0C800D" else null }), sink, untilMs = 60_000)
         val raw = sink.samples.filter { it.key == "mode01_raw" }
         assertTrue(raw.isNotEmpty())
         assertTrue(raw.all { it.value == null && it.raw == "4104400B210C0C800D" && it.source == "18DAF10E" })
+        // The chunk counts as failed: its PIDs are retried singly, so RPM keeps arriving and the trip does not end.
+        assertTrue(sink.samples.any { it.key == "rpm" && it.value == 800.0 && it.tMs > 45_000 })
+        assertEquals(listOf("stopped"), sink.ends.map { it.reason })
+        assertEquals(1, sink.starts.size)
+        assertTrue(sink.events.any { it.type == "multi_pid_fallback" })
+    }
+
+    @Test fun splitWithUnrequestedOrRepeatedPidStoredRaw() = runTest {
+        // Splits cleanly with the learned lengths, but 0x31 was not requested (4095 km is not the car's value).
+        val extra = "4104400B210C0C800D200E90310FFF"
+        val sink = FakeRecordSink()
+        record(car(override = { cmd, _ -> if (cmd == fastChunk) extra else null }), sink, untilMs = 10_000)
+        assertTrue(sink.samples.any { it.key == "mode01_raw" && it.raw == extra && it.value == null })
+        assertTrue(sink.samples.none { it.key == "distance_since_clear" && it.value == 4095.0 })
+        assertTrue(sink.samples.any { it.key == "distance_since_clear" && it.value == 112.0 })
+
+        // 0x0C twice: the second value (2000 rpm) must not overwrite the first silently.
+        val repeated = "4104400B210C0C800C1F400D200E90"
+        val sink2 = FakeRecordSink()
+        record(car(override = { cmd, _ -> if (cmd == fastChunk) repeated else null }), sink2, untilMs = testScheduler.currentTime + 10_000)
+        assertTrue(sink2.samples.any { it.key == "mode01_raw" && it.raw == repeated })
+        assertTrue(sink2.samples.none { it.key == "rpm" && it.value == 2000.0 })
+        assertTrue(sink2.samples.any { it.key == "rpm" && it.value == 800.0 })
     }
 
     @Test fun pollStatsReported() = runTest {
