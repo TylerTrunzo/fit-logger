@@ -40,7 +40,7 @@ import java.util.Locale
 class CaptureService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
-    private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var wakeLock: PowerManager.WakeLock? = null
     private val clock: () -> Long = System::currentTimeMillis
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -48,11 +48,21 @@ class CaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                startForeground(
-                    NOTIFICATION_ID,
-                    buildNotification("Capturing — connecting"),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-                )
+                if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                    return failStart("Bluetooth permission not granted")
+                }
+                try {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        buildNotification("Capturing — connecting", ongoing = true),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+                    )
+                } catch (e: SecurityException) {
+                    return failStart(e.message ?: "foreground start not permitted")
+                } catch (e: IllegalStateException) {
+                    // Includes ForegroundServiceStartNotAllowedException.
+                    return failStart(e.message ?: "foreground start not allowed")
+                }
                 if (job?.isActive != true) {
                     val address = intent.getStringExtra(EXTRA_DEVICE_ADDRESS)
                     job = scope.launch { capture(address) }
@@ -63,6 +73,12 @@ class CaptureService : Service() {
                 stopSelf()
             }
         }
+        return START_NOT_STICKY
+    }
+
+    private fun failStart(reason: String): Int {
+        _status.value = CaptureStatus.Ended(reason)
+        stopSelf()
         return START_NOT_STICKY
     }
 
@@ -77,25 +93,43 @@ class CaptureService : Service() {
             sink = JsonlTranscriptSink(File(dir, "transcript.jsonl"), clock = clock)
             val transport = try {
                 openTransport(address)
-            } catch (e: IOException) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 val reason = "could not connect: ${e.message}"
-                val now = clock()
-                sink.record(TranscriptEntry(0, Instant.ofEpochMilli(now).toString(), Dir.NOTE, reason))
+                note(sink, reason)
                 sink.close()
                 publish(CaptureStatus.Ended(reason))
                 return
             }
             Capture.run(transport, sink, clock).collect { st ->
-                if (st is CaptureStatus.Discovered) writeDiscovery(dir, st.report)
+                if (st is CaptureStatus.Discovered) {
+                    try {
+                        writeDiscovery(dir, st.report)
+                    } catch (e: Exception) {
+                        note(sink, "could not write discovery.json: ${e.message}")
+                    }
+                }
                 publish(st)
             }
         } catch (e: CancellationException) {
-            if (_status.value !is CaptureStatus.Ended) _status.value = CaptureStatus.Ended("stopped")
+            if (_status.value !is CaptureStatus.Ended) publish(CaptureStatus.Ended("stopped"))
             throw e
+        } catch (e: Exception) {
+            val reason = "error: ${e.message ?: e.javaClass.simpleName}"
+            sink?.let { note(it, reason) }
+            publish(CaptureStatus.Ended(reason))
         } finally {
             runCatching { sink?.close() }
             releaseWakeLock()
             stopSelf()
+        }
+    }
+
+    private fun note(sink: JsonlTranscriptSink, text: String) {
+        runCatching {
+            sink.record(TranscriptEntry(0, Instant.ofEpochMilli(clock()).toString(), Dir.NOTE, text))
+            sink.flush()
         }
     }
 
@@ -114,7 +148,7 @@ class CaptureService : Service() {
         return BluetoothSppTransport(device).also {
             try {
                 it.connect()
-            } catch (e: IOException) {
+            } catch (e: Throwable) {
                 it.close()
                 throw e
             }
@@ -135,10 +169,18 @@ class CaptureService : Service() {
             is CaptureStatus.Discovered -> "Capturing — discovery done"
             CaptureStatus.Initializing -> "Capturing — initializing"
         }
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text))
+        if (st is CaptureStatus.Ended) {
+            // Keep the reason visible after the service stops: detach, then replace with a non-ongoing notice.
+            stopForeground(STOP_FOREGROUND_DETACH)
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification(text, ongoing = false))
+        } else {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification(text, ongoing = true))
+        }
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(text: String, ongoing: Boolean): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Capture", NotificationManager.IMPORTANCE_LOW),
@@ -151,7 +193,7 @@ class CaptureService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("Fit Logger")
             .setContentText(text)
-            .setOngoing(true)
+            .setOngoing(ongoing)
             .setContentIntent(tap)
             .build()
     }
@@ -159,6 +201,7 @@ class CaptureService : Service() {
     private fun acquireWakeLock() {
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fitlogger:capture").apply {
+            setReferenceCounted(false)
             acquire(WAKE_LOCK_TIMEOUT_MS)
         }
     }

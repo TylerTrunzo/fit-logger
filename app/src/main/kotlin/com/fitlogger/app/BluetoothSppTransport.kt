@@ -5,7 +5,9 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import com.fitlogger.obd.Transport
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
@@ -29,6 +31,8 @@ class BluetoothSppTransport(private val device: BluetoothDevice) : Transport {
             try {
                 s.connect()
                 socket = s
+                // connect() is not cancellable; if cancelled meanwhile, throw so callers close us.
+                currentCoroutineContext().ensureActive()
                 return@withContext
             } catch (e: IOException) {
                 first = first ?: e
