@@ -21,6 +21,16 @@ the page could not log in the background, and most of its "102 channels" were
 hard-coded demo values or invented Honda codes. Nothing from it is reused
 except as a reference for standard Mode 01 decoding.
 
+## Long-term direction
+
+The owner's end goal is to **collect as much data as possible** from the car
+and phone. The phases below are an order of work, not a ceiling: each phase
+should widen coverage, and nothing in v1 should make wider coverage harder.
+Over time that means every standard OBD-II reading the car supports, every
+module in the car that will answer (engine, transmission, ABS, and others),
+verified Honda-specific readings, and useful phone sensors (GPS now;
+accelerometer later). Data is only added if it is real and verifiable.
+
 ## Goals
 
 1. **Reliable connection** to the OBDLink MX+ over Bluetooth Classic (SPP/RFCOMM).
@@ -190,7 +200,10 @@ are exactly what B and C do worst.
 - **Phase 1, v1:** everything in this document, tuned from the Phase 0 logs
   (tiers, rates, which PIDs to batch, timeouts). Phase 0 transcripts become the
   test fixtures for the parser and decoders.
-- **Phase 2:** Honda enhanced readings (CVT etc.), verified codes only.
+- **Phase 2:** Honda enhanced readings (CVT, and as many other modules as
+  can be verified), verified codes only.
+- **Phase 3+:** keep widening coverage, e.g. phone accelerometer and anything
+  else that turns out to be readable and real.
 - **Later:** the master-spreadsheet integration.
 
 ### Background operation
