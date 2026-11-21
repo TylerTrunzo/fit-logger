@@ -14,6 +14,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -166,6 +169,13 @@ private fun CaptureScreen(resumeTick: Int) {
 
     var sharing by remember { mutableStateOf(false) }
     var shareError by remember { mutableStateOf<String?>(null) }
+    var saveMessage by remember { mutableStateOf<String?>(null) }
+    var viewing by rememberSaveable { mutableStateOf<String?>(null) }
+
+    viewing?.let { name ->
+        LogViewer(File(LogExporter.capturesDir(context), name), resumeTick, onClose = { viewing = null })
+        return
+    }
 
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -250,13 +260,36 @@ private fun CaptureScreen(resumeTick: Int) {
         if (captures.isEmpty()) {
             Text("No captures yet.")
         } else {
+            Text("Tap a capture to view its log.", style = MaterialTheme.typography.bodyMedium)
             captures.forEach { (name, size) ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { viewing = name }.padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(name)
                     Text(formatSize(size))
                 }
             }
         }
+
+        OutlinedButton(
+            enabled = captures.isNotEmpty() && !sharing,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                sharing = true
+                saveMessage = null
+                scope.launch {
+                    saveMessage = try {
+                        "Saved to " + withContext(Dispatchers.IO) { LogExporter.saveToDownloads(context) }
+                    } catch (e: Exception) {
+                        "Could not save: ${e.message ?: e.javaClass.simpleName}"
+                    } finally {
+                        sharing = false
+                    }
+                }
+            },
+        ) { Text("Save logs to Downloads") }
+        saveMessage?.let { Text(it) }
 
         Button(
             enabled = captures.isNotEmpty() && !sharing,
@@ -282,6 +315,22 @@ private fun CaptureScreen(resumeTick: Int) {
             },
         ) { Text(if (sharing) "Preparing..." else "Share logs") }
         shareError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/** Full-screen, read-only view of one capture's transcript, small monospace text so it can be photographed. */
+@Composable
+private fun LogViewer(dir: File, refresh: Int, onClose: () -> Unit) {
+    var lines by remember { mutableStateOf(listOf("Loading...")) }
+    LaunchedEffect(dir, refresh) { lines = withContext(Dispatchers.IO) { TranscriptText.tail(dir) } }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+        Text(dir.name, style = MaterialTheme.typography.titleMedium)
+        SelectionContainer {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                lines.forEach { Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 15.sp) }
+            }
+        }
     }
 }
 

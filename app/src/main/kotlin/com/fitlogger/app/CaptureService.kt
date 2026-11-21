@@ -120,8 +120,10 @@ class CaptureService : Service() {
         var sink: JsonlTranscriptSink? = null
         try {
             sink = JsonlTranscriptSink(File(dir, "transcript.jsonl"), clock = clock)
+            val openSink = sink
+            note(openSink, "app ${appVersion()} capture starting")
             val transport = try {
-                openTransport(address)
+                openTransport(address) { note(openSink, "connect attempt failed: $it") }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -165,7 +167,11 @@ class CaptureService : Service() {
         }
     }
 
-    private suspend fun openTransport(address: String?): BluetoothSppTransport {
+    private fun appVersion(): String = runCatching {
+        packageManager.getPackageInfo(packageName, 0).versionName
+    }.getOrNull() ?: "?"
+
+    private suspend fun openTransport(address: String?, onAttemptFailed: (String) -> Unit): BluetoothSppTransport {
         if (address == null) throw IOException("no device selected")
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             throw IOException("Bluetooth permission not granted")
@@ -179,7 +185,7 @@ class CaptureService : Service() {
         }
         return BluetoothSppTransport(device).also {
             try {
-                it.connect()
+                it.connect(onAttemptFailed)
             } catch (e: Throwable) {
                 it.close()
                 throw e

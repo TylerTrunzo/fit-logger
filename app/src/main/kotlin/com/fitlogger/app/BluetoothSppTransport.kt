@@ -17,29 +17,47 @@ import java.util.UUID
 class BluetoothSppTransport(private val device: BluetoothDevice) : Transport {
     private var socket: BluetoothSocket? = null
 
-    /** Secure RFCOMM first, insecure on failure; throws [IOException] if both fail. */
-    suspend fun connect() = withContext(Dispatchers.IO) {
-        var first: IOException? = null
-        for (secure in booleanArrayOf(true, false)) {
-            val s = try {
-                if (secure) device.createRfcommSocketToServiceRecord(SPP_UUID)
-                else device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
-            } catch (e: IOException) {
-                first = first ?: e
-                continue
-            }
-            try {
-                s.connect()
-                socket = s
-                // connect() is not cancellable; if cancelled meanwhile, throw so callers close us.
+    /**
+     * Tries secure RFCOMM, insecure RFCOMM, then a direct channel-1 socket (the workaround many OBD apps
+     * use for "read failed, socket might closed"), for up to [ROUNDS] rounds with a pause between.
+     * [onAttemptFailed] receives a description of each failed attempt (for the transcript).
+     * Throws [IOException] with the first error if every attempt fails.
+     */
+    suspend fun connect(onAttemptFailed: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
+        val methods: List<Pair<String, () -> BluetoothSocket>> = listOf(
+            "secure" to { device.createRfcommSocketToServiceRecord(SPP_UUID) },
+            "insecure" to { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+            "channel 1" to {
+                device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                    .invoke(device, 1) as BluetoothSocket
+            },
+        )
+        var first: Exception? = null
+        for (round in 1..ROUNDS) {
+            for ((name, create) in methods) {
                 currentCoroutineContext().ensureActive()
-                return@withContext
-            } catch (e: IOException) {
-                first = first ?: e
-                runCatching { s.close() }
+                val s = try {
+                    create()
+                } catch (e: Exception) {
+                    onAttemptFailed("round $round $name: could not create socket: ${e.message ?: e.javaClass.simpleName}")
+                    first = first ?: e
+                    continue
+                }
+                try {
+                    s.connect()
+                    socket = s
+                    // connect() is not cancellable; if cancelled meanwhile, throw so callers close us.
+                    currentCoroutineContext().ensureActive()
+                    return@withContext
+                } catch (e: IOException) {
+                    onAttemptFailed("round $round $name: ${e.message ?: e.javaClass.simpleName}")
+                    first = first ?: e
+                    runCatching { s.close() }
+                }
             }
+            if (round < ROUNDS) delay(RETRY_PAUSE_MS)
         }
-        throw first ?: IOException("could not open RFCOMM socket")
+        throw first as? IOException ?: IOException("could not open RFCOMM socket", first)
     }
 
     override suspend fun write(bytes: ByteArray) {
@@ -73,5 +91,7 @@ class BluetoothSppTransport(private val device: BluetoothDevice) : Transport {
     companion object {
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
         private const val POLL_MS = 5L
+        private const val ROUNDS = 3
+        private const val RETRY_PAUSE_MS = 1500L
     }
 }

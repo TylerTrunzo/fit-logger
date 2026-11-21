@@ -12,11 +12,15 @@ android {
         applicationId = "com.fitlogger.app"
         minSdk = 31
         targetSdk = 36
-        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = System.getenv("GITHUB_REF_NAME")
-            ?.takeIf { it.isNotBlank() }
-            ?.let { if (it.startsWith("v")) it.removePrefix("v") else it }
-            ?: "0.0.0-dev"
+        // Release tags look like v0.1.1. versionCode is derived from the version itself
+        // (major*10000 + minor*100 + patch) so local and CI builds of the same version agree
+        // and every newer version installs over an older one.
+        val tagVersion = System.getenv("APP_VERSION")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("GITHUB_REF_NAME")?.takeIf { System.getenv("GITHUB_REF_TYPE") == "tag" && it.matches(Regex("v\\d+\\.\\d+\\.\\d+")) }
+                ?.removePrefix("v")
+        versionName = tagVersion ?: "0.0.0-dev"
+        versionCode = tagVersion?.split(".")?.map { it.toInt() }
+            ?.let { (major, minor, patch) -> major * 10000 + minor * 100 + patch } ?: 1
     }
 
     signingConfigs {
