@@ -151,4 +151,30 @@ class DiscoveryTest {
         assertEquals("T:00 R:00\r\r>", report.adapterInfo["ATCS"])
         assertEquals("00:FF F\r\r>", report.adapterInfo["ATPPS"])
     }
+
+    @Test fun slowCarAnswersOnceReplyTimeoutIsLongest() = runTest {
+        // Real-car pattern: NO DATA everywhere at default timing, no CAN errors, silent bus.
+        var slow = false
+        val fake = FakeAdapter(
+            initScript + mapOf(
+                "ATCSM1" to ok("OK"), "ATAT0" to ok("OK"), "ATMA" to listOf(), "" to ok("STOPPED"),
+                "0900" to noData, "0600" to noData, "0120" to noData,
+            ),
+            replyOverride = { cmd, _ ->
+                when {
+                    cmd == "ATSTFF" -> { slow = true; ok("OK") }
+                    cmd == "0100" && !slow -> noData
+                    cmd == "0100" -> ok(sf("7E8", "4100BE3FA812"))
+                    else -> null
+                }
+            },
+        )
+        val report = Discovery.run(ElmSession(fake, NullSink, { 0L }), { 0L })
+        val sent = fake.written.map { it.trim() }
+        assertEquals(listOf(0x7E8), report.ecus.map { it.responseHeader })
+        assertEquals("replied: 7E8", report.adapterInfo["SLOW_TIMING"])
+        assertTrue("LATE_REPLY_MONITOR" in report.adapterInfo)
+        assertTrue(sent.indexOf("ATAT0") < sent.indexOf("ATSTFF"), "$sent")
+        assertFalse("ATSP0" in sent, "no protocol search once the slow retry works: $sent")
+    }
 }

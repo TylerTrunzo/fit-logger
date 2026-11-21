@@ -24,6 +24,8 @@ object Discovery {
     private const val PROBE_TIMEOUT_MS = 500L
     private const val AUTO_SEARCH_TIMEOUT_MS = 20_000L
     private const val MONITOR_MS = 3_000L
+    private const val LATE_MONITOR_MS = 2_000L
+    private const val SLOW_TIMEOUT_MS = 4_000L
     private val INIT = listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATSP6")
     private val INFO = listOf("ATI", "STDI", "ATDPN", "ATRV")
 
@@ -55,6 +57,21 @@ object Discovery {
             payloads(obd("0100", PROBE_TIMEOUT_MS)).forEach { (h, p) -> if (h == req + 8 && isReply(p, 0x41, 0x00)) found += h }
         }
 
+        // Nothing answered within the adapter's default ~100-200 ms reply window. A car whose replies come later
+        // looks exactly like this (bus fine, no CAN errors, NO DATA). First listen right after a request to catch
+        // a late reply, then retry with adaptive timing off and the longest reply timeout (ATSTFF, about 1 s).
+        // These timing settings stay in effect for the rest of the session if they work.
+        if (found.isEmpty()) {
+            session.command("ATCSM1") // silent monitoring: never acknowledge frames
+            session.command("ATSH7DF")
+            obd("0100")
+            info["LATE_REPLY_MONITOR"] = session.monitor(LATE_MONITOR_MS)
+            session.command("ATAT0")
+            session.command("ATSTFF")
+            payloads(obd("0100", SLOW_TIMEOUT_MS)).forEach { (h, p) -> if (isReply(p, 0x41, 0x00)) found += h }
+            info["SLOW_TIMING"] = if (found.isEmpty()) "no reply" else "replied: " + found.joinToString { "%03X".format(it) }
+        }
+
         // Nothing answered on CAN 11-bit/500k: let the adapter search every protocol itself, and record what it picked.
         if (found.isEmpty()) {
             session.command("ATSP0")
@@ -67,7 +84,6 @@ object Discovery {
         // can hear the car's CAN bus at all, its CAN error counters, and its stored settings.
         if (found.isEmpty()) {
             session.command("ATSP6")
-            session.command("ATCSM1") // silent monitoring: never acknowledge frames
             info["MONITOR_CAN11"] = session.monitor(MONITOR_MS)
             info["ATCS"] = session.command("ATCS").raw
             info["ATPPS"] = session.command("ATPPS").raw
