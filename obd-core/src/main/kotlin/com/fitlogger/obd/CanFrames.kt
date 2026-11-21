@@ -48,11 +48,15 @@ private class Assembly(val expected: Int) {
 }
 
 /**
- * Reassembles ISO-TP messages per header, returning payloads with PCI bytes removed.
- * Incomplete, out-of-sequence, or orphaned messages are dropped.
+ * Walks [frames] and calls [onMessage] for each completed ISO-TP message (PCI bytes removed). [onFirstFrame] is
+ * called when a first frame of a multi-frame message arrives for a header. Incomplete, out-of-sequence, or
+ * orphaned messages are dropped.
  */
-fun reassemble(frames: List<CanFrame>): Map<Int, ByteArray> {
-    val done = LinkedHashMap<Int, ByteArray>()
+private fun parseIsoTp(
+    frames: List<CanFrame>,
+    onFirstFrame: (Int) -> Unit,
+    onMessage: (Int, ByteArray) -> Unit,
+) {
     val open = HashMap<Int, Assembly>()
     for (f in frames) {
         val d = f.data
@@ -62,16 +66,16 @@ fun reassemble(frames: List<CanFrame>): Map<Int, ByteArray> {
         when (type) {
             0 -> {
                 open.remove(f.header)
-                if (low >= 1 && d.size - 1 >= low) done[f.header] = d.copyOfRange(1, 1 + low)
+                if (low >= 1 && d.size - 1 >= low) onMessage(f.header, d.copyOfRange(1, 1 + low))
             }
             1 -> {
-                done.remove(f.header)
+                onFirstFrame(f.header)
                 open.remove(f.header)
                 if (d.size < 2) continue
                 val len = (low shl 8) or (d[1].toInt() and 0xFF)
                 val a = Assembly(len)
                 a.buffer.write(d, 2, minOf(d.size - 2, len))
-                if (a.buffer.size() >= len) done[f.header] = a.buffer.toByteArray() else open[f.header] = a
+                if (a.buffer.size() >= len) onMessage(f.header, a.buffer.toByteArray()) else open[f.header] = a
             }
             2 -> {
                 val a = open[f.header] ?: continue
@@ -82,11 +86,30 @@ fun reassemble(frames: List<CanFrame>): Map<Int, ByteArray> {
                 a.nextSeq = (a.nextSeq + 1) and 0x0F
                 a.buffer.write(d, 1, minOf(d.size - 1, a.expected - a.buffer.size()))
                 if (a.buffer.size() >= a.expected) {
-                    done[f.header] = a.buffer.toByteArray()
+                    onMessage(f.header, a.buffer.toByteArray())
                     open.remove(f.header)
                 }
             }
         }
     }
+}
+
+/**
+ * Reassembles ISO-TP messages per header, returning the last completed payload per header with PCI bytes removed.
+ * Incomplete, out-of-sequence, or orphaned messages are dropped.
+ */
+fun reassemble(frames: List<CanFrame>): Map<Int, ByteArray> {
+    val done = LinkedHashMap<Int, ByteArray>()
+    parseIsoTp(frames, onFirstFrame = { done.remove(it) }, onMessage = { h, p -> done[h] = p })
+    return done
+}
+
+/**
+ * Like [reassemble] but keeps every completed message per header in arrival order (Mode 06 and Mode 09 can
+ * answer with several messages).
+ */
+fun reassembleAll(frames: List<CanFrame>): Map<Int, List<ByteArray>> {
+    val done = LinkedHashMap<Int, MutableList<ByteArray>>()
+    parseIsoTp(frames, onFirstFrame = {}, onMessage = { h, p -> done.getOrPut(h) { mutableListOf() }.add(p) })
     return done
 }

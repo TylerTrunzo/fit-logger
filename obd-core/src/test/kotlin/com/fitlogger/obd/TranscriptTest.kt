@@ -36,4 +36,17 @@ class TranscriptTest {
         assertEquals("RX", second["dir"]!!.jsonPrimitive.content)
         assertEquals("41\r>", second["text"]!!.jsonPrimitive.content)
     }
+
+    @Test fun closeClosesStreamWhenFlushThrows() {
+        val file = File(dir, "c.jsonl")
+        val sink = JsonlTranscriptSink(file, 2000) { 0L }
+        val streamField = JsonlTranscriptSink::class.java.getDeclaredField("stream").apply { isAccessible = true }
+        val stream = streamField.get(sink) as java.io.FileOutputStream
+        sink.record(TranscriptEntry(0, "w", Dir.TX, "x"))
+        stream.close() // makes the flush/sync inside close() throw
+        try { sink.close() } catch (_: java.io.IOException) {}
+        // a second close must be a harmless no-op (closed flag set despite the exception)
+        sink.close()
+        org.junit.jupiter.api.Assertions.assertFalse(stream.channel.isOpen)
+    }
 }

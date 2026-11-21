@@ -56,8 +56,11 @@ class JsonlTranscriptSink(
     @Synchronized
     override fun close() {
         if (closed) return
-        flush()
-        closed = true
-        writer.close()
+        try {
+            flush()
+        } finally {
+            closed = true
+            writer.close()
+        }
     }
 }
