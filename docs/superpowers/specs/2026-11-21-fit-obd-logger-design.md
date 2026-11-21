@@ -286,15 +286,36 @@ come from logged data, never a constant.
 
 ### Export ("AI-ready bundle")
 
-One button exports a date range (default: everything) as a **.zip** shared via
+**Main export: one Excel workbook (.xlsx)** containing everything, as the
+owner prefers a single file. Sheets:
+
+1. `README` — the data dictionary (same content as `README.md` below), so the
+   file explains itself to an AI or a person.
+2. `Trip Summary` — one row per trip.
+3. `All Readings` — every logged parameter for every trip, **one row per
+   second**, columns: trip id, timestamp, then one column per parameter with
+   unit in the header (including GPS). Readings polled faster than once a
+   second are averaged into that second (documented in README); a cell with no
+   fresh reading that second is left empty. If a sheet approaches Excel's
+   1,048,576-row limit it continues on `All Readings 2`, etc.
+4. `Codes & Tests` — all once-per-trip results.
+5. `Events` — connection and data-quality events.
+
+Every individual reading at its full rate (several per second for fast
+readings) does not go in the workbook: at full rate it would hit Excel's row
+limit within weeks and make the file too large for AI uploads. Those stay in
+the database and in the full zip export below. If the selected date range
+would make the workbook too large, the app offers to split it into one
+workbook per month.
+
+**Full export (.zip)**, also one button: the workbook above plus the files
+below. One button exports a date range (default: everything) as a **.zip** shared via
 the Android share sheet (to Drive, email, files, USB, etc. once on Wi-Fi):
 
 - `trips_summary.csv` — one row per trip; small enough to hand an AI whole.
-- `trips/<start-time>_<trip-id>.csv` — per-trip detail in **wide** format, one
-  row per second (builder may choose a finer row interval), one column per
-  parameter, headers including units (e.g. `coolant_temp_F`). A cell is filled
-  only if a fresh sample exists for that interval; otherwise it is left empty.
-  No carrying old values forward silently.
+- `trips/<start-time>_<trip-id>.csv` — per-trip detail with **every individual
+  reading at full rate** (no averaging): timestamp, parameter, value, unit,
+  source. Nothing carried forward or filled in.
 - `codes_and_tests.csv` — all once-per-trip results (DTCs, readiness, Mode 06).
 - `events.csv` — connection and data-quality events.
 - `README.md` — a data dictionary: what the car and adapter are, every column,
