@@ -1,5 +1,6 @@
 package com.fitlogger.obd
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
@@ -33,9 +34,16 @@ object Capture {
         clock: () -> Long,
         config: CaptureConfig = CaptureConfig(),
     ): Flow<CaptureStatus> = flow {
+        val start = clock()
         try {
             emit(CaptureStatus.Initializing)
-            runCapture(transport, sink, clock, config)
+            runCapture(transport, sink, clock, config, start)
+        } catch (e: IOException) {
+            endNote(sink, clock, start, "connection lost: ${e.message}")
+            throw e
+        } catch (e: CancellationException) {
+            endNote(sink, clock, start, "cancelled")
+            throw e
         } finally {
             // Also runs on collector cancellation; none of these suspend.
             runCatching { sink.flush() }
@@ -47,13 +55,30 @@ object Capture {
         if (e is IOException) emit(CaptureStatus.Ended("connection lost: ${e.message}")) else throw e
     }
 
+    private fun note(sink: TranscriptSink, clock: () -> Long, start: Long, text: String) {
+        val now = clock()
+        sink.record(TranscriptEntry(now - start, Instant.ofEpochMilli(now).toString(), Dir.NOTE, text))
+    }
+
+    private fun endNote(sink: TranscriptSink, clock: () -> Long, start: Long, reason: String) {
+        runCatching { note(sink, clock, start, "capture ended: $reason") }
+    }
+
+    /** One-line form of an adapter reply for display: no CR/LF/prompt characters, whitespace collapsed. */
+    private fun oneLine(raw: String): String =
+        raw.replace(Regex("[\\r\\n>]+"), " ").replace(Regex("\\s+"), " ").trim().ifEmpty { "no reply" }
+
     private suspend fun FlowCollector<CaptureStatus>.runCapture(
         transport: Transport,
         sink: TranscriptSink,
         clock: () -> Long,
         config: CaptureConfig,
+        start: Long,
     ) {
-        val start = clock()
+        suspend fun FlowCollector<CaptureStatus>.end(reason: String) {
+            endNote(sink, clock, start, reason)
+            emit(CaptureStatus.Ended(reason))
+        }
         val session = ElmSession(transport, sink, clock)
         val report = Discovery.run(session, clock)
         val now = clock()
@@ -65,7 +90,7 @@ object Capture {
         )
         emit(CaptureStatus.Discovered(report))
         if (report.ecus.isEmpty()) {
-            emit(CaptureStatus.Ended("no ECUs responded"))
+            end("no ECUs responded")
             return
         }
 
@@ -92,9 +117,11 @@ object Capture {
         // Discovery and the once-reads leave an arbitrary header selected; start polling from a known state.
         lastHeader = null
         val perRequest = if (report.multiPidSupported) config.maxPidsPerRequest.coerceAtLeast(1) else 1
-        val plan = report.ecus.map { ecu -> ecu to ecu.mode01Pids.sorted().chunked(perRequest) }
-        if (plan.all { it.second.isEmpty() }) {
-            emit(CaptureStatus.Ended("no Mode 01 PIDs supported"))
+        val pidsByEcu = report.ecus.map { ecu -> ecu to ecu.mode01Pids.sorted() }
+        // ECUs that rejected a multi-PID request and are now polled one PID at a time.
+        val singleOnly = HashSet<Int>()
+        if (pidsByEcu.all { it.second.isEmpty() }) {
+            end("no Mode 01 PIDs supported")
             return
         }
 
@@ -109,7 +136,9 @@ object Capture {
         emit(CaptureStatus.Polling(0, 0.0, null))
         while (true) {
             var roundGotLines = false
-            for ((ecu, chunks) in plan) {
+            var roundHadError = false
+            for ((ecu, pids) in pidsByEcu) {
+                val chunks = pids.chunked(if (ecu.responseHeader in singleOnly) 1 else perRequest)
                 for (chunk in chunks) {
                     val t = clock()
                     if (lastBatteryAt == null || t - lastBatteryAt!! >= config.batteryEveryMs) {
@@ -117,16 +146,37 @@ object Capture {
                         session.command("ATRV")
                     }
                     select(ecu)
-                    val reply = session.command("01" + chunk.joinToString("") { "%02X".format(it) })
+                    var reply = session.command("01" + chunk.joinToString("") { "%02X".format(it) })
                     requests++
+                    if (reply !is ElmResponse.Lines && chunk.size > 1) {
+                        // The ECU may not accept multi-PID requests: retry this chunk's PIDs one by one right away.
+                        var anySingleOk = false
+                        for (pid in chunk) {
+                            val single = session.command("01%02X".format(pid))
+                            requests++
+                            if (single is ElmResponse.Lines) {
+                                anySingleOk = true
+                                reply = single
+                            } else if (!anySingleOk) {
+                                reply = single
+                            }
+                        }
+                        if (anySingleOk && singleOnly.add(ecu.responseHeader)) {
+                            note(
+                                sink, clock, start,
+                                "ECU %03X: multi-PID request failed, switching to single PIDs".format(ecu.responseHeader),
+                            )
+                        }
+                    }
                     val after = clock()
                     if (reply is ElmResponse.Lines) {
                         lastLinesAt = after
                         roundGotLines = true
                     } else {
-                        lastError = reply.raw
+                        roundHadError = true
+                        lastError = oneLine(reply.raw)
                         if (after - lastLinesAt >= SILENCE_LIMIT_MS) {
-                            emit(CaptureStatus.Ended("car stopped responding"))
+                            end("car stopped responding")
                             return
                         }
                     }
@@ -138,6 +188,7 @@ object Capture {
                     }
                 }
             }
+            if (!roundHadError) lastError = null
             // A round of pure failures must not spin; this also lets the silence limit elapse on a dead link.
             if (!roundGotLines) delay(ERROR_BACKOFF_MS)
         }

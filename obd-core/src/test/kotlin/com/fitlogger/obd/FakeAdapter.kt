@@ -11,7 +11,10 @@ class FakeAdapter(
     private val headerScripts: Map<String, Map<String, List<String>>> = emptyMap(),
     /** Delay (virtual time under runTest) before each reply is made available. */
     private val replyDelayMs: Long = 0,
+    /** Optional dynamic override: (normalized command, 1-based count of that command so far) -> reply, or null to use the script. */
+    private val replyOverride: ((String, Int) -> List<String>?)? = null,
 ) : Transport {
+    private val counts = HashMap<String, Int>()
     private var header: String? = null
 
     private val chunks = Channel<ByteArray>(Channel.UNLIMITED)
@@ -27,7 +30,9 @@ class FakeAdapter(
         written += text
         val key = text.trimEnd('\r', '\n').replace(" ", "").uppercase()
         if (key.startsWith("ATSH")) header = key.removePrefix("ATSH")
-        val reply = headerScripts[header]?.get(key) ?: script[key] ?: listOf("?\r\r>")
+        val count = (counts[key] ?: 0) + 1
+        counts[key] = count
+        val reply = replyOverride?.invoke(key, count) ?: headerScripts[header]?.get(key) ?: script[key] ?: listOf("?\r\r>")
         reply.forEach { chunks.trySend(it.toByteArray(Charsets.ISO_8859_1)) }
     }
 

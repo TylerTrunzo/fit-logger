@@ -248,4 +248,59 @@ class CaptureTest {
         assertTrue(thrown === boom, "got $thrown")
         assertTrue(sink.flushed && sink.closed && fake.closed)
     }
+
+    private fun TrackingSink.lastNote() = entries.last().also { assertEquals(Dir.NOTE, it.dir) }.text
+
+    @Test fun multiPidRejectedFallsBackToSinglePids() = runTest {
+        val m = car(extra = mapOf("010C0D" to ok(sf("7E8", "410C00000D00"))))
+        m["0101050C"] = noData
+        m["010D11"] = noData
+        val fake = FakeAdapter(m, replyDelayMs = 100)
+        val sink = TrackingSink()
+        val statuses = runUntil(fake, sink, CaptureConfig(batteryEveryMs = 1_000_000, maxPidsPerRequest = 3), polling(400))
+        assertTrue((statuses[1] as CaptureStatus.Discovered).report.multiPidSupported)
+        assertTrue(statuses.none { it is CaptureStatus.Ended }, "ended: ${statuses.last()}")
+        assertTrue(testScheduler.currentTime > 30_000, "ran ${testScheduler.currentTime}")
+        val sent = fake.sent()
+        val polled = sent.drop(sent.lastIndexOf("0902") + 1).filter { it.startsWith("01") }
+        // Round 1: chunk fails, its PIDs are re-polled singly right away; then the second chunk likewise.
+        assertEquals(listOf("0101050C", "0101", "0105", "010C", "010D11", "010D", "0111"), polled.take(7))
+        // From then on the ECU is polled singly: the multi-PID chunks are never sent again.
+        assertEquals(1, polled.count { it == "0101050C" })
+        assertEquals(listOf("0101", "0105", "010C", "010D", "0111"), polled.drop(7).take(5))
+        val notes = sink.entries.filter { it.dir == Dir.NOTE && it.text.contains("switching to single PIDs") }
+        assertEquals(listOf("ECU 7E8: multi-PID request failed, switching to single PIDs"), notes.map { it.text })
+    }
+
+    @Test fun transcriptEndsWithReasonOnSilence() = runTest {
+        val sink = TrackingSink()
+        Capture.run(FakeAdapter(car(polls = noData, extra = mapOf("0101" to noData))), sink, clock()).toList()
+        assertEquals("capture ended: car stopped responding", sink.lastNote())
+    }
+
+    @Test fun transcriptEndsWithReasonOnTransportFailure() = runTest {
+        val sink = TrackingSink()
+        Capture.run(FakeAdapter(car(), failAfterReads = 60), sink, clock()).toList()
+        assertTrue(sink.lastNote().startsWith("capture ended: connection lost"), sink.lastNote())
+    }
+
+    @Test fun transcriptEndsWithReasonOnCancellation() = runTest {
+        val sink = TrackingSink()
+        Capture.run(FakeAdapter(car(), replyDelayMs = 100), sink, clock()).take(4).toList()
+        assertEquals("capture ended: cancelled", sink.lastNote())
+        assertTrue(sink.closed)
+    }
+
+    @Test fun lastErrorIsOneLineAndClearedWhenRoundIsClean() = runTest {
+        // 0111 fails for occurrences 3..14, then recovers.
+        val override: (String, Int) -> List<String>? = { key, n -> if (key == "0111" && n in 3..14) noData else null }
+        val fake = FakeAdapter(car(), replyDelayMs = 100, replyOverride = override)
+        val statuses = runUntil(fake, TrackingSink(), stop = polling(120))
+        val pollings = statuses.filterIsInstance<CaptureStatus.Polling>()
+        val errors = pollings.mapNotNull { it.lastError }
+        assertTrue(errors.isNotEmpty())
+        assertTrue(errors.all { it == "NO DATA" }, errors.toString())
+        assertNull(pollings.last().lastError)
+        assertTrue(pollings.indexOfLast { it.lastError != null } < pollings.lastIndex)
+    }
 }

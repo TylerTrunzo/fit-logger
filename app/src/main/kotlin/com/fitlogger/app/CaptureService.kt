@@ -35,11 +35,16 @@ import java.text.SimpleDateFormat
 import java.time.Instant
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /** Foreground service that runs one capture against the chosen adapter. */
 class CaptureService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
+    /** True once STOP cancelled [job]; a START arriving before it finishes then waits for it instead of being ignored. */
+    private var stopRequested = false
+    /** Start id of the START that owns the current run; stopSelf(id) only stops if no later command arrived. */
+    @Volatile private var runStartId = 0
     @Volatile private var wakeLock: PowerManager.WakeLock? = null
     private val clock: () -> Long = System::currentTimeMillis
 
@@ -49,7 +54,7 @@ class CaptureService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-                    return failStart("Bluetooth permission not granted")
+                    return failStart(startId, "Bluetooth permission not granted")
                 }
                 try {
                     startForeground(
@@ -58,36 +63,59 @@ class CaptureService : Service() {
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
                     )
                 } catch (e: SecurityException) {
-                    return failStart(e.message ?: "foreground start not permitted")
+                    return failStart(startId, e.message ?: "foreground start not permitted")
                 } catch (e: IllegalStateException) {
                     // Includes ForegroundServiceStartNotAllowedException.
-                    return failStart(e.message ?: "foreground start not allowed")
+                    return failStart(startId, e.message ?: "foreground start not allowed")
                 }
-                if (job?.isActive != true) {
-                    val address = intent.getStringExtra(EXTRA_DEVICE_ADDRESS)
-                    job = scope.launch { capture(address) }
+                runStartId = startId
+                val previous = job
+                if (previous?.isActive == true && !stopRequested) return START_NOT_STICKY // duplicate START
+                stopRequested = false
+                val run = nextRun.incrementAndGet()
+                val address = intent.getStringExtra(EXTRA_DEVICE_ADDRESS)
+                _discovery.value = null
+                _status.value = CaptureStatus.Initializing
+                job = scope.launch {
+                    // A stopped run may still be unwinding (BluetoothSocket.connect is not cancellable); never overlap it.
+                    try {
+                        previous?.join()
+                    } catch (e: CancellationException) {
+                        publish(run, CaptureStatus.Ended("stopped"))
+                        throw e
+                    }
+                    capture(run, address)
                 }
             }
             ACTION_STOP -> {
+                stopRequested = true
                 job?.cancel()
-                stopSelf()
+                stopSelf(startId)
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun failStart(reason: String): Int {
+    private fun failStart(startId: Int, reason: String): Int {
+        if (job?.isActive == true) return START_NOT_STICKY // a capture is running; do not disturb it
         _status.value = CaptureStatus.Ended(reason)
-        stopSelf()
+        // startForegroundService promised a startForeground call: make it if allowed, tolerate failure.
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification(reason, ongoing = false))
+            stopForeground(STOP_FOREGROUND_DETACH)
+        } catch (e: Exception) {
+            // Not allowed (e.g. missing permission); nothing more to do than stop.
+        }
+        stopSelf(startId)
         return START_NOT_STICKY
     }
 
-    private suspend fun capture(address: String?) {
+    private suspend fun capture(run: Long, address: String?) {
         val dir = File(filesDir, "captures/" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(clock())))
         dir.mkdirs()
         _currentLogDir.value = dir
         _discovery.value = null
-        _status.value = CaptureStatus.Initializing
+        publish(run, CaptureStatus.Initializing)
         acquireWakeLock()
         var sink: JsonlTranscriptSink? = null
         try {
@@ -100,33 +128,35 @@ class CaptureService : Service() {
                 val reason = "could not connect: ${e.message}"
                 note(sink, reason)
                 sink.close()
-                publish(CaptureStatus.Ended(reason))
+                publish(run, CaptureStatus.Ended(reason))
                 return
             }
             Capture.run(transport, sink, clock).collect { st ->
                 if (st is CaptureStatus.Discovered) {
-                    _discovery.value = st.report
+                    if (isCurrent(run)) _discovery.value = st.report
                     try {
                         writeDiscovery(dir, st.report)
                     } catch (e: Exception) {
                         note(sink, "could not write discovery.json: ${e.message}")
                     }
                 }
-                publish(st)
+                publish(run, st)
             }
         } catch (e: CancellationException) {
-            if (_status.value !is CaptureStatus.Ended) publish(CaptureStatus.Ended("stopped"))
+            if (isCurrent(run) && _status.value !is CaptureStatus.Ended) publish(run, CaptureStatus.Ended("stopped"))
             throw e
         } catch (e: Exception) {
             val reason = "error: ${e.message ?: e.javaClass.simpleName}"
             sink?.let { note(it, reason) }
-            publish(CaptureStatus.Ended(reason))
+            publish(run, CaptureStatus.Ended(reason))
         } finally {
             runCatching { sink?.close() }
             releaseWakeLock()
-            stopSelf()
+            if (isCurrent(run)) stopSelf(runStartId)
         }
     }
+
+    private fun isCurrent(run: Long) = nextRun.get() == run
 
     private fun note(sink: JsonlTranscriptSink, text: String) {
         runCatching {
@@ -162,7 +192,9 @@ class CaptureService : Service() {
         File(dir, "discovery.json").writeText(json.encodeToString(DiscoveryReport.serializer(), report))
     }
 
-    private fun publish(st: CaptureStatus) {
+    private fun publish(run: Long, st: CaptureStatus) {
+        // A superseded run (stopped, then a new START) must not touch shared status or the notification.
+        if (!isCurrent(run)) return
         _status.value = st
         val text = when (st) {
             is CaptureStatus.Polling ->
@@ -223,6 +255,7 @@ class CaptureService : Service() {
         const val ACTION_START = "com.fitlogger.app.action.START"
         const val ACTION_STOP = "com.fitlogger.app.action.STOP"
         const val EXTRA_DEVICE_ADDRESS = "device_address"
+        private val nextRun = AtomicLong(0)
         private const val CHANNEL_ID = "capture"
         private const val NOTIFICATION_ID = 1
         private const val WAKE_LOCK_TIMEOUT_MS = 3 * 60 * 60 * 1000L
