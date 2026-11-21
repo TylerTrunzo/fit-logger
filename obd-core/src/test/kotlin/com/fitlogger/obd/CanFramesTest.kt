@@ -73,4 +73,16 @@ class CanFramesTest {
     @Test fun consecutiveFrameWithoutFirstFrameIsIgnored() {
         assertTrue(reassemble(parseCanLines(listOf("7E82147424531363132"))).isEmpty())
     }
+
+    @Test fun twentyNineBitSingleFrame() {
+        val m = reassemble(parseCanLines(listOf("18DAF110064100BE3FA813")))
+        assertArrayEquals(hex("4100BE3FA813"), m[0x18DAF110])
+    }
+
+    @Test fun requestHeaderForBothWidths() {
+        assertEquals("ATSH7E0", requestHeaderCommand(0x7E8))
+        assertEquals("ATSHDA10F1", requestHeaderCommand(0x18DAF110))
+        assertEquals("7E8", headerName(0x7E8))
+        assertEquals("18DAF110", headerName(0x18DAF110))
+    }
 }

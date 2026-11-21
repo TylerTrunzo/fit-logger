@@ -96,10 +96,10 @@ object Capture {
 
         var lastHeader: Int? = null
         suspend fun select(ecu: EcuInfo) {
-            val req = ecu.responseHeader - 8
-            if (lastHeader != req) {
-                session.command("ATSH%03X".format(req))
-                lastHeader = req
+            val headerCmd = requestHeaderCommand(ecu.responseHeader)
+            if (lastHeader != ecu.responseHeader) {
+                session.command(headerCmd)
+                lastHeader = ecu.responseHeader
             }
         }
 
@@ -164,7 +164,7 @@ object Capture {
                         if (anySingleOk && singleOnly.add(ecu.responseHeader)) {
                             note(
                                 sink, clock, start,
-                                "ECU %03X: multi-PID request failed, switching to single PIDs".format(ecu.responseHeader),
+                                "ECU %s: multi-PID request failed, switching to single PIDs".format(headerName(ecu.responseHeader)),
                             )
                         }
                     }

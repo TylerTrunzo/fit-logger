@@ -1,23 +1,45 @@
 package com.fitlogger.obd
 
-/** One CAN frame: 11-bit [header] plus [data] bytes, including the ISO-TP PCI byte. */
+/** One CAN frame: 11-bit or 29-bit [header] plus [data] bytes, including the ISO-TP PCI byte. */
 class CanFrame(val header: Int, val data: ByteArray) {
     override fun equals(other: Any?): Boolean =
         other is CanFrame && header == other.header && data.contentEquals(other.data)
 
     override fun hashCode(): Int = 31 * header + data.contentHashCode()
 
-    override fun toString(): String = "CanFrame(%03X, %s)".format(header, data.joinToString("") { "%02X".format(it) })
+    override fun toString(): String = "CanFrame(%s, %s)".format(headerName(header), data.joinToString("") { "%02X".format(it) })
 }
 
-private val CAN_LINE = Regex("^[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{2})+$")
+private val CAN11_LINE = Regex("^[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{2})+$")
+private val CAN29_LINE = Regex("^[0-9A-Fa-f]{8}(?:[0-9A-Fa-f]{2})+$")
 
-/** Parses adapter lines (headers on, spaces off); lines that are not a 3-hex-digit header plus whole hex bytes are skipped. */
+/** Highest 11-bit CAN ID; anything above is a 29-bit ID. */
+private const val MAX_11BIT = 0x7FF
+
+/** `7E8` for 11-bit headers, `18DAF110` for 29-bit ones. */
+fun headerName(header: Int): String = if (header in 0..MAX_11BIT) "%03X".format(header) else "%08X".format(header)
+
+/**
+ * The adapter command that addresses requests to the ECU answering with [responseHeader]:
+ * 11-bit `7E8` → `ATSH7E0`; 29-bit `18DAF1xx` → `ATSHDAxxF1` (priority byte 18 is the adapter default).
+ */
+fun requestHeaderCommand(responseHeader: Int): String =
+    if (responseHeader in 0..MAX_11BIT) "ATSH%03X".format(responseHeader - 8)
+    else "ATSHDA%02XF1".format(responseHeader and 0xFF)
+
+/**
+ * Parses adapter lines (headers on, spaces off). 11-bit lines are a 3-hex-digit header plus whole bytes (odd
+ * length); 29-bit lines are an 8-hex-digit header plus whole bytes (even length). Anything else is skipped.
+ */
 fun parseCanLines(lines: List<String>): List<CanFrame> = lines.mapNotNull { raw ->
     val line = raw.trim()
-    if (!CAN_LINE.matches(line)) return@mapNotNull null
-    val data = ByteArray((line.length - 3) / 2) { line.substring(3 + it * 2, 5 + it * 2).toInt(16).toByte() }
-    CanFrame(line.substring(0, 3).toInt(16), data)
+    val headerLen = when {
+        CAN11_LINE.matches(line) -> 3
+        CAN29_LINE.matches(line) -> 8
+        else -> return@mapNotNull null
+    }
+    val data = ByteArray((line.length - headerLen) / 2) { line.substring(headerLen + it * 2, headerLen + 2 + it * 2).toInt(16).toByte() }
+    CanFrame(line.substring(0, headerLen).toLong(16).toInt(), data)
 }
 
 private class Assembly(val expected: Int) {

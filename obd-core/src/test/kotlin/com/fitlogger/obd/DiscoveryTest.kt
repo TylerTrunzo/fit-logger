@@ -177,4 +177,29 @@ class DiscoveryTest {
         assertTrue(sent.indexOf("ATAT0") < sent.indexOf("ATSTFF"), "$sent")
         assertFalse("ATSP0" in sent, "no protocol search once the slow retry works: $sent")
     }
+
+    @Test fun findsTwentyNineBitEcu() = runTest {
+        // Owner's car: Car Scanner reports ISO 15765-4 CAN (29 bit ID); 11-bit requests get NO DATA.
+        var protocol = "6"
+        val fake = FakeAdapter(
+            initScript + mapOf("ATSP7" to ok("OK"), "ATSHDB33F1" to ok("OK"), "ATSHDA10F1" to ok("OK")),
+            replyOverride = { cmd, _ ->
+                if (cmd.startsWith("ATSP")) protocol = cmd.removePrefix("ATSP")
+                when {
+                    cmd == "0100" && protocol != "7" -> noData
+                    cmd == "0100" -> ok("18DAF110064100BE3FA813")
+                    cmd == "0120" || cmd == "0600" || cmd == "0900" || cmd == "0902" -> noData
+                    cmd == "010C0D" -> noData
+                    else -> null
+                }
+            },
+        )
+        val report = Discovery.run(ElmSession(fake, NullSink, { 0L }), { 0L })
+        val sent = fake.written.map { it.trim() }
+        assertEquals(listOf(0x18DAF110), report.ecus.map { it.responseHeader })
+        assertEquals("ATSP7", report.adapterInfo["PROTOCOL"])
+        assertTrue(0x0C in report.ecus.single().mode01Pids)
+        assertTrue("ATSHDA10F1" in sent, "physical 29-bit header used for the bitmap walk: $sent")
+        assertFalse("ATSP0" in sent, "no protocol search once 29-bit answered: $sent")
+    }
 }
