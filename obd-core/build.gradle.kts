@@ -23,6 +23,7 @@ dependencies {
     testImplementation(libs.junit5.jupiter)
     testRuntimeOnly(libs.junit5.platform.launcher)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.poi.ooxml)
 }
 
 tasks.test {

@@ -85,4 +85,12 @@ class CanFramesTest {
         assertEquals("7E8", headerName(0x7E8))
         assertEquals("18DAF110", headerName(0x18DAF110))
     }
+
+    @Test fun reassembleAllKeepsBothMessages() {
+        val m = reassembleAll(parseCanLines(listOf("18DAF10E03410C1A", "18DAF10E03410D32")))
+        val list = m[0x18DAF10E]!!
+        assertEquals(2, list.size)
+        assertArrayEquals(hex("410C1A"), list[0])
+        assertArrayEquals(hex("410D32"), list[1])
+    }
 }

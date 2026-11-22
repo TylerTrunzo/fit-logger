@@ -1,0 +1,118 @@
+package com.fitlogger.app.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+
+/** One closed trip for the Trips list. */
+data class ClosedTripRow(
+    val id: Long,
+    val startMs: Long,
+    val endMs: Long,
+    val utcOffsetMin: Int,
+    val closeReason: String?,
+    val shortTrip: Boolean,
+    val summaryJson: String?,
+)
+
+/** One closed trip for an export. */
+data class ExportTripRow(val id: Long, val startMs: Long, val endMs: Long, val utcOffsetMin: Int, val closeReason: String?)
+
+/** Blocking DAOs: [TripStore] is called from a background dispatcher. */
+@Dao
+interface TripDao {
+    @Insert fun insert(trip: TripEntity): Long
+
+    @Query("SELECT id FROM trip WHERE endMs IS NULL ORDER BY startMs, id")
+    fun openTripIds(): List<Long>
+
+    @Query("SELECT startMs FROM trip WHERE id = :tripId")
+    fun startMs(tripId: Long): Long?
+
+    @Query("UPDATE trip SET endMs = :endMs, closeReason = :reason, shortTrip = :shortTrip WHERE id = :tripId")
+    fun close(tripId: Long, endMs: Long, reason: String, shortTrip: Boolean)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun insertSummary(s: SummaryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun insertPollStats(s: List<PollStatEntity>)
+
+    @Insert fun insertOdometer(o: OdometerEntity)
+
+    /** Closed trips, newest first, each with its summary JSON (null when none was stored). */
+    @Query(
+        "SELECT t.id AS id, t.startMs AS startMs, t.endMs AS endMs, t.utcOffsetMin AS utcOffsetMin, " +
+            "t.closeReason AS closeReason, t.shortTrip AS shortTrip, s.json AS summaryJson " +
+            "FROM trip t LEFT JOIN trip_summary s ON s.tripId = t.id WHERE t.endMs IS NOT NULL " +
+            "ORDER BY t.startMs DESC, t.id DESC",
+    )
+    fun closedTrips(): List<ClosedTripRow>
+
+    /** Closed trips starting in [fromMs, toMs), oldest first. */
+    @Query(
+        "SELECT id, startMs, endMs, utcOffsetMin, closeReason FROM trip " +
+            "WHERE endMs IS NOT NULL AND startMs >= :fromMs AND startMs < :toMs ORDER BY startMs, id",
+    )
+    fun closedTripsStarting(fromMs: Long, toMs: Long): List<ExportTripRow>
+
+    @Query("SELECT MAX(endMs) FROM trip WHERE endMs IS NOT NULL")
+    fun lastEndMs(): Long?
+
+    @Query("SELECT json FROM trip_summary WHERE tripId = :tripId")
+    fun summaryJson(tripId: Long): String?
+
+    @Query("SELECT * FROM odometer ORDER BY tMs, id")
+    fun odometer(): List<OdometerEntity>
+}
+
+@Dao
+interface ChannelDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE) fun insert(c: ChannelEntity): Long
+
+    @Query("SELECT * FROM channel") fun all(): List<ChannelEntity>
+
+    @Query("SELECT id FROM channel WHERE source = :source AND `key` = :key")
+    fun id(source: String, key: String): Int?
+}
+
+@Dao
+interface SampleDao {
+    @Insert fun insert(samples: List<SampleEntity>)
+
+    /** Keyset page: samples after (afterT, afterId) in (tMs, id) order. */
+    @Query(
+        "SELECT * FROM sample WHERE tripId = :tripId AND (tMs > :afterT OR (tMs = :afterT AND id > :afterId)) " +
+            "ORDER BY tMs, id LIMIT :limit",
+    )
+    fun page(tripId: Long, afterT: Long, afterId: Long, limit: Int): List<SampleEntity>
+
+    @Query("SELECT MAX(tMs) FROM sample WHERE tripId = :tripId")
+    fun lastMs(tripId: Long): Long?
+
+    /**
+     * Newest trip first, newest sample first. A sub-select (not a join) on the channel keeps the plan on the
+     * (tripId, tMs) index walked backwards, so SQLite stops at the first match instead of sorting every sample.
+     */
+    @Query(
+        "SELECT value FROM sample WHERE channelId IN (SELECT id FROM channel WHERE `key` = 'distance_since_clear') " +
+            "AND value IS NOT NULL ORDER BY tripId DESC, tMs DESC LIMIT 1",
+    )
+    fun lastDistanceSinceClear(): Double?
+}
+
+@Dao
+interface EventDao {
+    @Insert fun insert(e: EventEntity)
+
+    @Query("SELECT * FROM event WHERE tripId = :tripId ORDER BY tMs, id")
+    fun forTrip(tripId: Long): List<EventEntity>
+
+    /** Events in [fromMs, toMs), trip events and events between trips alike. */
+    @Query("SELECT * FROM event WHERE tMs >= :fromMs AND tMs < :toMs ORDER BY tMs, id")
+    fun inRange(fromMs: Long, toMs: Long): List<EventEntity>
+
+    @Insert fun insertOnce(r: OncePerTripEntity)
+
+    @Query("SELECT * FROM once_per_trip WHERE tripId = :tripId ORDER BY tMs, id")
+    fun onceForTrip(tripId: Long): List<OncePerTripEntity>
+}

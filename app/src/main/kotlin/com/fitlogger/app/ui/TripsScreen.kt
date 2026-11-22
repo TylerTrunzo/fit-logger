@@ -1,0 +1,160 @@
+package com.fitlogger.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.fitlogger.app.data.ClosedTripRow
+import com.fitlogger.app.data.RoomTripStore
+import com.fitlogger.app.data.SummaryJson
+import com.fitlogger.obd.record.TripSummarizer
+import com.fitlogger.obd.record.TripSummary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/** Local date and time at the trip's own stored UTC offset, never the phone's current zone. */
+internal fun tripLocalTime(epochMs: Long, utcOffsetMin: Int): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        .format(Date(epochMs + utcOffsetMin * 60_000L))
+
+private class TripItem(val row: ClosedTripRow, val summary: TripSummary?)
+
+@Composable
+fun TripsScreen(resumeTick: Int, onExport: () -> Unit, onRestore: () -> Unit) {
+    val context = LocalContext.current
+    val imperial = remember(resumeTick) { Prefs.imperial(context) }
+    var trips by remember { mutableStateOf<List<TripItem>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var open by remember { mutableStateOf<TripItem?>(null) }
+
+    LaunchedEffect(resumeTick) {
+        try {
+            trips = withContext(Dispatchers.IO) {
+                RoomTripStore.get(context).closedTrips().map { r ->
+                    TripItem(r, r.summaryJson?.let { runCatching { SummaryJson.decode(it) }.getOrNull() })
+                }
+            }
+        } catch (e: Exception) {
+            error = "Could not load trips: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    open?.let { item ->
+        BackHandler { open = null }
+        SummaryTable(item, imperial) { open = null }
+        return
+    }
+
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Trips", style = MaterialTheme.typography.headlineMedium)
+        Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export") }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        val list = trips
+        when {
+            list == null && error == null -> Text("Loading...")
+            list != null && list.isEmpty() -> {
+                Text("No finished trips yet.")
+                // First run (or after Delete all data): offer to bring the history back from a backup.
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Had Fit Logger before? Your trips can come back from a backup.")
+                        Button(onClick = onRestore, modifier = Modifier.fillMaxWidth()) { Text("Restore from backup") }
+                    }
+                }
+            }
+            list != null -> list.forEach { item -> TripRowCard(item, imperial) { open = item } }
+        }
+    }
+}
+
+@Composable
+private fun TripRowCard(item: TripItem, imperial: Boolean, onClick: () -> Unit) {
+    val r = item.row
+    val n = item.summary?.numbers.orEmpty()
+    val dur = n["duration_s"] ?: ((r.endMs - r.startMs) / 1000.0)
+    val flags = buildList {
+        if ((n["dtc_count"] ?: 0.0) > 0) add("DTC")
+        if (r.shortTrip) add("short")
+        if (item.summary?.texts?.get("flags")?.contains("interrupted") == true) add("interrupted")
+    }
+    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(tripLocalTime(r.startMs, r.utcOffsetMin), fontSize = 20.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(Units.duration(dur))
+                n["distance_km"]?.let { Text(Units.display("distance_km", it, imperial)) }
+                n["economy_est_l_per_100km"]?.let { Text(Units.display("economy_est_l_per_100km", it, imperial) + " (est.)") }
+            }
+            if (flags.isNotEmpty()) Text(flags.joinToString(" | "), color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) {
+    var doc by remember { mutableStateOf<Pair<String, String>?>(null) }
+    doc?.let { (key, text) ->
+        AlertDialog(
+            onDismissRequest = { doc = null },
+            confirmButton = { TextButton(onClick = { doc = null }) { Text("Close") } },
+            title = { Text(key) },
+            text = { Text(text) },
+        )
+    }
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to trips") }
+        Text(tripLocalTime(item.row.startMs, item.row.utcOffsetMin), style = MaterialTheme.typography.titleMedium)
+        Text("Press and hold a row to see how it is computed.", fontSize = 14.sp)
+        val s = item.summary
+        if (s == null) {
+            Text("No summary was stored for this trip.")
+        } else {
+            TripSummarizer.columnDocs.forEach { (key, docText) ->
+                val value = if (key in s.numbers) s.numbers[key]?.let { Units.display(key, it, imperial) } else s.texts[key]
+                Row(
+                    Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = { doc = key to docText }).padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(key, Modifier.weight(1f), fontSize = 15.sp)
+                    Text(value ?: "-", Modifier.weight(1f), fontSize = 15.sp)
+                }
+            }
+        }
+    }
+}

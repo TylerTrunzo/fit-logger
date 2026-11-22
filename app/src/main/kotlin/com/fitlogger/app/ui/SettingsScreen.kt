@@ -1,0 +1,189 @@
+package com.fitlogger.app.ui
+
+import android.Manifest
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.fitlogger.app.CaptureService
+import com.fitlogger.app.TripService
+import com.fitlogger.app.backup.BackupManager
+import com.fitlogger.app.data.RoomTripStore
+import com.fitlogger.app.export.ExportFiles
+import com.fitlogger.obd.CaptureStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** The word the owner must type before everything is deleted. */
+internal const val DELETE_WORD = "DELETE"
+
+/** True when typed text confirms deletion (exact, case-sensitive, surrounding spaces ignored). */
+internal fun deleteConfirmed(typed: String) = typed.trim() == DELETE_WORD
+
+/** Delete all data: removes `trips/transcripts/` under [filesDir] (connection transcripts, VIN included). */
+internal fun deleteTranscripts(filesDir: File) {
+    val dir = File(filesDir, "trips/transcripts")
+    if (dir.exists() && !dir.deleteRecursively()) throw java.io.IOException("could not delete the connection transcripts")
+}
+
+@Composable
+fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: () -> Unit, onOpenBackups: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val tripStatus by TripService.status.collectAsState()
+    val capture by CaptureService.status.collectAsState()
+    // tripStatus is read so this recomposes when the service changes state.
+    val busy = tripStatus.let { !TripService.isIdle() } ||
+        capture is CaptureStatus.Initializing || capture is CaptureStatus.Discovered || capture is CaptureStatus.Polling
+
+    val btGranted = remember(resumeTick) { hasPermission(context, Manifest.permission.BLUETOOTH_CONNECT) }
+    val bonded = remember(btGranted, resumeTick) { if (btGranted) loadBonded(context) else null }
+    var adapter by remember(resumeTick) { mutableStateOf(Prefs.adapter(context).getString(Prefs.KEY_ADAPTER, null)) }
+    var car by remember(resumeTick) { mutableStateOf(Prefs.car(context).getString(Prefs.KEY_CAR_BT, null)) }
+    var imperial by remember { mutableStateOf(Prefs.imperial(context)) }
+    var odometer by remember { mutableStateOf(Prefs.odometerUnit(context)) }
+
+    var typed by remember { mutableStateOf("") }
+    var alsoBackups by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("Settings", style = MaterialTheme.typography.headlineMedium)
+
+        Text("Adapter", style = MaterialTheme.typography.titleMedium)
+        when {
+            !btGranted -> Text("Bluetooth is not allowed yet. Use \"Setup and permissions\" below.", color = MaterialTheme.colorScheme.error)
+            bonded is Bonded.Problem -> Text(bonded.message, color = MaterialTheme.colorScheme.error)
+            bonded is Bonded.Found && bonded.devices.isEmpty() ->
+                Text("No paired Bluetooth devices. Pair the OBDLink MX+ in Android settings first.", color = MaterialTheme.colorScheme.error)
+            bonded is Bonded.Found -> {
+                DevicePicker(
+                    devices = bonded.devices,
+                    selected = adapter,
+                    placeholder = "Choose a device",
+                    enabled = !busy,
+                    onSelect = { adapter = it; Prefs.adapter(context).edit().putString(Prefs.KEY_ADAPTER, it).apply() },
+                )
+                if (busy) Text("Stop logging before changing the adapter.", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        Text("Car Bluetooth (optional)", style = MaterialTheme.typography.titleMedium)
+        Text("Logging starts when the phone connects to this device. Leave it empty to turn that off.", style = MaterialTheme.typography.bodyMedium)
+        if (bonded is Bonded.Found) {
+            DevicePicker(
+                devices = bonded.devices,
+                selected = car,
+                placeholder = "None",
+                noneLabel = "None",
+                onSelect = { car = it; Prefs.car(context).edit().putString(Prefs.KEY_CAR_BT, it).apply() },
+            )
+        }
+
+        HorizontalDivider()
+        Text("Display", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (imperial) "Miles, mph, °F" else "Kilometres, km/h, °C", Modifier.weight(1f))
+            Switch(checked = imperial, onCheckedChange = {
+                imperial = it
+                Prefs.display(context).edit().putBoolean(Prefs.KEY_IMPERIAL, it).apply()
+            })
+        }
+        Text("Saved data and exports always stay metric.", style = MaterialTheme.typography.bodyMedium)
+
+        Text("Odometer entry unit", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            listOf(Prefs.ODOMETER_KM to "Kilometres", Prefs.ODOMETER_MI to "Miles").forEach { (value, label) ->
+                val onClick = { odometer = value; Prefs.display(context).edit().putString(Prefs.KEY_ODOMETER_UNIT, value).apply() }
+                if (odometer == value) Button(onClick = onClick, modifier = Modifier.weight(1f)) { Text("✓ $label") }
+                else OutlinedButton(onClick = onClick, modifier = Modifier.weight(1f)) { Text(label) }
+            }
+        }
+
+        HorizontalDivider()
+        Button(onClick = onOpenBackups, modifier = Modifier.fillMaxWidth()) { Text("Backups") }
+        Button(onClick = onOpenSetup, modifier = Modifier.fillMaxWidth()) { Text("Setup and permissions") }
+        OutlinedButton(onClick = onOpenDiagnostic, modifier = Modifier.fillMaxWidth()) { Text("Diagnostic capture") }
+
+        HorizontalDivider()
+        Text("Delete all data", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Removes every trip and reading from this phone, the connection transcripts (they include the car's VIN), " +
+                "the safety copies kept by a restore and any damaged database set aside. This cannot be undone.",
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = alsoBackups, onCheckedChange = { alsoBackups = it })
+            Text("Also delete backups in ${ExportFiles.BACKUP_DIR}", style = MaterialTheme.typography.bodyMedium)
+        }
+        OutlinedTextField(
+            value = typed,
+            onValueChange = { typed = it },
+            label = { Text("Type $DELETE_WORD to confirm") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            enabled = deleteConfirmed(typed) && !deleting,
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                if (busy) {
+                    message = "Stop logging first"
+                    return@Button
+                }
+                deleting = true
+                message = null
+                scope.launch {
+                    message = try {
+                        val removed = withContext(Dispatchers.IO) {
+                            RoomTripStore.get(context).clearAll()
+                            // The restore safety copies hold full old history: they go with the data.
+                            BackupManager.get(context).deleteSafetyCopies()
+                            // Discovery transcripts hold the VIN and the car's raw replies.
+                            deleteTranscripts(context.filesDir)
+                            if (alsoBackups) BackupManager.get(context).deleteAll() else null
+                        }
+                        typed = ""
+                        "All data deleted." + (removed?.let { " $it backup(s) deleted." } ?: "")
+                    } catch (e: Exception) {
+                        "Could not delete: ${e.message ?: e.javaClass.simpleName}"
+                    } finally {
+                        deleting = false
+                    }
+                }
+            },
+        ) { Text(if (deleting) "Deleting..." else "Delete all data") }
+        message?.let { Text(it, color = if (it.startsWith("All")) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error) }
+    }
+}

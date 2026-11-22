@@ -1,0 +1,497 @@
+package com.fitlogger.obd.record
+
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** One trip's summary columns, metric, in workbook column order. A value that could not be computed is null, never 0. */
+data class TripSummary(val numbers: LinkedHashMap<String, Double?>, val texts: LinkedHashMap<String, String?>)
+
+/**
+ * Computes a trip's summary columns from its logged readings in one pass over the samples (memory does not grow with
+ * trip length). Samples must arrive time-ordered across all keys; samples without a value (raw only) are ignored.
+ *
+ * Definitions: *moving* = speed > 3 km/h; *idle* = rpm > 0 and speed ≤ 3; *cruise* = speed ≥ 60 km/h;
+ * *running* = rpm > 500; *warm* (the workbook's rule) = latest coolant_1 ≥ 70 °C and latest rpm > 500, both ≤ 10 s
+ * old. "Latest" = the most recent sample of that key at or before the current sample's time. Interval sums use the
+ * value at the start of each interval between consecutive samples of a channel; intervals longer than 5 s are gaps.
+ */
+object TripSummarizer {
+    private const val GAP_MS = 5_000L
+    private const val WARM_AGE_MS = 10_000L
+    private const val FRESH_MS = 5_000L
+    private const val LONG_GAP_MS = 30_000L
+    private const val STOICH_AFR = 14.7
+    private const val PETROL_G_PER_L = 745.0
+    private const val GPS_MAX_ACCURACY_M = 30.0
+    private const val EARTH_RADIUS_M = 6_371_000.0
+
+    private val numberDocs: List<Pair<String, String>> = listOf(
+        "duration_s" to "s; trip end minus trip start",
+        "engine_on_s" to "s; sum of intervals between consecutive rpm samples ≤ 5 s apart whose starting rpm > 0",
+        "distance_km" to "km; ∫ speed dt over speed intervals ≤ 5 s (value at interval start); longer gaps not integrated",
+        "gps_distance_km" to "km; haversine sum between consecutive GPS fixes with accuracy ≤ 30 m, steps > 5 s apart skipped",
+        "moving_s" to "s; sum of speed intervals (≤ 5 s) starting with speed > 3 km/h",
+        "idle_s" to "s; sum of speed intervals (≤ 5 s) starting with speed ≤ 3 km/h and latest rpm > 0 (≤ 5 s old)",
+        "speed_min_kmh" to "km/h; minimum of speed samples",
+        "speed_avg_kmh" to "km/h; plain mean of speed samples (no time weighting)",
+        "speed_moving_avg_kmh" to "km/h; plain mean of speed samples > 3 km/h",
+        "speed_max_kmh" to "km/h; maximum of speed samples",
+        "rpm_min" to "rpm; minimum of rpm samples",
+        "rpm_avg" to "rpm; plain mean of rpm samples",
+        "rpm_max" to "rpm; maximum of rpm samples",
+        "coolant_start_c" to "°C; first coolant_1 sample",
+        "coolant_min_c" to "°C; minimum of coolant_1 samples",
+        "coolant_avg_c" to "°C; plain mean of coolant_1 samples",
+        "coolant_max_c" to "°C; maximum of coolant_1 samples",
+        "coolant_end_c" to "°C; last coolant_1 sample",
+        "warmup_s" to "s; from trip start to the first coolant_1 sample ≥ 80 °C; null if never reached",
+        "stft_avg" to "%; plain mean of stft_b1 samples",
+        "ltft_avg" to "%; plain mean of ltft_b1 samples",
+        "ltft_idle_avg" to "%; mean of ltft_b1 samples while idle (latest speed ≤ 3 km/h and latest rpm > 0, both ≤ 5 s old)",
+        "ltft_cruise_avg" to "%; mean of ltft_b1 samples while cruising (latest speed ≥ 60 km/h, ≤ 5 s old)",
+        "warm_stft_min" to "%; minimum of stft_b1 samples taken while warm (coolant ≥ 70 °C and rpm > 500, both ≤ 10 s old)",
+        "warm_stft_avg" to "%; mean of stft_b1 samples taken while warm (workbook rule)",
+        "warm_stft_max" to "%; maximum of stft_b1 samples taken while warm",
+        "warm_ltft_min" to "%; minimum of ltft_b1 samples taken while warm",
+        "warm_ltft_avg" to "%; mean of ltft_b1 samples taken while warm (workbook rule)",
+        "warm_ltft_max" to "%; maximum of ltft_b1 samples taken while warm",
+        "load_min" to "%; minimum of engine_load samples",
+        "load_avg" to "%; plain mean of engine_load samples",
+        "load_max" to "%; maximum of engine_load samples",
+        "maf_min_gs" to "g/s; minimum of maf_a samples",
+        "maf_avg_gs" to "g/s; plain mean of maf_a samples",
+        "maf_max_gs" to "g/s; maximum of maf_a samples",
+        "map_min_kpa" to "kPa; minimum of map samples",
+        "map_avg_kpa" to "kPa; plain mean of map samples",
+        "map_max_kpa" to "kPa; maximum of map samples",
+        "throttle_min" to "%; minimum of throttle samples",
+        "throttle_avg" to "%; plain mean of throttle samples",
+        "throttle_max" to "%; maximum of throttle samples",
+        "iat_avg_c" to "°C; plain mean of iat_1 samples",
+        "iat_max_c" to "°C; maximum of iat_1 samples",
+        "baro_avg_kpa" to "kPa; plain mean of baro samples",
+        "module_voltage_min" to "V; minimum of module_voltage (ECU, PID 42) samples",
+        "module_voltage_avg" to "V; plain mean of module_voltage samples",
+        "module_voltage_max" to "V; maximum of module_voltage samples",
+        "adapter_voltage_min" to "V; minimum of adapter_voltage (ELM ATRV) samples",
+        "adapter_voltage_avg" to "V; plain mean of adapter_voltage samples",
+        "adapter_voltage_max" to "V; maximum of adapter_voltage samples",
+        "adapter_voltage_before_start" to "V; last adapter_voltage sample before the first rpm sample > 0",
+        "running_voltage_min" to "V; minimum adapter_voltage while running (latest rpm > 500, ≤ 5 s old)",
+        "running_samples_below_11v" to "count; adapter_voltage samples < 11 V while running; null if none while running",
+        "fuel_level_start" to "%; first fuel_level sample",
+        "fuel_level_end" to "%; last fuel_level sample",
+        "fuel_used_est_l" to "L; ESTIMATE: Σ over maf_a intervals (≤ 5 s) of maf_a / (14.7 · λ) · dt / 745 g/L, λ = latest " +
+            "commanded_lambda (≤ 5 s old, else 1.0); 0 g/s while latest fuel_system_1_status = 4 and λ ≥ 1.0 (fuel cut). " +
+            "Check against the workbook's full-to-full fill-ups",
+        "fuel_est_lambda_missing_s" to "s; part of the fuel estimate's maf_a intervals with no commanded_lambda ≤ 5 s old (λ 1.0 assumed)",
+        "economy_est_l_per_100km" to "L/100 km; ESTIMATE: fuel_used_est_l / distance_km · 100; null when distance_km < 0.5",
+        "catalyst_temp_max_c" to "°C; maximum of catalyst_temp_b1s1 samples",
+        "dtc_count" to "count; distinct decoded stored + pending + permanent codes from the trip-start reads and the " +
+            "trip-end stored re-read (excluding none and undecodable replies); null if no DTC read answered",
+        "values_per_s" to "1/s; samples with a numeric value (all sources) / duration_s",
+        "gap_count" to "count; intervals > 5 s between consecutive rpm samples",
+        "longest_gap_s" to "s; longest interval between consecutive rpm samples",
+    )
+
+    private val textDocs: List<Pair<String, String>> = listOf(
+        "dtc_codes" to "text; distinct codes, comma-separated: trip-start codes as \"P0301 (stored)\", a code seen only " +
+            "in the trip-end stored re-read as \"P0420 (stored, at trip end)\"; \"none\" if the reads answered with no " +
+            "codes; undecodable replies as \"raw <hex> (kind)\" with the same trip-end marking; null if no read answered",
+        "dtc_scan_status" to "text; which of Mode 03 (stored), 07 (pending), 0A (permanent) answered at trip start " +
+            "(Full scan / Partial scan / No scan), then \"; trip-end stored read: answered\", \"no answer\" (read " +
+            "but nothing came back) or \"not attempted\" (the trip did not end by engine off or ECU silence, e.g. " +
+            "stopped, paused, link lost or interrupted)",
+        "readiness" to "text; raw Mode 01 PID 01 reply data bytes (hex) read at trip start",
+        "flags" to "text; factual, \"; \"-separated: interrupted, short trip (engine_on_s < 60), N gaps > 30 s, " +
+            "unlogged driving X km before this trip, GPS: no fix; null when none",
+    )
+
+    /** Column key → unit and how it is computed (README text). Number columns first, then text columns. */
+    val columnDocs: LinkedHashMap<String, String> = LinkedHashMap<String, String>().apply { (numberDocs + textDocs).forEach { put(it.first, it.second) } }
+
+    private class Stat {
+        var n = 0
+        var sum = 0.0
+        var min = Double.POSITIVE_INFINITY
+        var max = Double.NEGATIVE_INFINITY
+
+        fun add(v: Double) {
+            n++
+            sum += v
+            min = min(min, v)
+            max = max(max, v)
+        }
+
+        val minOrNull get() = if (n > 0) min else null
+        val avgOrNull get() = if (n > 0) sum / n else null
+        val maxOrNull get() = if (n > 0) max else null
+    }
+
+    /** Running state of one summary; bounded by the number of channels, not by trip length. */
+    private class Acc(val startMs: Long) {
+        val latestV = HashMap<String, Double>()
+        val latestT = HashMap<String, Long>()
+        val stats = HashMap<String, Stat>()
+        var numeric = 0L
+
+        fun stat(key: String) = stats.getOrPut(key) { Stat() }
+
+        fun latest(key: String, t: Long, maxAgeMs: Long): Double? {
+            val lt = latestT[key] ?: return null
+            return if (t - lt <= maxAgeMs) latestV[key] else null
+        }
+
+        fun warm(t: Long): Boolean {
+            val c = latest("coolant_1", t, WARM_AGE_MS)
+            val r = latest("rpm", t, WARM_AGE_MS)
+            return c != null && r != null && c >= 70.0 && r > 500.0
+        }
+
+        fun idle(t: Long): Boolean {
+            val s = latest("speed", t, FRESH_MS)
+            val r = latest("rpm", t, FRESH_MS)
+            return s != null && r != null && s <= 3.0 && r > 0.0
+        }
+
+        // speed intervals
+        var prevSpeedT: Long? = null
+        var prevSpeedV = 0.0
+        var prevSpeedIdle = false
+        var distanceKm: Double? = null
+        var movingMs: Long? = null
+        var idleMs: Long? = null
+        val movingSpeed = Stat()
+
+        // rpm intervals
+        var prevRpmT: Long? = null
+        var prevRpmV = 0.0
+        var engineOnMs: Long? = null
+        var gapCount: Int? = null
+        var longGaps = 0
+        var longestGapMs: Long? = null
+        var engineStarted = false
+
+        // coolant, fuel level
+        var coolantStart: Double? = null
+        var coolantEnd: Double? = null
+        var warmupS: Double? = null
+        var fuelLevelStart: Double? = null
+        var fuelLevelEnd: Double? = null
+
+        // trims
+        val warmStft = Stat()
+        val warmLtft = Stat()
+        val ltftIdle = Stat()
+        val ltftCruise = Stat()
+
+        // voltages
+        var adapterBeforeStart: Double? = null
+        val runningVoltage = Stat()
+        var runningBelow11 = 0
+
+        // fuel estimate
+        var prevMafT: Long? = null
+        var prevMafV = 0.0
+        var prevLambda: Double? = null
+        var prevFuelCut = false
+        var fuelGrams: Double? = null
+        var lambdaMissingMs: Long? = null
+
+        // GPS
+        var gpsSeen = false
+        var fixT: Long? = null
+        var fixLat: Double? = null
+        var fixLon: Double? = null
+        var fixAcc: Double? = null
+        var lastFixT: Long? = null
+        var lastLat = 0.0
+        var lastLon = 0.0
+        var gpsKm: Double? = null
+
+        fun add(s: Sample) {
+            if (s.source == "GPS") gpsSeen = true
+            val v = s.value ?: return
+            val t = s.tMs
+            numeric++
+            latestV[s.key] = v
+            latestT[s.key] = t
+            when (s.key) {
+                "speed" -> speed(t, v)
+                "rpm" -> rpm(t, v)
+                "coolant_1" -> {
+                    stat(s.key).add(v)
+                    if (coolantStart == null) coolantStart = v
+                    coolantEnd = v
+                    if (warmupS == null && v >= 80.0) warmupS = (t - startMs) / 1000.0
+                }
+                "stft_b1" -> {
+                    stat(s.key).add(v)
+                    if (warm(t)) warmStft.add(v)
+                }
+                "ltft_b1" -> {
+                    stat(s.key).add(v)
+                    if (warm(t)) warmLtft.add(v)
+                    if (idle(t)) ltftIdle.add(v)
+                    latest("speed", t, FRESH_MS)?.let { if (it >= 60.0) ltftCruise.add(v) }
+                }
+                "adapter_voltage" -> {
+                    stat(s.key).add(v)
+                    if (!engineStarted) adapterBeforeStart = v
+                    val r = latest("rpm", t, FRESH_MS)
+                    if (r != null && r > 500.0) {
+                        runningVoltage.add(v)
+                        if (v < 11.0) runningBelow11++
+                    }
+                }
+                "fuel_level" -> {
+                    if (fuelLevelStart == null) fuelLevelStart = v
+                    fuelLevelEnd = v
+                }
+                "maf_a" -> maf(t, v)
+                "gps_lat", "gps_lon", "gps_accuracy_m" -> gps(t, s.key, v)
+                else -> stat(s.key).add(v)
+            }
+        }
+
+        private fun speed(t: Long, v: Double) {
+            stat("speed").add(v)
+            if (v > 3.0) movingSpeed.add(v)
+            val pt = prevSpeedT
+            if (pt != null && t - pt <= GAP_MS) {
+                val dt = t - pt
+                distanceKm = (distanceKm ?: 0.0) + prevSpeedV * dt / 3_600_000.0
+                movingMs = (movingMs ?: 0L) + if (prevSpeedV > 3.0) dt else 0L
+                idleMs = (idleMs ?: 0L) + if (prevSpeedV <= 3.0 && prevSpeedIdle) dt else 0L
+            }
+            prevSpeedT = t
+            prevSpeedV = v
+            prevSpeedIdle = idle(t)
+        }
+
+        private fun rpm(t: Long, v: Double) {
+            stat("rpm").add(v)
+            if (v > 0.0) engineStarted = true
+            val pt = prevRpmT
+            if (pt != null) {
+                val dt = t - pt
+                longestGapMs = max(longestGapMs ?: 0L, dt)
+                gapCount = (gapCount ?: 0) + if (dt > GAP_MS) 1 else 0
+                if (dt > LONG_GAP_MS) longGaps++
+                if (dt <= GAP_MS) engineOnMs = (engineOnMs ?: 0L) + if (prevRpmV > 0.0) dt else 0L
+            }
+            prevRpmT = t
+            prevRpmV = v
+        }
+
+        private fun maf(t: Long, v: Double) {
+            stat("maf_a").add(v)
+            val pt = prevMafT
+            if (pt != null && t - pt <= GAP_MS) {
+                val dt = t - pt
+                val lambda = prevLambda ?: 1.0
+                val gPerS = if (prevFuelCut) 0.0 else prevMafV / (STOICH_AFR * lambda)
+                fuelGrams = (fuelGrams ?: 0.0) + gPerS * dt / 1000.0
+                lambdaMissingMs = (lambdaMissingMs ?: 0L) + if (prevLambda == null) dt else 0L
+            }
+            prevMafT = t
+            prevMafV = v
+            prevLambda = latest("commanded_lambda", t, FRESH_MS)
+            prevFuelCut = latest("fuel_system_1_status", t, FRESH_MS) == 4.0 && (prevLambda ?: 1.0) >= 1.0
+        }
+
+        private fun gps(t: Long, key: String, v: Double) {
+            if (fixT != t) {
+                finishFix()
+                fixT = t
+            }
+            when (key) {
+                "gps_lat" -> fixLat = v
+                "gps_lon" -> fixLon = v
+                else -> fixAcc = v
+            }
+        }
+
+        fun finishFix() {
+            val t = fixT
+            val lat = fixLat
+            val lon = fixLon
+            val acc = fixAcc
+            fixT = null
+            fixLat = null
+            fixLon = null
+            fixAcc = null
+            if (t == null || lat == null || lon == null || acc == null || acc > GPS_MAX_ACCURACY_M) return
+            val lt = lastFixT
+            if (lt != null && t - lt <= GAP_MS) gpsKm = (gpsKm ?: 0.0) + haversineM(lastLat, lastLon, lat, lon) / 1000.0
+            lastFixT = t
+            lastLat = lat
+            lastLon = lon
+        }
+    }
+
+    private val dtcKinds = linkedMapOf("dtc_stored" to "stored", "dtc_pending" to "pending", "dtc_permanent" to "permanent")
+
+    /**
+     * Summarizes one trip. [closeReason] is the reason the trip was closed (e.g. `"interrupted"` when it was closed after
+     * an app restart); it only feeds the `interrupted` flag.
+     */
+    fun summarize(
+        startMs: Long,
+        endMs: Long,
+        samples: Sequence<Sample>,
+        once: List<OncePerTripRecord>,
+        events: List<TripEvent>,
+        closeReason: String? = null,
+    ): TripSummary {
+        val a = Acc(startMs)
+        for (s in samples) a.add(s)
+        a.finishFix()
+
+        val durationS = (endMs - startMs) / 1000.0
+        val fuelL = a.fuelGrams?.let { it / PETROL_G_PER_L }
+        val distance = a.distanceKm
+        val engineOnS = a.engineOnMs?.let { it / 1000.0 }
+        fun st(key: String) = a.stats[key] ?: Stat()
+        fun sec(ms: Long?) = ms?.let { it / 1000.0 }
+
+        val n = LinkedHashMap<String, Double?>()
+        n["duration_s"] = durationS
+        n["engine_on_s"] = engineOnS
+        n["distance_km"] = distance
+        n["gps_distance_km"] = a.gpsKm
+        n["moving_s"] = sec(a.movingMs)
+        n["idle_s"] = sec(a.idleMs)
+        n["speed_min_kmh"] = st("speed").minOrNull
+        n["speed_avg_kmh"] = st("speed").avgOrNull
+        n["speed_moving_avg_kmh"] = a.movingSpeed.avgOrNull
+        n["speed_max_kmh"] = st("speed").maxOrNull
+        n["rpm_min"] = st("rpm").minOrNull
+        n["rpm_avg"] = st("rpm").avgOrNull
+        n["rpm_max"] = st("rpm").maxOrNull
+        n["coolant_start_c"] = a.coolantStart
+        n["coolant_min_c"] = st("coolant_1").minOrNull
+        n["coolant_avg_c"] = st("coolant_1").avgOrNull
+        n["coolant_max_c"] = st("coolant_1").maxOrNull
+        n["coolant_end_c"] = a.coolantEnd
+        n["warmup_s"] = a.warmupS
+        n["stft_avg"] = st("stft_b1").avgOrNull
+        n["ltft_avg"] = st("ltft_b1").avgOrNull
+        n["ltft_idle_avg"] = a.ltftIdle.avgOrNull
+        n["ltft_cruise_avg"] = a.ltftCruise.avgOrNull
+        n["warm_stft_min"] = a.warmStft.minOrNull
+        n["warm_stft_avg"] = a.warmStft.avgOrNull
+        n["warm_stft_max"] = a.warmStft.maxOrNull
+        n["warm_ltft_min"] = a.warmLtft.minOrNull
+        n["warm_ltft_avg"] = a.warmLtft.avgOrNull
+        n["warm_ltft_max"] = a.warmLtft.maxOrNull
+        fun minAvgMax(min: String, avg: String, max: String, key: String) {
+            n[min] = st(key).minOrNull
+            n[avg] = st(key).avgOrNull
+            n[max] = st(key).maxOrNull
+        }
+        minAvgMax("load_min", "load_avg", "load_max", "engine_load")
+        minAvgMax("maf_min_gs", "maf_avg_gs", "maf_max_gs", "maf_a")
+        minAvgMax("map_min_kpa", "map_avg_kpa", "map_max_kpa", "map")
+        minAvgMax("throttle_min", "throttle_avg", "throttle_max", "throttle")
+        n["iat_avg_c"] = st("iat_1").avgOrNull
+        n["iat_max_c"] = st("iat_1").maxOrNull
+        n["baro_avg_kpa"] = st("baro").avgOrNull
+        minAvgMax("module_voltage_min", "module_voltage_avg", "module_voltage_max", "module_voltage")
+        minAvgMax("adapter_voltage_min", "adapter_voltage_avg", "adapter_voltage_max", "adapter_voltage")
+        n["adapter_voltage_before_start"] = a.adapterBeforeStart
+        n["running_voltage_min"] = a.runningVoltage.minOrNull
+        n["running_samples_below_11v"] = if (a.runningVoltage.n > 0) a.runningBelow11.toDouble() else null
+        n["fuel_level_start"] = a.fuelLevelStart
+        n["fuel_level_end"] = a.fuelLevelEnd
+        n["fuel_used_est_l"] = fuelL
+        n["fuel_est_lambda_missing_s"] = sec(a.lambdaMissingMs)
+        n["economy_est_l_per_100km"] = if (fuelL != null && distance != null && distance >= 0.5) fuelL / distance * 100 else null
+        n["catalyst_temp_max_c"] = st("catalyst_temp_b1s1").maxOrNull
+        val dtc = dtcSummary(once, closeReason)
+        n["dtc_count"] = dtc.count?.toDouble()
+        n["values_per_s"] = if (durationS > 0) a.numeric / durationS else null
+        n["gap_count"] = a.gapCount?.toDouble()
+        n["longest_gap_s"] = sec(a.longestGapMs)
+
+        val flags = mutableListOf<String>()
+        if (closeReason == "interrupted" || events.any { it.type == "app_restart" }) flags += "interrupted"
+        if (engineOnS != null && engineOnS < 60.0) flags += "short trip"
+        if (a.longGaps > 0) flags += "${a.longGaps} gaps > 30 s"
+        events.filter { it.type == "unlogged_driving" }.forEach { flags += "unlogged driving ${it.detail} km before this trip" }
+        if (!a.gpsSeen) flags += "GPS: no fix"
+
+        val tx = LinkedHashMap<String, String?>()
+        tx["dtc_codes"] = dtc.codes
+        tx["dtc_scan_status"] = dtc.status
+        tx["readiness"] = once.filter { it.kind == "readiness" && base(it.code) == "raw" }
+            .joinToString("; ") { prefixOf(it.code) + it.value }.ifEmpty { null }
+        tx["flags"] = flags.joinToString("; ").ifEmpty { null }
+        return TripSummary(n, tx)
+    }
+
+    private class DtcSummary(val codes: String?, val status: String, val count: Int?)
+
+    private fun base(code: String) = code.substringAfterLast(':')
+    private fun prefixOf(code: String) = if (':' in code) code.substringBeforeLast(':') + ":" else ""
+
+    private val rawDtc = Regex("^(.*:)?raw(?::([A-Za-z_]+))?$")
+
+    /** Close reasons after which the recorder re-reads stored codes (its trip-end read); any other reason skips it. */
+    private val endReadReasons = setOf("engine_off", "no_response", "idle_disconnect")
+
+    /**
+     * Trip-start DTC reads as listed; trip-end re-reads only add codes not seen at start. [closeReason] null means
+     * unknown (treated as attempted).
+     */
+    private fun dtcSummary(once: List<OncePerTripRecord>, closeReason: String?): DtcSummary {
+        val startAnswered = HashSet<String>()
+        var endAnswered = false
+        // entry text without the label → (kind label, seen at start)
+        val entries = LinkedHashMap<Pair<String, String>, Boolean>()
+        val distinct = HashSet<String>()
+        for (r in once) {
+            val label = dtcKinds[r.kind] ?: continue
+            val raw = rawDtc.matchEntire(r.code)
+            val atEnd = (raw?.groupValues?.get(2)?.ifEmpty { null } ?: r.value) == "trip_end"
+            if (atEnd) endAnswered = true else startAnswered += r.kind
+            val entry = when {
+                raw != null -> raw.groupValues[1] + "raw " + r.value
+                r.code.substringAfterLast(':') == "none" -> null
+                else -> r.code.also { distinct += it }
+            } ?: continue
+            val k = entry to label
+            entries[k] = (entries[k] ?: false) || !atEnd
+        }
+        val attempted = closeReason == null || closeReason in endReadReasons
+        val endText = "; trip-end stored read: " + when {
+            endAnswered -> "answered"
+            attempted -> "no answer"
+            else -> "not attempted"
+        }
+        val which = dtcKinds.keys.filter { it in startAnswered }.joinToString(", ") { dtcKinds.getValue(it) }
+        val status = when {
+            startAnswered.isEmpty() -> "No scan (ECU did not answer)"
+            startAnswered.size == dtcKinds.size -> "Full scan at trip start: $which"
+            else -> "Partial scan at trip start: $which"
+        } + endText
+        if (startAnswered.isEmpty() && !endAnswered) return DtcSummary(null, status, null)
+        val codes = entries.entries.joinToString(", ") { (k, atStart) ->
+            "${k.first} (${k.second}${if (atStart) "" else ", at trip end"})"
+        }
+        return DtcSummary(codes.ifEmpty { "none" }, status, distinct.size)
+    }
+
+    private fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val p1 = Math.toRadians(lat1)
+        val p2 = Math.toRadians(lat2)
+        val dp = p2 - p1
+        val dl = Math.toRadians(lon2 - lon1)
+        val h = sin(dp / 2) * sin(dp / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2)
+        return 2 * EARTH_RADIUS_M * asin(sqrt(min(1.0, h)))
+    }
+}

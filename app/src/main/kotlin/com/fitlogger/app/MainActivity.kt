@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,13 +28,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -55,6 +61,19 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.fitlogger.app.auto.registerAll
+import com.fitlogger.app.backup.scheduleBackups
+import com.fitlogger.app.data.FitDatabase
+import com.fitlogger.app.ui.BackupsScreen
+import com.fitlogger.app.ui.Bonded
+import com.fitlogger.app.ui.ExportScreen
+import com.fitlogger.app.ui.LiveScreen
+import com.fitlogger.app.ui.TripsScreen
+import com.fitlogger.app.ui.Prefs
+import com.fitlogger.app.ui.SettingsScreen
+import com.fitlogger.app.ui.SetupScreen
+import com.fitlogger.app.ui.hasPermission
+import com.fitlogger.app.ui.loadBonded
 import com.fitlogger.obd.CaptureStatus
 import com.fitlogger.obd.DiscoveryReport
 import kotlinx.coroutines.Dispatchers
@@ -63,9 +82,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-private const val PREFS = "fitlogger"
-private const val PREF_DEVICE = "device_address"
-
 private val LargeTypography = Typography(
     bodyLarge = TextStyle(fontSize = 20.sp, lineHeight = 28.sp),
     bodyMedium = TextStyle(fontSize = 18.sp, lineHeight = 26.sp),
@@ -73,15 +89,95 @@ private val LargeTypography = Typography(
     labelLarge = TextStyle(fontSize = 20.sp),
 )
 
+/** Top-level screens shown by [MainActivity]; Live, Trips and Settings are the bottom-navigation tabs. */
+enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups }
+
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerAll(this) // hands-free start triggers; idempotent
+        scheduleBackups(this) // daily automatic backup; idempotent
+        // The setup walkthrough on first run, otherwise the Live tab.
+        val start = if (Prefs.setupDone(this)) Screen.Live else Screen.Setup
         setContent {
+            var screen by rememberSaveable { mutableStateOf(start) }
+            // Backups opens from Settings or from the empty Trips list; back returns there.
+            var backupsFrom by rememberSaveable { mutableStateOf(Screen.Settings) }
+            // The system back button leaves the sub-screens instead of closing the app.
+            BackHandler(enabled = screen == Screen.Diagnostic || (screen == Screen.Setup && Prefs.setupDone(this))) {
+                screen = Screen.Settings
+            }
+            BackHandler(enabled = screen == Screen.Export) { screen = Screen.Trips }
+            BackHandler(enabled = screen == Screen.Backups) { screen = backupsFrom }
+            // Opening the database first finishes or undoes an interrupted restore; say so once if it had to.
+            // A damaged database that was set aside is announced the same way (title, text, prefs key).
+            var recovery by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+            LaunchedEffect(Unit) {
+                recovery = withContext(Dispatchers.IO) {
+                    runCatching { FitDatabase.get(this@MainActivity).openHelper.writableDatabase }
+                    val prefs = Prefs.app(this@MainActivity)
+                    prefs.getString(Prefs.KEY_RESTORE_RECOVERY, null)?.let { Triple("Restore not finished", it, Prefs.KEY_RESTORE_RECOVERY) }
+                        ?: prefs.getString(Prefs.KEY_DB_DAMAGED, null)?.let { Triple("Database damaged", it, Prefs.KEY_DB_DAMAGED) }
+                }
+            }
             MaterialTheme(colorScheme = darkColorScheme(), typography = LargeTypography) {
-                Surface(Modifier.fillMaxSize()) {
-                    CaptureScreen(resumeTick.intValue)
+                recovery?.let { (title, text, key) ->
+                    val dismiss = {
+                        Prefs.app(this).edit().remove(key).apply()
+                        recovery = Prefs.app(this).getString(Prefs.KEY_DB_DAMAGED, null)
+                            ?.takeIf { key != Prefs.KEY_DB_DAMAGED }?.let { Triple("Database damaged", it, Prefs.KEY_DB_DAMAGED) }
+                    }
+                    AlertDialog(
+                        onDismissRequest = dismiss,
+                        confirmButton = { TextButton(onClick = dismiss) { Text("OK") } },
+                        title = { Text(title) },
+                        text = { Text(text) },
+                    )
+                }
+                val tabs = listOf(Screen.Live to "Live", Screen.Trips to "Trips", Screen.Settings to "Settings")
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    bottomBar = {
+                        if (tabs.any { it.first == screen }) {
+                            NavigationBar {
+                                tabs.forEach { (tab, label) ->
+                                    NavigationBarItem(
+                                        selected = screen == tab,
+                                        onClick = { screen = tab },
+                                        icon = {},
+                                        label = { Text(label, fontSize = 18.sp) },
+                                        alwaysShowLabel = true,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ) { padding ->
+                    Surface(Modifier.fillMaxSize().padding(padding)) {
+                        when (screen) {
+                            Screen.Setup -> SetupScreen(resumeTick.intValue) {
+                                Prefs.app(this).edit().putBoolean(Prefs.KEY_SETUP_DONE, true).apply()
+                                screen = Screen.Live
+                            }
+                            Screen.Live -> LiveScreen(resumeTick.intValue, onFix = { screen = Screen.Setup })
+                            Screen.Trips -> TripsScreen(
+                                resumeTick.intValue,
+                                onExport = { screen = Screen.Export },
+                                onRestore = { backupsFrom = Screen.Trips; screen = Screen.Backups },
+                            )
+                            Screen.Settings -> SettingsScreen(
+                                resumeTick.intValue,
+                                onOpenSetup = { screen = Screen.Setup },
+                                onOpenDiagnostic = { screen = Screen.Diagnostic },
+                                onOpenBackups = { backupsFrom = Screen.Settings; screen = Screen.Backups },
+                            )
+                            Screen.Backups -> BackupsScreen(resumeTick.intValue, onBack = { screen = backupsFrom })
+                            Screen.Export -> ExportScreen(onBack = { screen = Screen.Trips })
+                            Screen.Diagnostic -> CaptureScreen(resumeTick.intValue) { screen = Screen.Settings }
+                        }
+                    }
                 }
             }
         }
@@ -92,28 +188,6 @@ class MainActivity : ComponentActivity() {
         resumeTick.intValue++
     }
 }
-
-private data class BondedDevice(val name: String, val address: String)
-
-private sealed interface Bonded {
-    data class Found(val devices: List<BondedDevice>) : Bonded
-    data class Problem(val message: String) : Bonded
-}
-
-@SuppressLint("MissingPermission") // Only called once BLUETOOTH_CONNECT is verified granted.
-private fun loadBonded(context: Context): Bonded {
-    val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
-        ?: return Bonded.Problem("This phone has no Bluetooth adapter.")
-    if (!adapter.isEnabled) return Bonded.Problem("Bluetooth is off. Turn it on, then come back.")
-    return try {
-        Bonded.Found(adapter.bondedDevices.map { BondedDevice(it.name ?: it.address, it.address) }.sortedBy { it.name })
-    } catch (e: SecurityException) {
-        Bonded.Problem("Bluetooth permission was revoked.")
-    }
-}
-
-private fun hasPermission(context: Context, permission: String) =
-    ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
 private fun captureDirs(context: Context): List<File> =
     LogExporter.capturesDir(context).listFiles { f -> f.isDirectory }.orEmpty().sortedByDescending { it.name }
@@ -127,7 +201,7 @@ private fun formatSize(bytes: Long): String = when {
 }
 
 @Composable
-private fun CaptureScreen(resumeTick: Int) {
+private fun CaptureScreen(resumeTick: Int, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val status by CaptureService.status.collectAsState()
@@ -152,12 +226,10 @@ private fun CaptureScreen(resumeTick: Int) {
 
     // Bonded devices, reloaded on resume (the user may have paired or toggled Bluetooth).
     val bonded = remember(btGranted, resumeTick) { if (btGranted) loadBonded(context) else null }
-    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
-    var selected by remember { mutableStateOf(prefs.getString(PREF_DEVICE, null)) }
+    val selected = remember(resumeTick) { Prefs.adapter(context).getString(Prefs.KEY_ADAPTER, null) }
     val devices = (bonded as? Bonded.Found)?.devices.orEmpty()
     val chosen = devices.firstOrNull { it.address == selected }
         ?: devices.firstOrNull { it.name.contains("OBDLink", ignoreCase = true) }
-    var menuOpen by remember { mutableStateOf(false) }
 
     // Past captures and the VIN/ECU info for this capture.
     val running = status is CaptureStatus.Initializing || status is CaptureStatus.Discovered || status is CaptureStatus.Polling
@@ -181,7 +253,8 @@ private fun CaptureScreen(resumeTick: Int) {
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("Fit Logger", style = MaterialTheme.typography.headlineMedium)
+        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to Settings") }
+        Text("Diagnostic capture", style = MaterialTheme.typography.headlineMedium)
 
         if (!btGranted) {
             Card(Modifier.fillMaxWidth()) {
@@ -206,23 +279,7 @@ private fun CaptureScreen(resumeTick: Int) {
                     Text("No paired Bluetooth devices. Pair the OBDLink MX+ in Android settings first.", color = MaterialTheme.colorScheme.error)
                 } else {
                     Text("Adapter", style = MaterialTheme.typography.titleMedium)
-                    Box {
-                    OutlinedButton(onClick = { menuOpen = true }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
-                        Text(chosen?.let { "${it.name} (${it.address})" } ?: "Choose a device")
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        devices.forEach { d ->
-                            DropdownMenuItem(
-                                text = { Text("${d.name} (${d.address})") },
-                                onClick = {
-                                    selected = d.address
-                                    prefs.edit().putString(PREF_DEVICE, d.address).apply()
-                                    menuOpen = false
-                                },
-                            )
-                        }
-                    }
-                    }
+                    Text(chosen?.let { "${it.name} (${it.address})" } ?: "None chosen. Pick one in Settings.")
                 }
                 null -> Unit
             }
