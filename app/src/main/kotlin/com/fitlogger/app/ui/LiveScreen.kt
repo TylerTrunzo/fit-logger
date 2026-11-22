@@ -47,17 +47,8 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.TimeZone
 
-private const val KM_PER_MI = 1.609344
-
 /** The six readings shown big, in this order. */
 private val KEY_READINGS = listOf("speed", "rpm", "coolant_1", "stft_b1", "ltft_b1", "module_voltage")
-
-/** Kilometres for a typed odometer value in [unit] ("km" or "mi"); null when [text] is not a positive number. */
-internal fun odometerKm(text: String, unit: String): Double? {
-    val v = text.trim().replace(',', '.').toDoubleOrNull() ?: return null
-    if (!v.isFinite() || v < 0) return null
-    return if (unit == Prefs.ODOMETER_MI) v * KM_PER_MI else v
-}
 
 private fun batteryOk(c: Context) =
     c.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(c.packageName) == true
