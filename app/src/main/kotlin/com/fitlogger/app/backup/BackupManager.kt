@@ -1,9 +1,7 @@
 package com.fitlogger.app.backup
 
-import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Context
-import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.net.Uri
@@ -13,6 +11,7 @@ import android.system.OsConstants
 import android.util.Log
 import com.fitlogger.app.MainActivity
 import com.fitlogger.app.TripService
+import com.fitlogger.app.restartApp
 import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.export.ExportFiles
 import com.fitlogger.app.ui.Prefs
@@ -336,12 +335,5 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
     private fun sideFiles(db: File) = listOf("-wal", "-shm", "-journal").map { File(db.path + it) }
 
     /** Relaunches the app in a fresh process: every singleton (database, store, caches) starts over on the new file. */
-    private fun restart(): Nothing {
-        val intent = Intent.makeRestartActivityTask(ComponentName(ctx, MainActivity::class.java))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        // Exit even if the relaunch is refused: the swap is done and this process must not use the closed database.
-        runCatching { ctx.startActivity(intent) }.onFailure { Log.w(TAG, "relaunch after restore failed", it) }
-        Runtime.getRuntime().exit(0)
-        throw IllegalStateException("exit returned")
-    }
+    private fun restart(): Nothing = restartApp(ctx, "restore")
 }

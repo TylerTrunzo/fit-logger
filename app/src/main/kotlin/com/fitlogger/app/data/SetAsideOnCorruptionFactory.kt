@@ -9,10 +9,13 @@ import java.io.File
 /**
  * Wraps [delegate] so that SQLite's corruption report never deletes the database (Android's default handler deletes
  * the file and every trip in it). Instead the connection is closed and [setAside] moves the file away (see
- * `SafetyCopies.setAsideCorrupt`); every other callback goes to Room's own callback unchanged.
+ * `SafetyCopies.setAsideCorrupt`); every other callback goes to Room's own callback unchanged. Only when the file was
+ * really moved does [afterSetAside] run (FitDatabase blocks itself and restarts the process there: Room would otherwise
+ * reopen an empty file under writers whose cached channel ids and open trip id belong to the old one).
  */
 class SetAsideOnCorruptionFactory(
     private val delegate: SupportSQLiteOpenHelper.Factory = FrameworkSQLiteOpenHelperFactory(),
+    private val afterSetAside: () -> Unit = {},
     private val setAside: (File) -> Unit,
 ) : SupportSQLiteOpenHelper.Factory {
     override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
@@ -27,16 +30,7 @@ class SetAsideOnCorruptionFactory(
             override fun onOpen(db: SupportSQLiteDatabase) = room.onOpen(db)
 
             override fun onCorruption(db: SupportSQLiteDatabase) {
-                val path = db.path
-                Log.e(TAG, "database reported corrupt: setting it aside ($path)")
-                runCatching { db.close() }
-                if (path == null || path == ":memory:" || path.isBlank()) return
-                try {
-                    setAside(File(path))
-                } catch (e: Exception) {
-                    // Never fall back to deleting: a file that stays in place is still recoverable by hand.
-                    Log.e(TAG, "could not set the damaged database aside", e)
-                }
+                if (handleCorruption(db.path, { db.close() }, setAside)) afterSetAside()
             }
         }
         return delegate.create(
@@ -49,7 +43,30 @@ class SetAsideOnCorruptionFactory(
         )
     }
 
-    private companion object {
-        const val TAG = "FitDatabase"
+    internal companion object {
+        private const val TAG = "FitDatabase"
+
+        /**
+         * Closes the connection and sets the file at [path] aside. True only when the file was moved; false for an
+         * in-memory database or when the move failed (never falls back to deleting: a file left in place is still
+         * recoverable by hand).
+         */
+        fun handleCorruption(
+            path: String?,
+            close: () -> Unit,
+            setAside: (File) -> Unit,
+            log: (String, Throwable?) -> Unit = { m, e -> Log.e(TAG, m, e) },
+        ): Boolean {
+            log("database reported corrupt: setting it aside ($path)", null)
+            runCatching { close() }
+            if (path == null || path == ":memory:" || path.isBlank()) return false
+            return try {
+                setAside(File(path))
+                true
+            } catch (e: Exception) {
+                log("could not set the damaged database aside", e)
+                false
+            }
+        }
     }
 }

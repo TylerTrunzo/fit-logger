@@ -1,10 +1,13 @@
 package com.fitlogger.app.data
 
 import android.content.Context
+import android.content.Intent
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import android.util.Log
+import com.fitlogger.app.TripService
+import com.fitlogger.app.restartApp
 import com.fitlogger.app.backup.SafetyCopies
 import com.fitlogger.app.backup.fsyncDirectory
 import com.fitlogger.app.backup.safetyCopies
@@ -50,12 +53,28 @@ abstract class FitDatabase : RoomDatabase() {
         @Volatile private var instance: FitDatabase? = null
         /** Set while a restore swaps the database file: nothing in this process may open or use the database. */
         @Volatile private var swapping = false
+        /** Set once a damaged database was set aside: this process must not touch the database again (it restarts). */
+        @Volatile private var damaged = false
+
+        /** Why the database may not be used in this process, or null when it may. Pure: tested on the JVM. */
+        internal fun blockReason(swapping: Boolean, damaged: Boolean): String? = when {
+            damaged -> "database was damaged and set aside; the app restarts"
+            swapping -> "database is being restored"
+            else -> null
+        }
+
+        /** Throws when [blockReason] says the database may not be used now. */
+        internal fun checkUsable() {
+            blockReason(swapping, damaged)?.let { throw IllegalStateException(it) }
+        }
 
         private fun build(context: Context): FitDatabase {
             val ctx = context.applicationContext
             return Room.databaseBuilder(ctx, FitDatabase::class.java, NAME)
                 // Android's default corruption handler deletes the file; ours sets it aside and tells the owner.
-                .openHelperFactory(SetAsideOnCorruptionFactory { file -> setAsideCorrupt(ctx, file) })
+                .openHelperFactory(
+                    SetAsideOnCorruptionFactory(afterSetAside = { afterCorruptSetAside(ctx) }) { file -> setAsideCorrupt(ctx, file) },
+                )
                 .build()
         }
 
@@ -64,6 +83,21 @@ abstract class FitDatabase : RoomDatabase() {
             val moved = SafetyCopies(file, copies.marker, ::fsyncDirectory).setAsideCorrupt(System.currentTimeMillis())
             Log.e(TAG, "damaged database set aside as ${moved.name}")
             Prefs.app(ctx).edit().putString(Prefs.KEY_DB_DAMAGED, DAMAGED_MESSAGE).commit()
+        }
+
+        /**
+         * After a damaged file was set aside, Room would quietly reopen an empty one under writers whose channel-id
+         * cache and open trip id belong to the old file (mislabelled, mis-attributed samples). So: block every further
+         * use in this process, drop the store and its cache, ask the trip service to stop, and restart the app like a
+         * restore does; the next start shows [DAMAGED_MESSAGE] and begins on a clean database. No locks are taken here
+         * (SQLite calls this from whichever thread hit the damage, possibly while holding other locks).
+         */
+        private fun afterCorruptSetAside(ctx: Context) {
+            damaged = true
+            instance = null
+            RoomTripStore.forget()
+            runCatching { ctx.startService(Intent(ctx, TripService::class.java).setAction(TripService.ACTION_STOP)) }
+            restartApp(ctx, "damaged database")
         }
 
         const val DAMAGED_MESSAGE =
@@ -125,11 +159,14 @@ abstract class FitDatabase : RoomDatabase() {
             Prefs.app(ctx).edit().putString(Prefs.KEY_RESTORE_RECOVERY, text).commit()
         }
 
-        /** The process-wide database (opening is lazy in Room, so this does no I/O itself). Refused during a restore swap. */
+        /**
+         * The process-wide database (opening is lazy in Room, so this does no I/O itself). Refused during a restore
+         * swap and after a damaged database was set aside.
+         */
         fun get(context: Context): FitDatabase {
-            check(!swapping) { "database is being restored" }
+            checkUsable()
             return instance ?: synchronized(this) {
-                check(!swapping) { "database is being restored" }
+                checkUsable()
                 instance ?: open(context).also { instance = it }
             }
         }
@@ -152,7 +189,5 @@ abstract class FitDatabase : RoomDatabase() {
 
         /** Re-allows [get] after a swap that was rolled back (the next [get] opens the file afresh). */
         internal fun endSwap() = synchronized(this) { swapping = false }
-
-        internal fun isSwapping() = swapping
     }
 }

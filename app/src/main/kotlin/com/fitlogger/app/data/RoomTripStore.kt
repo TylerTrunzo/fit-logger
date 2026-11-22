@@ -20,12 +20,17 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
 
         /** The process-wide store over [FitDatabase.get] (one channel-id cache per process). No I/O here. */
         fun get(context: android.content.Context): RoomTripStore {
-            check(!FitDatabase.isSwapping()) { "database is being restored" }
+            FitDatabase.checkUsable()
             return instance ?: synchronized(this) { instance ?: RoomTripStore(FitDatabase.get(context)).also { instance = it } }
         }
 
-        /** Drops the process-wide store (its database was closed for a restore). */
-        internal fun forget() = synchronized(this) { instance = null }
+        /**
+         * Drops the process-wide store and with it its channel-id cache (its database was closed for a restore, or set
+         * aside as damaged). Lock-free: it may run inside SQLite's corruption callback.
+         */
+        internal fun forget() {
+            instance = null
+        }
     }
 
     private val channels = ChannelCache({ db.channels().all() }, { db.channels().insert(it) }, { s, k -> db.channels().id(s, k) })
