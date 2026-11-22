@@ -17,6 +17,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import com.fitlogger.app.auto.AutoStartState
 import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
@@ -392,8 +393,13 @@ class TripService : Service() {
     private fun closeInterruptedOnce() {
         synchronized(interruptedClosed) {
             if (interruptedClosed.get()) return
-            TripCloser.closeInterrupted(store)
+            // Once per process even if a trip could not be closed: a bad old trip must never stop new logging.
             interruptedClosed.set(true)
+            try {
+                TripCloser.closeInterrupted(store) { id, e -> Log.e(TAG, "could not fully close interrupted trip $id", e) }
+            } catch (e: Exception) {
+                Log.e(TAG, "closing interrupted trips failed", e)
+            }
         }
     }
 
@@ -594,6 +600,7 @@ class TripService : Service() {
         internal const val ADAPTER_PREFS = "fitlogger"
         internal const val PREF_DEVICE = "device_address"
 
+        private const val TAG = "TripService"
         private const val PAUSED = "paused"
         private const val STOPPED = "stopped"
         private const val LINK_LOST = "link_lost"

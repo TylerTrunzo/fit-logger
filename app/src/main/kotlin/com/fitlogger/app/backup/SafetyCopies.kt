@@ -12,12 +12,16 @@ import java.io.IOException
  * - `<db>.unopenable-<ms>*`: a live database that could not be opened when a restore replaced it (never deleted by a
  *   restore).
  * - `<db>.failed-restore*`: a restored database that could not be opened after the restart (set aside by recovery).
+ * - `<db>.corrupt-<ms>*`: a database SQLite reported as corrupt, set aside instead of deleted.
  * - [marker]: written before the first file of a swap is touched, deleted only when the database at [dbFile] has
  *   opened successfully after the restart (or the swap was rolled back).
  *
  * Every path starts with `<db>.` so [deleteAll] can find them without touching `<db>`, `<db>-wal` or `<db>-shm`.
+ *
+ * [syncDir] makes a directory's entries durable (fsync of the directory); it is called after the marker is written
+ * and after renames so a power loss cannot reorder them. On Android see `safetyCopies(context)`; errors are ignored.
  */
-class SafetyCopies(val dbFile: File, val marker: File) {
+class SafetyCopies(val dbFile: File, val marker: File, private val syncDir: (File) -> Unit = {}) {
     private val dir: File get() = dbFile.absoluteFile.parentFile
     val safety = sibling(".before-restore")
     val older = sibling(".before-restore.1")
@@ -60,6 +64,9 @@ class SafetyCopies(val dbFile: File, val marker: File) {
     companion object {
         /** Pure startup decision from which files exist. */
         fun beforeOpen(marker: Boolean, live: Boolean, safety: Boolean): BeforeOpen = when {
+            // No live database but a safety copy: the live file was moved aside and the marker never reached the disk
+            // (power loss). Treat it as an interrupted swap.
+            !marker && !live && safety -> BeforeOpen.PutSafetyBack
             !marker -> BeforeOpen.Normal
             live -> BeforeOpen.VerifyOpen
             safety -> BeforeOpen.PutSafetyBack
@@ -89,6 +96,12 @@ class SafetyCopies(val dbFile: File, val marker: File) {
     fun writeMarker() {
         marker.parentFile?.mkdirs()
         java.io.FileOutputStream(marker).use { it.write("swap".toByteArray()); it.fd.sync() }
+        syncDirs()
+    }
+
+    /** Makes the marker's and the database's directory entries durable (renames, the marker's creation). */
+    fun syncDirs() {
+        listOfNotNull(marker.absoluteFile.parentFile, dir).distinct().forEach { runCatching { syncDir(it) } }
     }
 
     fun clearMarker() {
@@ -130,6 +143,15 @@ class SafetyCopies(val dbFile: File, val marker: File) {
             Rotation.KeepUnopenable -> moveSet(dbFile, sibling(".unopenable-$nowMs"), moved)
         }
         File(dbFile.path + "-shm").delete()
+        syncDirs()
+    }
+
+    /** SQLite reported [dbFile] corrupt: moves it (with -wal/-journal; -shm deleted) to `.corrupt-<ms>`. Never deletes it. */
+    fun setAsideCorrupt(nowMs: Long): File {
+        val target = sibling(".corrupt-$nowMs")
+        moveSet(dbFile, target)
+        syncDirs()
+        return target
     }
 
     /** Startup recovery: optionally sets the live database aside as `.failed-restore`, then puts the safety copy back. */
@@ -146,6 +168,7 @@ class SafetyCopies(val dbFile: File, val marker: File) {
                 if (from.exists() && !from.renameTo(File(dbFile.path + s))) throw IOException("could not move ${from.name} back")
             }
         }
+        syncDirs()
     }
 
     /** Deletes every safety copy, set-aside database and the marker (Delete all data). Leaves the live database alone. */

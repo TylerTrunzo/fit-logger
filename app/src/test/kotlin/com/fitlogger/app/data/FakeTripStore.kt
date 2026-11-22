@@ -37,6 +37,9 @@ class FakeTripStore : TripStore, ExportSource {
     /** Number of insertSamples calls (one per flushed batch). */
     var insertCalls = 0
 
+    /** When set, [samples] throws it (e.g. a damaged channel dictionary). */
+    var samplesFailure: RuntimeException? = null
+
     override fun openTrip(startMs: Long, utcOffsetMin: Int, zoneId: String, report: DiscoveryReport, appVersion: String): Long {
         val id = trips.size + 1L
         trips[id] = Trip(id, startMs, utcOffsetMin, zoneId, report, appVersion)
@@ -59,7 +62,10 @@ class FakeTripStore : TripStore, ExportSource {
         trips.getValue(tripId).once += r
     }
 
-    override fun samples(tripId: Long) = trips.getValue(tripId).samples.sortedBy { it.tMs }.asSequence()
+    override fun samples(tripId: Long): Sequence<Sample> {
+        samplesFailure?.let { throw it }
+        return trips.getValue(tripId).samples.sortedBy { it.tMs }.asSequence()
+    }
     override fun once(tripId: Long) = trips.getValue(tripId).once.toList()
     override fun events(tripId: Long) = trips.getValue(tripId).events.toList()
     override fun lastSampleMs(tripId: Long) = trips.getValue(tripId).samples.maxOfOrNull { it.tMs }

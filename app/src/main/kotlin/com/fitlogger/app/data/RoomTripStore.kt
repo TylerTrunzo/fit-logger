@@ -4,7 +4,6 @@ import com.fitlogger.app.export.ExportSource
 import com.fitlogger.app.export.TripInfo
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.OdometerReading
-import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
@@ -29,43 +28,13 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
         internal fun forget() = synchronized(this) { instance = null }
     }
 
-    private val channelIds = HashMap<Pair<String, String>, Int>()
-    private val channelsById = HashMap<Int, ChannelEntity>()
+    private val channels = ChannelCache({ db.channels().all() }, { db.channels().insert(it) }, { s, k -> db.channels().id(s, k) })
 
     /** Deletes every row and forgets the cached channel ids (they would point at deleted rows). Not on the main thread. */
     @Synchronized
     fun clearAll() {
         db.clearAllTables()
-        channelIds.clear()
-        channelsById.clear()
-    }
-
-    private fun loadChannels() {
-        if (channelsById.isNotEmpty()) return
-        db.channels().all().forEach { remember(it) }
-    }
-
-    private fun remember(c: ChannelEntity) {
-        channelIds[c.source to c.key] = c.id
-        channelsById[c.id] = c
-    }
-
-    /** Dictionary id for (source, key); any key is accepted, unit `raw` when the catalog does not know it. */
-    @Synchronized
-    private fun channelId(source: String, key: String): Int {
-        loadChannels()
-        channelIds[source to key]?.let { return it }
-        val unit = PidCatalog.channel(key)?.unit ?: "raw"
-        db.channels().insert(ChannelEntity(source = source, key = key, unit = unit))
-        val id = checkNotNull(db.channels().id(source, key))
-        remember(ChannelEntity(id, source, key, unit))
-        return id
-    }
-
-    @Synchronized
-    private fun channel(id: Int): ChannelEntity {
-        loadChannels()
-        return channelsById[id] ?: db.channels().all().onEach { remember(it) }.first { it.id == id }
+        channels.clear()
     }
 
     override fun openTrip(startMs: Long, utcOffsetMin: Int, zoneId: String, report: DiscoveryReport, appVersion: String) =
@@ -76,8 +45,11 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
 
     override fun insertSamples(tripId: Long, samples: List<Sample>) {
         if (samples.isEmpty()) return
-        db.runInTransaction {
-            db.samples().insert(samples.map { SampleEntity(0, tripId, it.tMs, channelId(it.source, it.key), it.value, it.raw) })
+        // Channel ids are resolved (and new channels committed) before the transaction, so a rolled-back sample
+        // insert can never leave the cache holding an id that is not in the table; the guard forgets the cache anyway.
+        channels.guard {
+            val rows = samples.map { SampleEntity(0, tripId, it.tMs, channels.id(it.source, it.key), it.value, it.raw) }
+            db.runInTransaction { db.samples().insert(rows) }
         }
     }
 
@@ -93,7 +65,7 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
         while (true) {
             val page = db.samples().page(tripId, afterT, afterId, pageSize)
             for (s in page) {
-                val c = channel(s.channelId)
+                val c = channels.channel(s.channelId)
                 yield(Sample(s.tMs, c.source, c.key, s.value, s.raw))
             }
             if (page.size < pageSize) break

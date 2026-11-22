@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import android.util.Log
 import com.fitlogger.app.backup.SafetyCopies
+import com.fitlogger.app.backup.fsyncDirectory
 import com.fitlogger.app.backup.safetyCopies
 import com.fitlogger.app.ui.Prefs
 import java.io.File
@@ -50,8 +51,23 @@ abstract class FitDatabase : RoomDatabase() {
         /** Set while a restore swaps the database file: nothing in this process may open or use the database. */
         @Volatile private var swapping = false
 
-        private fun build(context: Context): FitDatabase =
-            Room.databaseBuilder(context.applicationContext, FitDatabase::class.java, NAME).build()
+        private fun build(context: Context): FitDatabase {
+            val ctx = context.applicationContext
+            return Room.databaseBuilder(ctx, FitDatabase::class.java, NAME)
+                // Android's default corruption handler deletes the file; ours sets it aside and tells the owner.
+                .openHelperFactory(SetAsideOnCorruptionFactory { file -> setAsideCorrupt(ctx, file) })
+                .build()
+        }
+
+        private fun setAsideCorrupt(ctx: Context, file: File) {
+            val copies = safetyCopies(ctx)
+            val moved = SafetyCopies(file, copies.marker, ::fsyncDirectory).setAsideCorrupt(System.currentTimeMillis())
+            Log.e(TAG, "damaged database set aside as ${moved.name}")
+            Prefs.app(ctx).edit().putString(Prefs.KEY_DB_DAMAGED, DAMAGED_MESSAGE).commit()
+        }
+
+        const val DAMAGED_MESSAGE =
+            "The database was damaged. It was set aside; restore from a backup in Settings \u2192 Backups."
 
         /**
          * Opens the database, first finishing or undoing a restore swap that a previous process left (see

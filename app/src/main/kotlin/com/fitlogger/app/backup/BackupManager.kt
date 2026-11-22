@@ -8,6 +8,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.provider.MediaStore
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import com.fitlogger.app.MainActivity
 import com.fitlogger.app.TripService
@@ -61,7 +63,18 @@ private const val DAMAGED = "This backup file is damaged and can't be used. Your
 fun safetyCopies(context: Context) = SafetyCopies(
     context.getDatabasePath(FitDatabase.NAME),
     File(context.applicationContext.filesDir, "restore-swap-in-progress"),
+    ::fsyncDirectory,
 )
+
+/** fsync of a directory (FileChannel cannot open one on Android); errors are ignored by the caller. */
+internal fun fsyncDirectory(dir: File) {
+    val fd = Os.open(dir.path, OsConstants.O_RDONLY, 0)
+    try {
+        Os.fsync(fd)
+    } finally {
+        Os.close(fd)
+    }
+}
 
 class BackupManager(context: Context, private val db: () -> FitDatabase) {
     private val ctx = context.applicationContext
@@ -284,6 +297,7 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
             copies.writeMarker()
             copies.moveLiveAside(rotation, System.currentTimeMillis(), moved)
             rename(plan.staged, dbFile, moved)
+            copies.syncDirs()
         } catch (e: Exception) {
             Log.e(TAG, "restore swap failed; rolling back", e)
             // Undo every step that happened (no short-circuit), newest first.

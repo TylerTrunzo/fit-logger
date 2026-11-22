@@ -112,23 +112,27 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = screen == Screen.Export) { screen = Screen.Trips }
             BackHandler(enabled = screen == Screen.Backups) { screen = backupsFrom }
             // Opening the database first finishes or undoes an interrupted restore; say so once if it had to.
-            var recovery by remember { mutableStateOf<String?>(null) }
+            // A damaged database that was set aside is announced the same way (title, text, prefs key).
+            var recovery by remember { mutableStateOf<Triple<String, String, String>?>(null) }
             LaunchedEffect(Unit) {
                 recovery = withContext(Dispatchers.IO) {
                     runCatching { FitDatabase.get(this@MainActivity).openHelper.writableDatabase }
-                    Prefs.app(this@MainActivity).getString(Prefs.KEY_RESTORE_RECOVERY, null)
+                    val prefs = Prefs.app(this@MainActivity)
+                    prefs.getString(Prefs.KEY_RESTORE_RECOVERY, null)?.let { Triple("Restore not finished", it, Prefs.KEY_RESTORE_RECOVERY) }
+                        ?: prefs.getString(Prefs.KEY_DB_DAMAGED, null)?.let { Triple("Database damaged", it, Prefs.KEY_DB_DAMAGED) }
                 }
             }
             MaterialTheme(colorScheme = darkColorScheme(), typography = LargeTypography) {
-                recovery?.let { text ->
+                recovery?.let { (title, text, key) ->
                     val dismiss = {
-                        Prefs.app(this).edit().remove(Prefs.KEY_RESTORE_RECOVERY).apply()
-                        recovery = null
+                        Prefs.app(this).edit().remove(key).apply()
+                        recovery = Prefs.app(this).getString(Prefs.KEY_DB_DAMAGED, null)
+                            ?.takeIf { key != Prefs.KEY_DB_DAMAGED }?.let { Triple("Database damaged", it, Prefs.KEY_DB_DAMAGED) }
                     }
                     AlertDialog(
                         onDismissRequest = dismiss,
                         confirmButton = { TextButton(onClick = dismiss) { Text("OK") } },
-                        title = { Text("Restore not finished") },
+                        title = { Text(title) },
                         text = { Text(text) },
                     )
                 }

@@ -33,6 +33,8 @@ object Prefs {
     const val KEY_LAST_BACKUP_MS = "last_backup_ms"
     /** String: a one-time message after startup recovered from a failed restore (shown once, then removed). */
     const val KEY_RESTORE_RECOVERY = "restore_recovery_message"
+    /** String: a one-time message after SQLite reported the database corrupt and it was set aside (shown once). */
+    const val KEY_DB_DAMAGED = "db_damaged_message"
 
     fun adapter(c: Context): SharedPreferences = c.getSharedPreferences(ADAPTER_FILE, Context.MODE_PRIVATE)
     fun car(c: Context): SharedPreferences = c.getSharedPreferences(CAR_FILE, Context.MODE_PRIVATE)
