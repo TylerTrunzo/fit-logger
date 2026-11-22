@@ -2,7 +2,7 @@
 
 Known small issues and decisions from the Phase 0 build reviews, to triage when planning Phase 1. None was judged to block the Phase 0 test drive.
 
-Items marked **fixed in v0.2.0 (Phase 1)** were addressed by the v1 build (branch `claude/bold-ritchie-hmphej`); the slow STOP during a Bluetooth connect is still open (see `v1-known-issues.md`). Everything else is unchanged. Known issues of the v1 build itself are in `docs/superpowers/v1-known-issues.md`.
+Items marked **fixed in v0.2.0 (Phase 1)** were addressed by the v1 build (branch `claude/bold-ritchie-hmphej`); items marked **partly fixed** say which part is still open. Everything else is unchanged. Known issues of the v1 build itself are in `docs/superpowers/v1-known-issues.md`.
 
 ## Deferred minors and parked items
 - Task 2: minor (deferred): late reply after Timeout desyncs next command; command() not serialized — Ruling: carry into Task 5 dispatch (drain stale input before each command + Mutex), since the poller relies on it. — **fixed in v0.2.0 (Phase 1)**
@@ -22,14 +22,14 @@ Items marked **fixed in v0.2.0 (Phase 1)** were addressed by the v1 build (branc
 - Task 6: minor (deferred): remote disconnect not detected by available()/isConnected → falls back to write IOException / 30s silence (each discovery cmd costs 2s timeout) — consider ACL_DISCONNECTED. — **fixed in v0.2.0 (Phase 1)**
 - Task 6: minor (deferred): STOP/START races (unconditional stopSelf in finally loses a START; old capture overwrites new status; same-second dirs merge). — **fixed in v0.2.0 (Phase 1)**
 - Task 6: minor (deferred): wake lock release race main vs Default thread → possible "under-locked" crash; use setReferenceCounted(false)+@Volatile. — **fixed in v0.2.0 (Phase 1)**
-- Task 6: minor (deferred): notification channel/PendingIntent rebuilt every update; slow STOP during connect. — **fixed in v0.2.0 (Phase 1)**
+- Task 6: minor (deferred): notification channel/PendingIntent rebuilt every update; slow STOP during connect. — **partly fixed in v0.2.0 (Phase 1)** (channel/PendingIntents fixed; slow STOP during connect still open)
 - Task 6: minor (deferred): failStart returns without startForeground after startForegroundService (possible DidNotStartInTime); publish() notify/stopForeground not runCatching-wrapped; stray "stopped" notification after STOP. — **fixed in v0.2.0 (Phase 1)**
 - Task 7: minor (deferred): DropdownMenu not anchored in Box; old zips pile up in cacheDir; zipCaptures untested; refresh keyed on boolean edge.
 - Task 7: minor (deferred): Box body not re-indented; autoRequested set before result.
 - Task 8: minor (deferred): versionName from GITHUB_REF_NAME on non-tag runs (branch names, 'v' strip); guard contains("Release") also catches testReleaseUnitTest/lintRelease; ref_name interpolated in run:; versionCode reset hazard if workflow recreated.
 - Final: parked — cross-instance STOP/START join gap — Ruling: real but softened by static run id + UI only offering Start after Ended("stopped"); owner checklist says wait for "Ended: stopped" — cost: rare overlap of old job's finally.
 - Final: parked — failStart early return before runStartId=startId — Ruling: hard to reach (UI hides Start while running); Phase 1 one-liner — cost: service lingers until reaped.
-- Final: parked — one transient multi failure pins ECU to single PIDs; double "cancelled" note if collector cancels on Ended; generic-error end note lost; no service tests — Ruling: acceptable for Phase 0, revisit Phase 1. — **fixed in v0.2.0 (Phase 1)**
+- Final: parked — one transient multi failure pins ECU to single PIDs; double "cancelled" note if collector cancels on Ended; generic-error end note lost; no service tests — Ruling: acceptable for Phase 0, revisit Phase 1. — **partly fixed in v0.2.0 (Phase 1)** (one hiccup no longer pins single PIDs; the cancelled-note, end-note and service-test parts still open)
 
 ## Rulings made during the build
 - Ruling: skip T1 Step 1 (repo exists, origin=github.com/TylerTrunzo/fit-logger); work on branch phase0-capture and push that branch so CI runs — owner authorized the repo — cost if wrong: none, branch can be deleted.

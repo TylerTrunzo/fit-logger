@@ -2,7 +2,8 @@
 
 Small issues found in the reviews of the v1 build that were judged safe to ship. None loses data or
 stores a fake reading. Grouped by area, one line each. Fix them when they turn up in real use or when
-the area is next touched.
+the area is next touched. Developer-only test gaps are listed briefly here; the full list is in the
+build notes (the v1 build ledger).
 
 ## Polling the car (obd-core)
 - One failed multi-PID request for an ECU is cleared by any later success; a flaky ECU may keep retrying multi-PID requests instead of settling on single requests.
@@ -32,6 +33,8 @@ the area is next touched.
 - The service releases its wake lock slightly before its last cleanup step finishes.
 - An adapter that keeps dropping and coming back is retried without a limit.
 - Closing a trip left open by a crash writes its "app restart" note and the close in two steps (not one transaction).
+
+- An error inside the GPS listener (sink.gpsSamples on the GPS thread) is not caught and would crash the app.
 
 ## Hands-free start (app)
 - When Android refuses to start the service from inside the service, the refusal is not recorded; a later success clears the last blocked note.
@@ -67,6 +70,7 @@ the area is next touched.
 - Backup retention counts months in UTC rather than local time.
 - The first start after a restore may do recovery file moves on the main thread.
 - The recovery message after a put-back can name the wrong data in rare cases; files named `.unopenable-*` are not mentioned to the owner.
-- If the app dies in the tiny window between detecting a damaged database and the next database access right after a restore, an older pre-restore copy could be put back (the newer data is kept as `corrupt-*`).
+- If storage keeps damaging the database, each fresh database is set aside again and the app restarts each time (a restart loop until the phone's storage is fixed); every damaged file is kept as `corrupt-*`.
+- A damaged database is set aside only while its "database damaged" message is pending; if the app is killed before that message is saved, the next start could treat the missing file as an interrupted restore and put an old pre-restore copy back (the damaged data is kept as `corrupt-*`).
 - A damaged live database counts as "opened fine" when rotating restore safety copies, so one safety generation can be lost (the data is kept as `corrupt-*`).
 - Swap and rollback logic and some retention edge cases are not covered by tests.

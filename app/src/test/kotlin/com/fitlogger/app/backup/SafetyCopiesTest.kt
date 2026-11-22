@@ -33,6 +33,11 @@ class SafetyCopiesTest {
         assertEquals(BeforeOpen.VerifyOpen, SafetyCopies.beforeOpen(marker = true, live = true, safety = false))
         assertEquals(BeforeOpen.PutSafetyBack, SafetyCopies.beforeOpen(marker = true, live = false, safety = true))
         assertEquals(BeforeOpen.ClearMarker, SafetyCopies.beforeOpen(marker = true, live = false, safety = false))
+        // The live file was set aside as damaged (message pending): start on a fresh database, keep the old copy.
+        assertEquals(BeforeOpen.Normal, SafetyCopies.beforeOpen(marker = false, live = false, safety = true, damaged = true))
+        // A restore in flight still recovers as before, damaged or not.
+        assertEquals(BeforeOpen.PutSafetyBack, SafetyCopies.beforeOpen(marker = true, live = false, safety = true, damaged = true))
+        assertEquals(BeforeOpen.VerifyOpen, SafetyCopies.beforeOpen(marker = true, live = true, safety = true, damaged = true))
 
         assertEquals(AfterOpen.Confirmed, SafetyCopies.afterOpen(opened = true, safety = true))
         assertEquals(AfterOpen.SetAsideAndPutSafetyBack, SafetyCopies.afterOpen(opened = false, safety = true))
@@ -71,6 +76,18 @@ class SafetyCopiesTest {
         assertEquals("broken", read("fitlogger.db.unopenable-42"))
         assertEquals("prev", read("fitlogger.db.before-restore"))
         assertEquals("oldest", read("fitlogger.db.before-restore.1"))
+    }
+
+    @Test
+    fun corruptSetAsideAfterAnOldRestoreDoesNotBringTheOldCopyBack() {
+        // A restore months ago left .before-restore; now the live file is set aside as damaged and the app restarts.
+        write("fitlogger.db", "live-but-damaged")
+        write("fitlogger.db.before-restore", "months-old")
+        copies.setAsideCorrupt(7L)
+        assertEquals("live-but-damaged", read("fitlogger.db.corrupt-7"))
+        assertEquals(BeforeOpen.Normal, copies.beforeOpen(damaged = true))
+        assertEquals("months-old", read("fitlogger.db.before-restore"))
+        assertFalse(db("fitlogger.db").exists())
     }
 
     @Test

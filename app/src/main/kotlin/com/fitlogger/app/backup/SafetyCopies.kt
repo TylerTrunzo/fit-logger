@@ -62,11 +62,15 @@ class SafetyCopies(val dbFile: File, val marker: File, private val syncDir: (Fil
     }
 
     companion object {
-        /** Pure startup decision from which files exist. */
-        fun beforeOpen(marker: Boolean, live: Boolean, safety: Boolean): BeforeOpen = when {
+        /**
+         * Pure startup decision from which files exist. [damaged] is true while the "database damaged" message is
+         * pending: the live file was set aside as `.corrupt-<ms>` on purpose, so a missing live file is not a lost
+         * restore and an old `.before-restore` copy must not come back.
+         */
+        fun beforeOpen(marker: Boolean, live: Boolean, safety: Boolean, damaged: Boolean = false): BeforeOpen = when {
             // No live database but a safety copy: the live file was moved aside and the marker never reached the disk
-            // (power loss). Treat it as an interrupted swap.
-            !marker && !live && safety -> BeforeOpen.PutSafetyBack
+            // (power loss). Treat it as an interrupted swap, unless the file was set aside as damaged.
+            !marker && !live && safety -> if (damaged) BeforeOpen.Normal else BeforeOpen.PutSafetyBack
             !marker -> BeforeOpen.Normal
             live -> BeforeOpen.VerifyOpen
             safety -> BeforeOpen.PutSafetyBack
@@ -91,7 +95,7 @@ class SafetyCopies(val dbFile: File, val marker: File, private val syncDir: (Fil
         val MOVED_SUFFIXES = listOf("", "-wal", "-journal")
     }
 
-    fun beforeOpen(): BeforeOpen = beforeOpen(marker.exists(), dbFile.exists(), safety.exists())
+    fun beforeOpen(damaged: Boolean = false): BeforeOpen = beforeOpen(marker.exists(), dbFile.exists(), safety.exists(), damaged)
 
     fun writeMarker() {
         marker.parentFile?.mkdirs()

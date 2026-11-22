@@ -112,7 +112,9 @@ abstract class FitDatabase : RoomDatabase() {
         fun open(context: Context): FitDatabase {
             val ctx = context.applicationContext
             val copies = safetyCopies(ctx)
-            when (copies.beforeOpen()) {
+            // A pending "database damaged" message means the live file was set aside on purpose (not a lost restore).
+            val damagedPending = Prefs.app(ctx).getString(Prefs.KEY_DB_DAMAGED, null) != null
+            when (copies.beforeOpen(damagedPending)) {
                 SafetyCopies.BeforeOpen.Normal -> return build(ctx)
                 SafetyCopies.BeforeOpen.ClearMarker -> {
                     copies.clearMarker()

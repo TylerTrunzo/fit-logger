@@ -20,6 +20,8 @@ class SetAsideOnCorruptionFactory(
 ) : SupportSQLiteOpenHelper.Factory {
     override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
         val room = configuration.callback
+        // Filled in below; the callback only runs once the helper exists.
+        lateinit var guarded: GuardedOpenHelper
         val callback = object : SupportSQLiteOpenHelper.Callback(room.version) {
             override fun onConfigure(db: SupportSQLiteDatabase) = room.onConfigure(db)
             override fun onCreate(db: SupportSQLiteDatabase) = room.onCreate(db)
@@ -30,17 +32,21 @@ class SetAsideOnCorruptionFactory(
             override fun onOpen(db: SupportSQLiteDatabase) = room.onOpen(db)
 
             override fun onCorruption(db: SupportSQLiteDatabase) {
+                // Block first: other threads (flush ticker, GPS thread, a backup) must never make the helper reopen
+                // a fresh empty file at the old path and write rows with this file's trip and channel ids into it.
+                guarded.block()
                 if (handleCorruption(db.path, { db.close() }, setAside)) afterSetAside()
             }
         }
-        return delegate.create(
+        guarded = GuardedOpenHelper(delegate.create(
             SupportSQLiteOpenHelper.Configuration.builder(configuration.context)
                 .name(configuration.name)
                 .callback(callback)
                 .noBackupDirectory(configuration.useNoBackupDirectory)
                 .allowDataLossOnRecovery(configuration.allowDataLossOnRecovery)
                 .build(),
-        )
+        ))
+        return guarded
     }
 
     internal companion object {
@@ -69,4 +75,33 @@ class SetAsideOnCorruptionFactory(
             }
         }
     }
+}
+
+/**
+ * [delegate] until [block] is called; from then on every database access throws, so nothing reopens (and thereby
+ * recreates) the database file in this process. Plain Kotlin over the androidx interface: tested on the JVM.
+ */
+internal class GuardedOpenHelper(private val delegate: SupportSQLiteOpenHelper) : SupportSQLiteOpenHelper by delegate {
+    @Volatile var blocked = false
+        private set
+
+    fun block() {
+        blocked = true
+    }
+
+    private fun check() {
+        if (blocked) throw IllegalStateException("database was damaged and set aside")
+    }
+
+    override val writableDatabase: SupportSQLiteDatabase
+        get() {
+            check()
+            return delegate.writableDatabase
+        }
+
+    override val readableDatabase: SupportSQLiteDatabase
+        get() {
+            check()
+            return delegate.readableDatabase
+        }
 }
