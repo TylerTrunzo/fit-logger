@@ -28,7 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
@@ -61,6 +63,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.fitlogger.app.auto.registerAll
 import com.fitlogger.app.backup.scheduleBackups
+import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.ui.BackupsScreen
 import com.fitlogger.app.ui.Bonded
 import com.fitlogger.app.ui.ExportScreen
@@ -108,7 +111,27 @@ class MainActivity : ComponentActivity() {
             }
             BackHandler(enabled = screen == Screen.Export) { screen = Screen.Trips }
             BackHandler(enabled = screen == Screen.Backups) { screen = backupsFrom }
+            // Opening the database first finishes or undoes an interrupted restore; say so once if it had to.
+            var recovery by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(Unit) {
+                recovery = withContext(Dispatchers.IO) {
+                    runCatching { FitDatabase.get(this@MainActivity).openHelper.writableDatabase }
+                    Prefs.app(this@MainActivity).getString(Prefs.KEY_RESTORE_RECOVERY, null)
+                }
+            }
             MaterialTheme(colorScheme = darkColorScheme(), typography = LargeTypography) {
+                recovery?.let { text ->
+                    val dismiss = {
+                        Prefs.app(this).edit().remove(Prefs.KEY_RESTORE_RECOVERY).apply()
+                        recovery = null
+                    }
+                    AlertDialog(
+                        onDismissRequest = dismiss,
+                        confirmButton = { TextButton(onClick = dismiss) { Text("OK") } },
+                        title = { Text("Restore not finished") },
+                        text = { Text(text) },
+                    )
+                }
                 val tabs = listOf(Screen.Live to "Live", Screen.Trips to "Trips", Screen.Settings to "Settings")
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),

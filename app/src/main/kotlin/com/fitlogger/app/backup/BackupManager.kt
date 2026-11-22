@@ -57,6 +57,12 @@ private const val DAMAGED = "This backup file is damaged and can't be used. Your
  * [commitRestore] closes Room, keeps the current file as `fitlogger.db.before-restore`, moves the staged one in
  * and restarts the process.
  */
+/** The safety copies next to the live database, and the swap marker in filesDir (outside `restore/`). */
+fun safetyCopies(context: Context) = SafetyCopies(
+    context.getDatabasePath(FitDatabase.NAME),
+    File(context.applicationContext.filesDir, "restore-swap-in-progress"),
+)
+
 class BackupManager(context: Context, private val db: () -> FitDatabase) {
     private val ctx = context.applicationContext
     private val restoreDir get() = File(ctx.filesDir, "restore")
@@ -69,11 +75,13 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
     }
 
     /**
-     * Snapshots the database with `VACUUM INTO` and saves it with its manifest as a new backup zip. Fine while a
-     * trip is recording (the snapshot is consistent). Records the snapshot time as the last backup on success.
+     * Snapshots the database with `VACUUM INTO` and saves it with its manifest as a new backup zip. Refused while a
+     * session runs (the VACUUM would block the recorder's writes). Records the snapshot time as the last backup.
      */
     suspend fun backupNow(): Result<Uri> = backupLock.withLock {
         runCatching {
+            // VACUUM INTO holds the writer connection for its whole run and would stall a recording trip.
+            if (!TripService.isIdle()) throw IllegalStateException("Stop logging first")
             val created = System.currentTimeMillis()
             val tmpDir = File(ctx.cacheDir, "backup").apply { mkdirs() }
             val snapshot = File(tmpDir, BackupArchive.DB_ENTRY)
@@ -255,47 +263,52 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
     /**
      * Swaps [plan]'s database in and restarts the process; does not return on success. Returns a message when it
      * refused or failed; the current database is then back in place (or the message says where it is).
-     * Order: idle check → close Room (WAL checkpointed, further opens blocked) → current db and its -wal/-journal
-     * renamed to `fitlogger.db.before-restore*` (-shm deleted) → staged file renamed into place → restart.
+     * Order: idle check → does the live db open? → close Room (WAL checkpointed, further opens blocked) → swap marker
+     * written → live db set aside per [SafetyCopies.rotation] (`.before-restore`, previous one to `.before-restore.1`)
+     * → staged file renamed into place → restart. The marker stays until the restored db opens after the restart
+     * ([FitDatabase.open] recovers from an interrupted swap or an unopenable restored file).
      */
     fun commitRestore(plan: RestorePlan.Ready): String? {
         if (!TripService.isIdle()) return "Stop logging first"
         if (!plan.staged.isFile) return "The prepared backup is gone. Pick it again. Your current data is unchanged."
-        val dbFile = ctx.getDatabasePath(FitDatabase.NAME)
-        val dir = dbFile.parentFile ?: return "Could not find the database folder. Your current data is unchanged."
-        dir.mkdirs()
-        val before = File(dir, FitDatabase.NAME + ".before-restore")
+        val copies = safetyCopies(ctx)
+        val dbFile = copies.dbFile
+        dbFile.parentFile?.mkdirs()
+        val liveExists = dbFile.exists()
+        val liveOpens = liveExists && runCatching { db().openHelper.writableDatabase }.isSuccess
+        val rotation = SafetyCopies.rotation(liveExists, liveOpens)
         val moved = ArrayList<Pair<File, File>>() // (from, to), to undo in reverse
 
         try {
             FitDatabase.closeForSwap()
-            // The previous safety copy goes now ("kept until the next restore").
-            (listOf(before) + sideFiles(before)).forEach { if (it.exists() && !it.delete()) throw IOException("could not remove old ${it.name}") }
-            if (dbFile.exists()) rename(dbFile, before, moved)
-            for (suffix in listOf("-wal", "-journal")) {
-                val side = File(dbFile.path + suffix)
-                if (side.exists()) rename(side, File(before.path + suffix), moved)
-            }
-            File(dbFile.path + "-shm").delete() // rebuilt by SQLite; meaningless without its -wal
+            copies.writeMarker()
+            copies.moveLiveAside(rotation, System.currentTimeMillis(), moved)
             rename(plan.staged, dbFile, moved)
         } catch (e: Exception) {
             Log.e(TAG, "restore swap failed; rolling back", e)
             // Undo every step that happened (no short-circuit), newest first.
             val rolledBack = moved.asReversed().map { (from, to) -> to.renameTo(from) }.all { it }
-            // Only re-allow opening when the original file is back: otherwise Room would create an empty one here.
-            if (rolledBack) FitDatabase.endSwap()
             restoreDir.deleteRecursively()
             return if (rolledBack) {
+                copies.clearMarker()
+                FitDatabase.endSwap()
                 "Could not restore: ${e.message ?: e.javaClass.simpleName}. Your current data is unchanged."
             } else {
-                "Could not restore: ${e.message ?: e.javaClass.simpleName}. Your previous data is kept as ${before.name}; " +
-                    "close and reopen Fit Logger before doing anything else."
+                // Keep the marker and keep the database blocked: the next start puts the safety copy back.
+                "Could not restore: ${e.message ?: e.javaClass.simpleName}. Close and reopen Fit Logger; it puts your " +
+                    "previous data back when it starts."
             }
         }
         // Nothing may carry over from the old file (a stray -wal would be replayed onto the restored one).
         sideFiles(dbFile).forEach { it.delete() }
         restoreDir.deleteRecursively()
         restart()
+    }
+
+    /** Delete all data: removes every restore safety copy, set-aside database, the marker and the staging folder. */
+    fun deleteSafetyCopies(): Int {
+        restoreDir.deleteRecursively()
+        return safetyCopies(ctx).deleteAll()
     }
 
     private fun rename(from: File, to: File, moved: MutableList<Pair<File, File>>) {

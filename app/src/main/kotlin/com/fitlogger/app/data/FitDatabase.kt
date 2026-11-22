@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import android.util.Log
+import com.fitlogger.app.backup.SafetyCopies
+import com.fitlogger.app.backup.safetyCopies
+import com.fitlogger.app.ui.Prefs
 import java.io.File
 import java.io.IOException
 
@@ -36,6 +40,8 @@ abstract class FitDatabase : RoomDatabase() {
     }
 
     companion object {
+        private const val TAG = "FitDatabase"
+
         /** Room schema version; also what a backup's manifest records and what a restore compares against. */
         const val SCHEMA_VERSION = 1
         const val NAME = "fitlogger.db"
@@ -44,8 +50,64 @@ abstract class FitDatabase : RoomDatabase() {
         /** Set while a restore swaps the database file: nothing in this process may open or use the database. */
         @Volatile private var swapping = false
 
-        fun open(context: Context): FitDatabase =
+        private fun build(context: Context): FitDatabase =
             Room.databaseBuilder(context.applicationContext, FitDatabase::class.java, NAME).build()
+
+        /**
+         * Opens the database, first finishing or undoing a restore swap that a previous process left (see
+         * [SafetyCopies]): a swap that died with the live file moved aside puts the safety copy back; a restored
+         * file is opened once to confirm it, and if it will not open it is set aside and the safety copy returns.
+         * Each recovery leaves a one-time message under [Prefs.KEY_RESTORE_RECOVERY]. No I/O when no swap is pending.
+         */
+        fun open(context: Context): FitDatabase {
+            val ctx = context.applicationContext
+            val copies = safetyCopies(ctx)
+            when (copies.beforeOpen()) {
+                SafetyCopies.BeforeOpen.Normal -> return build(ctx)
+                SafetyCopies.BeforeOpen.ClearMarker -> {
+                    copies.clearMarker()
+                    return build(ctx)
+                }
+                SafetyCopies.BeforeOpen.PutSafetyBack -> {
+                    Log.w(TAG, "restore swap was interrupted; putting the safety copy back")
+                    copies.recover(setAside = false, putBack = true)
+                    copies.clearMarker()
+                    recoveryMessage(ctx, "The last restore was interrupted, so your data from before it was put back.")
+                    return build(ctx)
+                }
+                SafetyCopies.BeforeOpen.VerifyOpen -> Unit
+            }
+            val db = build(ctx)
+            val opened = try {
+                db.openHelper.writableDatabase
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "restored database does not open", e)
+                false
+            }
+            return when (SafetyCopies.afterOpen(opened, copies.safety.exists())) {
+                SafetyCopies.AfterOpen.Confirmed -> {
+                    copies.clearMarker()
+                    db
+                }
+                SafetyCopies.AfterOpen.SetAsideAndPutSafetyBack, SafetyCopies.AfterOpen.SetAside -> {
+                    runCatching { db.close() }
+                    val putBack = copies.safety.exists()
+                    copies.recover(setAside = true, putBack = putBack)
+                    copies.clearMarker()
+                    recoveryMessage(
+                        ctx,
+                        if (putBack) "The restored backup could not be opened, so your data from before the restore was put back."
+                        else "The restored backup could not be opened. It was set aside; the backup file itself is unchanged.",
+                    )
+                    build(ctx)
+                }
+            }
+        }
+
+        private fun recoveryMessage(ctx: Context, text: String) {
+            Prefs.app(ctx).edit().putString(Prefs.KEY_RESTORE_RECOVERY, text).commit()
+        }
 
         /** The process-wide database (opening is lazy in Room, so this does no I/O itself). Refused during a restore swap. */
         fun get(context: Context): FitDatabase {

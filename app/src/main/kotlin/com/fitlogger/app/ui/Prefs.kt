@@ -31,6 +31,8 @@ object Prefs {
     const val KEY_SETUP_DONE = "setup_done"
     /** Long, epoch ms UTC: when the last successful backup's snapshot was taken (missing = never). */
     const val KEY_LAST_BACKUP_MS = "last_backup_ms"
+    /** String: a one-time message after startup recovered from a failed restore (shown once, then removed). */
+    const val KEY_RESTORE_RECOVERY = "restore_recovery_message"
 
     fun adapter(c: Context): SharedPreferences = c.getSharedPreferences(ADAPTER_FILE, Context.MODE_PRIVATE)
     fun car(c: Context): SharedPreferences = c.getSharedPreferences(CAR_FILE, Context.MODE_PRIVATE)

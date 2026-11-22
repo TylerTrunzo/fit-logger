@@ -131,7 +131,7 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
 
         HorizontalDivider()
         Text("Delete all data", style = MaterialTheme.typography.titleMedium)
-        Text("Removes every trip and reading from this phone. This cannot be undone.")
+        Text("Removes every trip and reading from this phone, including the safety copy kept by a restore. This cannot be undone.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = alsoBackups, onCheckedChange = { alsoBackups = it })
             Text("Also delete backups in ${ExportFiles.BACKUP_DIR}", style = MaterialTheme.typography.bodyMedium)
@@ -158,6 +158,8 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
                     message = try {
                         val removed = withContext(Dispatchers.IO) {
                             RoomTripStore.get(context).clearAll()
+                            // The restore safety copies hold full old history: they go with the data.
+                            BackupManager.get(context).deleteSafetyCopies()
                             if (alsoBackups) BackupManager.get(context).deleteAll() else null
                         }
                         typed = ""

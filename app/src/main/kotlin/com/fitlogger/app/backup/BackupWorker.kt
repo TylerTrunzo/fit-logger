@@ -8,6 +8,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.fitlogger.app.TripService
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.ui.Prefs
 import java.util.concurrent.TimeUnit
@@ -32,10 +33,13 @@ fun scheduleBackups(context: Context) {
 internal fun backupDue(lastTripEndMs: Long?, lastBackupMs: Long?): Boolean =
     lastTripEndMs != null && (lastBackupMs == null || lastTripEndMs > lastBackupMs)
 
-/** The daily automatic backup: skipped when no trip ended since the last one; prunes after a successful backup. */
+/** The daily automatic backup: retried later while logging, skipped when no trip ended since the last one; prunes after a successful backup. */
 class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val ctx = applicationContext
+        // VACUUM INTO holds the database writer for its whole run, which would stall a recording trip's sample
+        // writes: never back up while a session is running; WorkManager retries later.
+        if (!TripService.isIdle()) return Result.retry()
         return try {
             if (!backupDue(RoomTripStore.get(ctx).lastTripEndMs(), Prefs.lastBackupMs(ctx))) return Result.success()
             val manager = BackupManager.get(ctx)

@@ -141,7 +141,7 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
         Text("Backups", style = MaterialTheme.typography.headlineMedium)
         Text("Last backup: " + (lastMs?.let { localTime(it) } ?: "never"))
         Text(
-            "A backup is made automatically once a day after a new trip, and saved to ${ExportFiles.BACKUP_DIR}. " +
+            "A backup is made automatically once a day after a new trip (not while logging), and saved to ${ExportFiles.BACKUP_DIR}. " +
                 "The 7 newest and the newest of each of the last 12 months are kept.",
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -150,6 +150,10 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
             enabled = working == null,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
+                if (busy) {
+                    message = "Stop logging first"
+                    return@Button
+                }
                 working = "Backing up..."
                 message = null
                 scope.launch {
@@ -158,7 +162,7 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
                     }
                     message = result.fold(
                         onSuccess = { "Backup saved to ${ExportFiles.BACKUP_DIR}" },
-                        onFailure = { "Could not back up: ${it.message ?: it.javaClass.simpleName}" },
+                        onFailure = { if (it is IllegalStateException) (it.message ?: "Stop logging first") else "Could not back up: ${it.message ?: it.javaClass.simpleName}" },
                     )
                     working = null
                     refresh++
