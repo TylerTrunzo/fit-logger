@@ -1,14 +1,17 @@
 package com.fitlogger.app.data
 
+import com.fitlogger.app.export.ExportSource
+import com.fitlogger.app.export.TripInfo
 import com.fitlogger.obd.DiscoveryReport
+import com.fitlogger.obd.export.OdometerReading
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripSummary
 
-/** In-memory [TripStore] for JVM tests. */
-class FakeTripStore : TripStore {
+/** In-memory [TripStore] and [ExportSource] for JVM tests. */
+class FakeTripStore : TripStore, ExportSource {
     class Trip(
         val id: Long,
         val startMs: Long,
@@ -77,4 +80,21 @@ class FakeTripStore : TripStore {
     override fun addOdometer(tMs: Long, utcOffsetMin: Int, km: Double, unit: String) {
         odometer += listOf(tMs, utcOffsetMin, km, unit)
     }
+
+    // ExportSource
+
+    override fun trips(fromMs: Long, toMs: Long) = trips.values
+        .filter { it.endMs != null && it.startMs >= fromMs && it.startMs < toMs }
+        .sortedWith(compareBy({ it.startMs }, { it.id }))
+        .map { TripInfo(it.id, it.startMs, it.endMs!!, it.utcOffsetMin, it.reason ?: "") }
+
+    override fun events(fromMs: Long, toMs: Long): List<Pair<Long?, TripEvent>> =
+        (looseEvents.map { null to it } + trips.values.flatMap { t -> t.events.map { t.id to it } })
+            .filter { it.second.tMs >= fromMs && it.second.tMs < toMs }
+            .sortedBy { it.second.tMs }
+
+    override fun summary(tripId: Long) = trips[tripId]?.summary
+
+    override fun odometer() = odometer.map { OdometerReading(it[0] as Long, it[1] as Int, it[2] as Double, it[3] as String) }
+        .sortedBy { it.tMs }
 }

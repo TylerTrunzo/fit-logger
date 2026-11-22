@@ -1,0 +1,288 @@
+package com.fitlogger.app.export
+
+import com.fitlogger.obd.export.ChannelStats
+import com.fitlogger.obd.export.Csv
+import com.fitlogger.obd.export.ExcelDateTime
+import com.fitlogger.obd.export.OdometerReading
+import com.fitlogger.obd.export.Readme
+import com.fitlogger.obd.export.SecondBinner
+import com.fitlogger.obd.export.TripMeta
+import com.fitlogger.obd.export.WorkbookSheets
+import com.fitlogger.obd.export.XlsxWriter
+import com.fitlogger.obd.export.driveId
+import com.fitlogger.obd.pids.PidCatalog
+import com.fitlogger.obd.record.OncePerTripRecord
+import com.fitlogger.obd.record.Sample
+import com.fitlogger.obd.record.TripEvent
+import com.fitlogger.obd.record.TripSummary
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.BufferedWriter
+import java.io.File
+import java.io.OutputStream
+import java.io.OutputStreamWriter
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.coroutines.CoroutineContext
+
+/** One closed trip as the export sees it. Times are epoch ms UTC; [utcOffsetMin] is the trip's stored offset. */
+data class TripInfo(val tripId: Long, val startMs: Long, val endMs: Long, val utcOffsetMin: Int, val closeReason: String)
+
+/** What an export reads. Every method blocks (database I/O): call it off the main thread. Ranges are [fromMs, toMs). */
+interface ExportSource {
+    /** Closed trips starting in the range, oldest first. */
+    fun trips(fromMs: Long, toMs: Long): List<TripInfo>
+
+    /** The trip's samples in time order, paged so a long trip is never in memory at once. */
+    fun samples(tripId: Long): Sequence<Sample>
+    fun once(tripId: Long): List<OncePerTripRecord>
+
+    /** Events in the range in time order, each with its trip id (null for events between trips). */
+    fun events(fromMs: Long, toMs: Long): List<Pair<Long?, TripEvent>>
+    fun summary(tripId: Long): TripSummary?
+
+    /** Every odometer reading the owner entered, oldest first. */
+    fun odometer(): List<OdometerReading>
+}
+
+/** "trip [trip] of [of]" within [stage]. */
+data class ExportProgress(val stage: String, val trip: Int, val of: Int)
+
+/**
+ * Builds the one-button exports: the Excel workbook and the full zip. Both stream: a trip's samples are read page by
+ * page (at most twice for the workbook) and never held in memory. Cancellable between trips and every few thousand
+ * rows. Neither function closes [OutputStream]s it is given.
+ */
+class ExportManager(private val store: ExportSource, private val appVersion: String, private val clock: () -> Long) {
+    private class Plan(
+        val trips: List<TripMeta>,
+        val summaries: Map<Long, TripSummary?>,
+        val events: List<Pair<Long?, TripEvent>>,
+        val odometer: List<OdometerReading>,
+        val rangeText: String,
+        val exportedAtUtc: String,
+    )
+
+    private fun plan(fromMs: Long, toMs: Long): Plan {
+        val infos = store.trips(fromMs, toMs).sortedWith(compareBy({ it.startMs }, { it.tripId }))
+        val allOdo = store.odometer()
+        val metas = infos.map { t ->
+            val (startKm, endKm) = WorkbookSheets.odometerFor(t.startMs, t.endMs, allOdo)
+            TripMeta(t.tripId, t.startMs, t.endMs, t.utcOffsetMin, t.closeReason, startKm, endKm, tripCsvName(t.tripId, t.startMs, t.utcOffsetMin))
+        }
+        val ids = metas.map { it.tripId }.toHashSet()
+        val lastEnd = metas.maxOfOrNull { it.endMs }
+        // A trip starting in range may end after it: its events are kept, other trips' events are not.
+        val eventsTo = if (lastEnd == null) toMs else maxOf(toMs, lastEnd + 1)
+        val events = store.events(fromMs, eventsTo).filter { (id, _) -> id == null || id in ids }
+        val odoFrom = if (fromMs > Long.MIN_VALUE + ODO_WINDOW_MS) fromMs - ODO_WINDOW_MS else Long.MIN_VALUE
+        val odometer = allOdo.filter { r -> r.tMs >= odoFrom && (r.tMs < toMs || (lastEnd != null && r.tMs <= lastEnd + ODO_WINDOW_MS)) }
+        val rangeText = if (metas.isEmpty()) {
+            "No trips"
+        } else {
+            val a = metas.first()
+            val b = metas.last()
+            "${metas.size} trip(s), ${local(a.startMs, a.utcOffsetMin, DAY)} to ${local(b.startMs, b.utcOffsetMin, DAY)}"
+        }
+        return Plan(metas, metas.associate { it.tripId to store.summary(it.tripId) }, events, odometer, rangeText, utcIso(clock()))
+    }
+
+    /** Rows the All Readings sheet will have, about one per second of driving. */
+    fun estimateRows(fromMs: Long, toMs: Long): Long = store.trips(fromMs, toMs).sumOf { maxOf(0L, (it.endMs - it.startMs) / 1000) }
+
+    /** [fromMs, toMs) cut at the start of each local calendar month in [zone]. */
+    fun monthRanges(fromMs: Long, toMs: Long, zone: ZoneId): List<Pair<Long, Long>> {
+        val r = ArrayList<Pair<Long, Long>>()
+        var start = fromMs
+        var month = Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate().withDayOfMonth(1)
+        while (start < toMs) {
+            month = month.plusMonths(1)
+            val end = minOf(toMs, month.atStartOfDay(zone).toInstant().toEpochMilli())
+            r += start to end
+            start = end
+        }
+        return r
+    }
+
+    /** The [monthRanges] of [fromMs, toMs) that contain at least one trip start. */
+    fun monthsWithTrips(fromMs: Long, toMs: Long, zone: ZoneId): List<Pair<Long, Long>> {
+        val starts = store.trips(fromMs, toMs).map { it.startMs }
+        if (starts.isEmpty()) return emptyList()
+        return monthRanges(starts.min(), starts.max() + 1, zone).filter { (a, b) -> starts.any { it in a until b } }
+    }
+
+    suspend fun writeWorkbook(out: OutputStream, fromMs: Long, toMs: Long, onProgress: (ExportProgress) -> Unit = {}) {
+        val ctx = currentCoroutineContext()
+        val plan = plan(fromMs, toMs)
+        workbook(NonClosingStream(out), plan, ctx, onProgress)
+        out.flush()
+    }
+
+    suspend fun writeZip(out: OutputStream, fromMs: Long, toMs: Long, includeDb: File?, onProgress: (ExportProgress) -> Unit = {}) {
+        val ctx = currentCoroutineContext()
+        val plan = plan(fromMs, toMs)
+        val zip = ZipOutputStream(NonClosingStream(out))
+        val entryStream = NonClosingStream(zip)
+        fun entry(name: String, body: (OutputStream) -> Unit) {
+            zip.putNextEntry(ZipEntry(name))
+            body(entryStream)
+            zip.closeEntry()
+        }
+        fun csv(name: String, header: List<String>, rows: Sequence<List<Any?>>) = entry(name) { os ->
+            val w = BufferedWriter(OutputStreamWriter(os, Charsets.UTF_8), 64 * 1024)
+            w.write(Csv.line(header))
+            w.write(Csv.EOL)
+            var n = 0
+            for (row in rows) {
+                if (++n % CHECK_EVERY == 0) ctx.ensureActive()
+                w.write(Csv.line(row))
+                w.write(Csv.EOL)
+            }
+            w.flush()
+        }
+
+        entry(WORKBOOK_NAME) { workbook(it, plan, ctx, onProgress) }
+        csv("trips_summary.csv", WorkbookSheets.summaryHeader(), plan.trips.asSequence().map { WorkbookSheets.summaryRow(it, summaryOf(plan, it)) })
+        plan.trips.forEachIndexed { i, m ->
+            ctx.ensureActive()
+            onProgress(ExportProgress("Trip files", i + 1, plan.trips.size))
+            csv(m.sourceFile, TRIP_CSV_HEADER, store.samples(m.tripId).map { s -> sampleRow(s, m.utcOffsetMin) })
+        }
+        csv("codes_and_tests.csv", listOf("trip_id", "drive_id", "time_utc", "time_local", "kind", "code", "value"), sequence {
+            for (m in plan.trips) for (r in store.once(m.tripId)) {
+                yield(listOf(m.tripId, driveId(m.startMs, m.utcOffsetMin), utcIso(r.tMs), local(r.tMs, m.utcOffsetMin, MILLIS), r.kind, r.code, r.value))
+            }
+        })
+        csv("events.csv", listOf("trip_id", "drive_id", "time_utc", "time_local", "utc_offset_min", "type", "detail"), plan.eventRows().map { e ->
+            listOf(e.tripId, e.driveId, utcIso(e.event.tMs), local(e.event.tMs, e.offsetMin, MILLIS), e.offsetMin, e.event.type, e.event.detail)
+        })
+        csv("odometer.csv", listOf("time_utc", "time_local", "utc_offset_min", "odometer_km", "entered_unit"), plan.odometer.asSequence().map { r ->
+            listOf(utcIso(r.tMs), local(r.tMs, r.utcOffsetMin, MILLIS), r.utcOffsetMin, r.km, r.enteredUnit)
+        })
+        entry("README.md") { os ->
+            val md = Readme.markdown(appVersion, plan.exportedAtUtc, plan.rangeText) + ZIP_README_FILES
+            os.write(md.toByteArray(Charsets.UTF_8))
+        }
+        if (includeDb != null) entry("fit.db") { os -> includeDb.inputStream().use { it.copyTo(os, 64 * 1024) } }
+        zip.finish()
+        out.flush()
+    }
+
+    private fun summaryOf(plan: Plan, m: TripMeta): TripSummary =
+        plan.summaries[m.tripId] ?: TripSummary(LinkedHashMap(), LinkedHashMap())
+
+    private fun workbook(out: OutputStream, plan: Plan, ctx: CoroutineContext, onProgress: (ExportProgress) -> Unit) {
+        val trips = plan.trips
+        XlsxWriter(out).use { w ->
+            w.sheet("README", listOf("Section", "Item", "Detail"), Readme.sheetRows(appVersion, plan.exportedAtUtc, plan.rangeText).asSequence())
+            w.sheet("Trip Summary", WorkbookSheets.summaryHeader(), trips.asSequence().map { WorkbookSheets.summaryRow(it, summaryOf(plan, it)) })
+            w.sheet("OBD Vehicle Health", WorkbookSheets.healthHeader, trips.asSequence().map { WorkbookSheets.healthRow(it, summaryOf(plan, it)) })
+            // First pass over each trip's samples: per-channel stats, which also tell which channels exist.
+            val keys = HashSet<String>()
+            w.sheet("OBD Metrics", WorkbookSheets.metricsHeader, sequence {
+                trips.forEachIndexed { i, m ->
+                    ctx.ensureActive()
+                    onProgress(ExportProgress("Channel statistics", i + 1, trips.size))
+                    val stats = ChannelStats.compute(store.samples(m.tripId), m.startMs, m.endMs)
+                    stats.forEach { keys += it.key }
+                    yieldAll(WorkbookSheets.metricsRows(m, stats))
+                }
+            })
+            // Second pass: per-second readings.
+            val columns = orderedKeys(keys)
+            val header = listOf("trip_id", "drive_id", "time_local") + columns.map { k -> PidCatalog.channel(k)?.let { "$k (${it.unit})" } ?: k }
+            w.sheet("All Readings", header, sequence {
+                var n = 0
+                trips.forEachIndexed { i, m ->
+                    ctx.ensureActive()
+                    onProgress(ExportProgress("Per-second readings", i + 1, trips.size))
+                    val drive = driveId(m.startMs, m.utcOffsetMin)
+                    for ((sec, values) in SecondBinner.bins(store.samples(m.tripId), columns)) {
+                        if (++n % CHECK_EVERY == 0) ctx.ensureActive()
+                        yield(listOf<Any?>(m.tripId, drive, ExcelDateTime(sec, m.utcOffsetMin)) + columns.map { values[it] })
+                    }
+                }
+            })
+            w.sheet("Codes & Tests", listOf("trip_id", "drive_id", "time_local", "kind", "code", "value"), sequence {
+                for (m in trips) for (r in store.once(m.tripId)) {
+                    yield(listOf(m.tripId, driveId(m.startMs, m.utcOffsetMin), ExcelDateTime(r.tMs, m.utcOffsetMin), r.kind, r.code, r.value))
+                }
+            })
+            w.sheet("Events", listOf("trip_id", "drive_id", "time_local", "time_utc", "utc_offset_min", "type", "detail"), plan.eventRows().map { e ->
+                listOf(e.tripId, e.driveId, ExcelDateTime(e.event.tMs, e.offsetMin), utcIso(e.event.tMs), e.offsetMin, e.event.type, e.event.detail)
+            })
+            w.sheet("Odometer", listOf("time_local", "odometer_km", "entered_unit"), plan.odometer.asSequence().map { r ->
+                listOf(ExcelDateTime(r.tMs, r.utcOffsetMin), r.km, r.enteredUnit)
+            })
+        }
+    }
+
+    private class EventRow(val tripId: Long?, val driveId: String?, val offsetMin: Int, val event: TripEvent)
+
+    /** Trip events use their trip's offset; events between trips use the latest trip started before them (else the first). */
+    private fun Plan.eventRows(): Sequence<EventRow> {
+        val byId = trips.associateBy { it.tripId }
+        return events.asSequence().map { (id, e) ->
+            val m = id?.let { byId[it] } ?: trips.lastOrNull { it.startMs <= e.tMs } ?: trips.firstOrNull()
+            val offset = m?.utcOffsetMin ?: 0
+            EventRow(id, id?.let { m?.let { t -> driveId(t.startMs, t.utcOffsetMin) } }, offset, e)
+        }
+    }
+
+    private fun sampleRow(s: Sample, offsetMin: Int): List<Any?> {
+        val ch = PidCatalog.channel(s.key)
+        return listOf(utcIso(s.tMs), local(s.tMs, offsetMin, MILLIS), s.source, s.key, ch?.label ?: "", s.value, ch?.unit ?: "", s.raw)
+    }
+
+    /** Wraps a stream whose owner closes it (a zip, the caller's file): close only flushes. */
+    private class NonClosingStream(private val inner: OutputStream) : OutputStream() {
+        override fun write(b: Int) = inner.write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) = inner.write(b, off, len)
+        override fun flush() = inner.flush()
+        override fun close() = inner.flush()
+    }
+
+    companion object {
+        const val WORKBOOK_NAME = "fit-logger.xlsx"
+        val TRIP_CSV_HEADER = listOf("time_utc", "time_local", "source", "key", "label", "value", "unit", "raw")
+        private const val CHECK_EVERY = 4_096
+        private const val ODO_WINDOW_MS = 15 * 60_000L
+        private val UTC_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
+        private val MILLIS: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
+        private val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+
+        private val catalogOrder: List<String> = (PidCatalog.all.flatMap { p -> p.channels.map { it.key } } +
+            listOf("adapter_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m"))
+            .distinct()
+
+        /** Catalog order, then keys the catalog does not know, alphabetically. */
+        fun orderedKeys(keys: Set<String>): List<String> = catalogOrder.filter { it in keys } + keys.filter { it !in catalogOrder }.sorted()
+
+        /** The per-trip CSV inside the zip, also the workbook's Canonical source: `trips/<drive_id>_<trip_id>.csv`. */
+        fun tripCsvName(tripId: Long, startMs: Long, utcOffsetMin: Int) = "trips/${driveId(startMs, utcOffsetMin)}_$tripId.csv"
+
+        fun utcIso(ms: Long): String = UTC_FMT.format(Instant.ofEpochMilli(ms))
+
+        /** Local time at the trip's stored offset, never the phone's zone. */
+        private fun local(ms: Long, offsetMin: Int, f: DateTimeFormatter): String =
+            f.format(Instant.ofEpochMilli(ms).atOffset(ZoneOffset.ofTotalSeconds(offsetMin * 60)))
+
+        private val ZIP_README_FILES = """
+
+## Files
+
+- **fit-logger.xlsx**: The workbook (sheets listed above).
+- **trips_summary.csv**: The Trip Summary sheet as CSV.
+- **trips/<drive_id>_<trip_id>.csv**: Every reading of one trip at full rate, not averaged: time_utc, time_local (trip's offset), source (ECU header, GPS or ADAPTER), key, label, value, unit, raw (hex, only when the value could not be decoded).
+- **codes_and_tests.csv**: The Codes & Tests sheet as CSV.
+- **events.csv**: The Events sheet as CSV.
+- **odometer.csv**: The owner's odometer readings.
+- **fit.db**: Only when chosen: a copy of the app's SQLite database.
+- **CSV format**: UTF-8, CRLF line ends, header row first, RFC 4180 quoting; text starting with = + - @ is prefixed with an apostrophe.
+"""
+    }
+}

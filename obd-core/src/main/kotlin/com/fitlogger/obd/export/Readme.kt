@@ -34,8 +34,11 @@ object Readme {
         add("Rules", "Fuel estimate", "fuel_used_est_l and economy_est_l_per_100km are estimates from MAF, commanded lambda and fuel-cut status. Check them against full-to-full fill-ups before relying on them.")
         add("Sheets", "OBD Vehicle Health", "One row per trip, columns match the master workbook. CVT min/avg/max C and the Steady TC gap columns (and TC gap sample count) are blank until Phase 2. Assessment is blank: the app does not interpret.")
         add("Sheets", "OBD Metrics", "One row per channel per trip, columns match the master workbook. Normalized values equal raw values (metric source).")
-        add("Sheets", "Trip summary", "One row per trip with every summary column below.")
-        add("Sheets", "Readings", "Per-second readings, one column per channel.")
+        add("Sheets", "Trip Summary", "One row per trip with every summary column below.")
+        add("Sheets", "All Readings", "Per-second readings: trip_id, drive_id, time_local, then one column per channel (key and unit in the name, GPS included). Continues on All Readings 2, 3... past Excel's row limit.")
+        add("Sheets", "Codes & Tests", "Once-per-trip reads: stored, pending and permanent DTCs, readiness, Mode 06 tests and Mode 09 info, as received.")
+        add("Sheets", "Events", "Trip and connection events. Events between trips have no trip_id; their local time uses the offset of the nearest exported trip (utc_offset_min column).")
+        add("Sheets", "Odometer", "Odometer readings the owner entered (km, and the unit they were typed in), for the master workbook's Settings.")
         add("Sheets", "README", "This sheet.")
         for (p in PidCatalog.all) for (c in p.channels) {
             add("Channels", c.key, "${c.label}; unit ${c.unit}; PID ${pidHex(p.pid)}; tier ${p.tier} (${rate(p.tier)}); formula ${p.formula}")

@@ -1,0 +1,156 @@
+package com.fitlogger.app.export
+
+import com.fitlogger.app.data.FakeTripStore
+import com.fitlogger.obd.DiscoveryReport
+import com.fitlogger.obd.export.driveId
+import com.fitlogger.obd.record.OncePerTripRecord
+import com.fitlogger.obd.record.Sample
+import com.fitlogger.obd.record.TripEvent
+import com.fitlogger.obd.record.TripSummary
+import kotlinx.coroutines.runBlocking
+import org.apache.poi.xssf.usermodel.XSSFWorkbook
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.util.zip.ZipInputStream
+
+class ExportManagerTest {
+    private val report = DiscoveryReport(emptyMap(), emptyList(), null, false, null)
+    private val store = FakeTripStore()
+    private val manager = ExportManager(store, "1.2.3") { 1_800_000_000_000L }
+
+    private val nov3 = Instant.parse("2026-11-03T07:00:00Z").toEpochMilli()
+    private val nov20 = Instant.parse("2026-11-20T07:00:00Z").toEpochMilli()
+
+    private fun summary(durationS: Double) =
+        TripSummary(linkedMapOf("duration_s" to durationS, "distance_km" to 1.0), linkedMapOf("flags" to null))
+
+    /** A closed trip with 10 speed samples (2 per second), 2 GPS fixes, one raw reading, a DTC record and an event. */
+    private fun trip(startMs: Long, offsetMin: Int = 60): Long {
+        val id = store.openTrip(startMs, offsetMin, "Europe/Belgrade", report, "1.2.3")
+        val s = (0 until 10).map { Sample(startMs + it * 500L, "18DAF10E", "speed", 30.0 + it, null) } +
+            listOf(
+                Sample(startMs + 100, "GPS", "gps_lat", 44.8, null),
+                Sample(startMs + 1100, "GPS", "gps_lat", 44.9, null),
+                Sample(startMs + 200, "18DAF10E", "pid_41", null, "00076504"),
+            )
+        store.insertSamples(id, s)
+        store.insertOnce(id, OncePerTripRecord(startMs + 50, "dtc_stored", "P0420", "Catalyst"))
+        store.insertEvent(id, TripEvent(startMs, "trip_start", ""))
+        store.closeTrip(id, startMs + 5_000, "engine_off", summary(5.0), emptyList(), false)
+        return id
+    }
+
+    private fun zipEntries(bytes: ByteArray): Map<String, ByteArray> {
+        val m = LinkedHashMap<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                m[e.name] = z.readBytes()
+            }
+        }
+        return m
+    }
+
+    @Test fun workbookHasAllSheets() = runBlocking {
+        trip(nov3)
+        store.addOdometer(nov3 - 60_000, 60, 12_345.0, "km")
+        val bos = ByteArrayOutputStream()
+        manager.writeWorkbook(bos, 0, Long.MAX_VALUE)
+        val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
+        assertEquals(
+            listOf("README", "Trip Summary", "OBD Vehicle Health", "OBD Metrics", "All Readings", "Codes & Tests", "Events", "Odometer"),
+            (0 until wb.numberOfSheets).map { wb.getSheetName(it) },
+        )
+        val readings = wb.getSheet("All Readings")
+        val header = readings.getRow(0).map { it.stringCellValue }
+        assertEquals(listOf("trip_id", "drive_id", "time_local", "speed (km/h)", "gps_lat (deg)"), header)
+        assertEquals(5, readings.lastRowNum, "5 seconds of per-second rows")
+        assertEquals(30.5, readings.getRow(1).getCell(3).numericCellValue, 1e-9, "second 0 averages 30 and 31")
+        val odo = wb.getSheet("Odometer")
+        assertEquals(listOf("time_local", "odometer_km", "entered_unit"), odo.getRow(0).map { it.stringCellValue })
+        assertEquals(12_345.0, odo.getRow(1).getCell(1).numericCellValue)
+        assertEquals(12_345.0, wb.getSheet("Trip Summary").getRow(1).getCell(6).numericCellValue, "start odometer")
+        assertEquals("P0420", wb.getSheet("Codes & Tests").getRow(1).map { it.toString() }.first { it == "P0420" })
+    }
+
+    @Test fun zipHasAllFiles() = runBlocking {
+        val id = trip(nov3)
+        val db = File.createTempFile("fit", ".db").apply { writeText("sqlite") }
+        try {
+            val bos = ByteArrayOutputStream()
+            manager.writeZip(bos, 0, Long.MAX_VALUE, db)
+            val entries = zipEntries(bos.toByteArray())
+            val tripCsv = "trips/${driveId(nov3, 60)}_$id.csv"
+            assertEquals(
+                setOf(
+                    "fit-logger.xlsx", "trips_summary.csv", tripCsv, "codes_and_tests.csv", "events.csv", "odometer.csv",
+                    "README.md", "fit.db",
+                ),
+                entries.keys,
+            )
+            val wb = XSSFWorkbook(ByteArrayInputStream(entries.getValue("fit-logger.xlsx")))
+            assertEquals("README", wb.getSheetName(0))
+            assertEquals("sqlite", String(entries.getValue("fit.db")))
+            val summary = String(entries.getValue("trips_summary.csv"), Charsets.UTF_8)
+            assertTrue(summary.startsWith("trip_id,drive_id,"), summary)
+            assertTrue(summary.contains("\r\n"))
+            assertTrue(String(entries.getValue("README.md")).startsWith("# OBD trip export"))
+        } finally {
+            db.delete()
+        }
+        val noDb = ByteArrayOutputStream()
+        manager.writeZip(noDb, 0, Long.MAX_VALUE, null)
+        assertTrue("fit.db" !in zipEntries(noDb.toByteArray()).keys)
+    }
+
+    @Test fun perTripCsvFullRate() = runBlocking {
+        val id = store.openTrip(nov3, 60, "Europe/Belgrade", report, "1.2.3")
+        store.insertSamples(id, (0 until 10).map { Sample(nov3 + it * 100L, "18DAF10E", "rpm", 800.0 + it, null) })
+        store.closeTrip(id, nov3 + 1_000, "engine_off", summary(1.0), emptyList(), false)
+        val bos = ByteArrayOutputStream()
+        manager.writeZip(bos, 0, Long.MAX_VALUE, null)
+        val csv = String(zipEntries(bos.toByteArray()).getValue("trips/${driveId(nov3, 60)}_$id.csv"), Charsets.UTF_8)
+        val lines = csv.split("\r\n").filter { it.isNotEmpty() }
+        assertEquals("time_utc,time_local,source,key,label,value,unit,raw", lines[0])
+        assertEquals(11, lines.size, "10 samples in, 10 rows out")
+        assertEquals((0 until 10).map { 800.0 + it }, lines.drop(1).map { it.split(",")[5].toDouble() }, "no averaging")
+        assertEquals("2026-11-03T07:00:00.000Z,2026-11-03 08:00:00.000,18DAF10E,rpm,Engine RPM,800.0,rpm,", lines[1])
+    }
+
+    @Test fun rangeFiltersTrips() = runBlocking {
+        val early = trip(nov3)
+        val late = trip(nov20)
+        val open = store.openTrip(nov20 + 60_000, 60, "Europe/Belgrade", report, "1.2.3") // never closed: not exported
+        store.insertEvent(open, TripEvent(nov20 + 60_000, "trip_start", ""))
+        val bos = ByteArrayOutputStream()
+        manager.writeWorkbook(bos, nov20 - 1_000, nov20 + 86_400_000)
+        val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
+        val summary = wb.getSheet("Trip Summary")
+        assertEquals(1, summary.lastRowNum)
+        assertEquals(late.toDouble(), summary.getRow(1).getCell(0).numericCellValue)
+        val readingTrips = (1..wb.getSheet("All Readings").lastRowNum).map { wb.getSheet("All Readings").getRow(it).getCell(0).numericCellValue }
+        assertTrue(readingTrips.isNotEmpty() && readingTrips.all { it == late.toDouble() })
+        val eventTrips = (1..wb.getSheet("Events").lastRowNum).map { wb.getSheet("Events").getRow(it).getCell(0)?.numericCellValue }
+        assertEquals(listOf(late.toDouble()), eventTrips, "events of other or unfinished trips are left out")
+        assertTrue(early != late)
+        assertEquals(5L, manager.estimateRows(nov20 - 1_000, nov20 + 86_400_000))
+    }
+
+    @Test fun monthRangesSplitAtLocalMonth() {
+        val zone = ZoneId.of("Europe/Belgrade")
+        val from = Instant.parse("2026-10-15T00:00:00Z").toEpochMilli()
+        val to = Instant.parse("2026-12-10T00:00:00Z").toEpochMilli()
+        val nov1Local = Instant.parse("2026-10-31T23:00:00Z").toEpochMilli() // CET (+1) after the October DST change
+        val dec1Local = Instant.parse("2026-11-30T23:00:00Z").toEpochMilli()
+        assertEquals(listOf(from to nov1Local, nov1Local to dec1Local, dec1Local to to), manager.monthRanges(from, to, zone))
+        val utc = manager.monthRanges(from, to, ZoneId.of("UTC"))
+        assertEquals(Instant.parse("2026-11-01T00:00:00Z").toEpochMilli(), utc[0].second)
+        assertTrue(manager.monthRanges(to, to, zone).isEmpty())
+    }
+}

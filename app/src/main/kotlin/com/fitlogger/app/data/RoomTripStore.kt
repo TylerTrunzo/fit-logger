@@ -1,6 +1,9 @@
 package com.fitlogger.app.data
 
+import com.fitlogger.app.export.ExportSource
+import com.fitlogger.app.export.TripInfo
 import com.fitlogger.obd.DiscoveryReport
+import com.fitlogger.obd.export.OdometerReading
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.PollStat
@@ -8,8 +11,11 @@ import com.fitlogger.obd.record.Sample
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripSummary
 
-/** [TripStore] on Room. Thin by design: the logic lives in [RoomRecordSink], [TripCloser] and [TripRow]. */
-class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_000) : TripStore {
+/**
+ * [TripStore] and [ExportSource] on Room. Thin by design: the logic lives in [RoomRecordSink], [TripCloser], [TripRow]
+ * and the export's ExportManager.
+ */
+class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_000) : TripStore, ExportSource {
     companion object {
         @Volatile private var instance: RoomTripStore? = null
 
@@ -112,4 +118,14 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
         require(unit == "km" || unit == "mi") { "unit must be km or mi: $unit" }
         db.trips().insertOdometer(OdometerEntity(0, tMs, utcOffsetMin, km, unit))
     }
+
+    override fun trips(fromMs: Long, toMs: Long) = db.trips().closedTripsStarting(fromMs, toMs)
+        .map { TripInfo(it.id, it.startMs, it.endMs, it.utcOffsetMin, it.closeReason ?: "") }
+
+    override fun events(fromMs: Long, toMs: Long) =
+        db.events().inRange(fromMs, toMs).map { it.tripId to TripEvent(it.tMs, it.type, it.detail) }
+
+    override fun summary(tripId: Long) = db.trips().summaryJson(tripId)?.let { SummaryJson.decode(it) }
+
+    override fun odometer() = db.trips().odometer().map { OdometerReading(it.tMs, it.utcOffsetMin, it.km, it.enteredUnit) }
 }

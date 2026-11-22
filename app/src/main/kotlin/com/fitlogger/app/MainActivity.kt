@@ -61,6 +61,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.fitlogger.app.auto.registerAll
 import com.fitlogger.app.ui.Bonded
+import com.fitlogger.app.ui.ExportScreen
 import com.fitlogger.app.ui.LiveScreen
 import com.fitlogger.app.ui.TripsScreen
 import com.fitlogger.app.ui.Prefs
@@ -84,7 +85,7 @@ private val LargeTypography = Typography(
 )
 
 /** Top-level screens shown by [MainActivity]; Live, Trips and Settings are the bottom-navigation tabs. */
-enum class Screen { Setup, Live, Trips, Settings, Diagnostic }
+enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export }
 
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
@@ -100,6 +101,7 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = screen == Screen.Diagnostic || (screen == Screen.Setup && Prefs.setupDone(this))) {
                 screen = Screen.Settings
             }
+            BackHandler(enabled = screen == Screen.Export) { screen = Screen.Trips }
             MaterialTheme(colorScheme = darkColorScheme(), typography = LargeTypography) {
                 val tabs = listOf(Screen.Live to "Live", Screen.Trips to "Trips", Screen.Settings to "Settings")
                 Scaffold(
@@ -127,12 +129,13 @@ class MainActivity : ComponentActivity() {
                                 screen = Screen.Live
                             }
                             Screen.Live -> LiveScreen(resumeTick.intValue, onFix = { screen = Screen.Setup })
-                            Screen.Trips -> TripsScreen(resumeTick.intValue)
+                            Screen.Trips -> TripsScreen(resumeTick.intValue, onExport = { screen = Screen.Export })
                             Screen.Settings -> SettingsScreen(
                                 resumeTick.intValue,
                                 onOpenSetup = { screen = Screen.Setup },
                                 onOpenDiagnostic = { screen = Screen.Diagnostic },
                             )
+                            Screen.Export -> ExportScreen(onBack = { screen = Screen.Trips })
                             Screen.Diagnostic -> CaptureScreen(resumeTick.intValue) { screen = Screen.Settings }
                         }
                     }

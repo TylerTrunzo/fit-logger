@@ -16,6 +16,9 @@ data class ClosedTripRow(
     val summaryJson: String?,
 )
 
+/** One closed trip for an export. */
+data class ExportTripRow(val id: Long, val startMs: Long, val endMs: Long, val utcOffsetMin: Int, val closeReason: String?)
+
 /** Blocking DAOs: [TripStore] is called from a background dispatcher. */
 @Dao
 interface TripDao {
@@ -44,6 +47,19 @@ interface TripDao {
             "ORDER BY t.startMs DESC, t.id DESC",
     )
     fun closedTrips(): List<ClosedTripRow>
+
+    /** Closed trips starting in [fromMs, toMs), oldest first. */
+    @Query(
+        "SELECT id, startMs, endMs, utcOffsetMin, closeReason FROM trip " +
+            "WHERE endMs IS NOT NULL AND startMs >= :fromMs AND startMs < :toMs ORDER BY startMs, id",
+    )
+    fun closedTripsStarting(fromMs: Long, toMs: Long): List<ExportTripRow>
+
+    @Query("SELECT json FROM trip_summary WHERE tripId = :tripId")
+    fun summaryJson(tripId: Long): String?
+
+    @Query("SELECT * FROM odometer ORDER BY tMs, id")
+    fun odometer(): List<OdometerEntity>
 }
 
 @Dao
@@ -84,6 +100,10 @@ interface EventDao {
 
     @Query("SELECT * FROM event WHERE tripId = :tripId ORDER BY tMs, id")
     fun forTrip(tripId: Long): List<EventEntity>
+
+    /** Events in [fromMs, toMs), trip events and events between trips alike. */
+    @Query("SELECT * FROM event WHERE tMs >= :fromMs AND tMs < :toMs ORDER BY tMs, id")
+    fun inRange(fromMs: Long, toMs: Long): List<EventEntity>
 
     @Insert fun insertOnce(r: OncePerTripEntity)
 

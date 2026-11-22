@@ -49,7 +49,7 @@ internal fun tripLocalTime(epochMs: Long, utcOffsetMin: Int): String =
 private class TripItem(val row: ClosedTripRow, val summary: TripSummary?)
 
 @Composable
-fun TripsScreen(resumeTick: Int) {
+fun TripsScreen(resumeTick: Int, onExport: () -> Unit) {
     val context = LocalContext.current
     val imperial = remember(resumeTick) { Prefs.imperial(context) }
     var trips by remember { mutableStateOf<List<TripItem>?>(null) }
@@ -79,6 +79,7 @@ fun TripsScreen(resumeTick: Int) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("Trips", style = MaterialTheme.typography.headlineMedium)
+        Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val list = trips
         when {

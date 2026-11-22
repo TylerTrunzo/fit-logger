@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import java.io.File
+import java.io.IOException
 
 /**
  * The trip database. The schema of every version is exported to `app/schemas/` and committed; a new version needs a
@@ -22,6 +24,16 @@ abstract class FitDatabase : RoomDatabase() {
     abstract fun channels(): ChannelDao
     abstract fun samples(): SampleDao
     abstract fun events(): EventDao
+
+    /**
+     * Writes a consistent copy of the open database to [file] with `VACUUM INTO` (an existing [file] is replaced).
+     * Blocking; not on the main thread.
+     */
+    fun snapshotTo(file: File) {
+        if (file.exists() && !file.delete()) throw IOException("could not replace $file")
+        val path = file.absolutePath.replace("'", "''")
+        openHelper.writableDatabase.execSQL("VACUUM INTO '$path'")
+    }
 
     companion object {
         @Volatile private var instance: FitDatabase? = null
