@@ -21,6 +21,14 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
     private val channelIds = HashMap<Pair<String, String>, Int>()
     private val channelsById = HashMap<Int, ChannelEntity>()
 
+    /** Deletes every row and forgets the cached channel ids (they would point at deleted rows). Not on the main thread. */
+    @Synchronized
+    fun clearAll() {
+        db.clearAllTables()
+        channelIds.clear()
+        channelsById.clear()
+    }
+
     private fun loadChannels() {
         if (channelsById.isNotEmpty()) return
         db.channels().all().forEach { remember(it) }

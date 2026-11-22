@@ -1,0 +1,41 @@
+package com.fitlogger.app.ui
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.fitlogger.app.TripService
+import com.fitlogger.app.auto.AutoStartState
+
+/** Every SharedPreferences file and key the screens use, in one place (Tasks 11 and 14 reuse the display ones). */
+object Prefs {
+    /** Adapter choice: the same file and key the Phase 0 screen and [TripService] already use. */
+    const val ADAPTER_FILE = TripService.ADAPTER_PREFS
+    const val KEY_ADAPTER = TripService.PREF_DEVICE
+
+    /** Car Bluetooth device: written here, read by the auto-start receivers. Empty or missing = off. */
+    const val CAR_FILE = AutoStartState.PREFS
+    const val KEY_CAR_BT = AutoStartState.PREF_CAR_BT_ADDRESS
+
+    /** Display settings. */
+    const val DISPLAY_FILE = "display"
+    /** Boolean, default true: screens show miles, mph, Fahrenheit... Stored data and exports stay metric. */
+    const val KEY_IMPERIAL = "imperial"
+    const val DEFAULT_IMPERIAL = true
+    /** "km" (default) or "mi": the unit the owner types odometer readings in. */
+    const val KEY_ODOMETER_UNIT = "odometer_unit"
+    const val ODOMETER_KM = "km"
+    const val ODOMETER_MI = "mi"
+
+    /** App state. */
+    const val APP_FILE = "app_state"
+    /** Boolean: the first-run setup was finished or skipped through. */
+    const val KEY_SETUP_DONE = "setup_done"
+
+    fun adapter(c: Context): SharedPreferences = c.getSharedPreferences(ADAPTER_FILE, Context.MODE_PRIVATE)
+    fun car(c: Context): SharedPreferences = c.getSharedPreferences(CAR_FILE, Context.MODE_PRIVATE)
+    fun display(c: Context): SharedPreferences = c.getSharedPreferences(DISPLAY_FILE, Context.MODE_PRIVATE)
+    fun app(c: Context): SharedPreferences = c.getSharedPreferences(APP_FILE, Context.MODE_PRIVATE)
+
+    fun imperial(c: Context): Boolean = display(c).getBoolean(KEY_IMPERIAL, DEFAULT_IMPERIAL)
+    fun odometerUnit(c: Context): String = display(c).getString(KEY_ODOMETER_UNIT, ODOMETER_KM) ?: ODOMETER_KM
+    fun setupDone(c: Context): Boolean = app(c).getBoolean(KEY_SETUP_DONE, false)
+}
