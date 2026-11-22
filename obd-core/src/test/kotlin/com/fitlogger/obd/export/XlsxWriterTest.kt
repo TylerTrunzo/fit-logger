@@ -79,4 +79,42 @@ class XlsxWriterTest {
         assertTrue(names[2].endsWith(" 2"))
         XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
     }
+
+    @Test
+    fun nameCutEndingInApostropheIsClean() {
+        val bos = ByteArrayOutputStream()
+        val raw = "A".repeat(30) + "'" + "tail"
+        val names = XlsxWriter(bos).use { it.sheet(raw, listOf("x"), emptySequence()) }
+        assertEquals("A".repeat(30), names[0])
+        val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
+        assertEquals(names[0], wb.getSheetName(0))
+    }
+
+    @Test
+    fun nameCutSplittingSurrogatePairMatchesWritten() {
+        val bos = ByteArrayOutputStream()
+        val raw = "A".repeat(30) + "\uD83D\uDE00zz"
+        val names = XlsxWriter(bos).use { it.sheet(raw, listOf("x"), emptySequence()) }
+        assertEquals("A".repeat(30), names[0])
+        val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
+        assertEquals(names[0], wb.getSheetName(0))
+    }
+
+    @Test
+    fun throwingRowsPropagateAndProduceNoWorkbook() {
+        var closedFlag = false
+        val bos = object : ByteArrayOutputStream() {
+            override fun close() { closedFlag = true; super.close() }
+        }
+        val rows = sequence<List<Any?>> { yield(listOf(1)); throw IllegalStateException("boom") }
+        val w = XlsxWriter(bos)
+        val ex = org.junit.jupiter.api.assertThrows<IllegalStateException> { w.sheet("S", listOf("x"), rows) }
+        assertEquals("boom", ex.message)
+        w.close()
+        assertTrue(closedFlag)
+        val names = java.util.zip.ZipInputStream(ByteArrayInputStream(bos.toByteArray())).use { z ->
+            generateSequence { z.nextEntry }.map { it.name }.toList()
+        }
+        assertTrue("xl/workbook.xml" !in names && "[Content_Types].xml" !in names)
+    }
 }

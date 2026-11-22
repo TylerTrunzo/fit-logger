@@ -21,6 +21,7 @@ class XlsxWriter(out: OutputStream) : AutoCloseable {
     private val sheetNames = mutableListOf<String>()
     private val used = HashSet<String>()
     private var closed = false
+    private var failed = false
 
     /**
      * Writes [rows] as one or more sheets (header repeated, [maxRows] data rows per sheet) and
@@ -42,13 +43,18 @@ class XlsxWriter(out: OutputStream) : AutoCloseable {
             var candidate: String
             while (true) {
                 val suffix = if (n == 1) "" else " $n"
-                candidate = base.take(31 - suffix.length).trimEnd() + suffix
+                candidate = finishName(base, suffix)
                 n++
                 if (used.add(candidate.lowercase())) break
             }
+            try {
+                writeSheet(sheetNames.size + 1, header, it, maxRows)
+            } catch (e: Throwable) {
+                failed = true
+                throw e
+            }
             sheetNames += candidate
             written += candidate
-            writeSheet(sheetNames.size, header, it, maxRows)
         } while (it.hasNext())
         return written
     }
@@ -105,6 +111,15 @@ class XlsxWriter(out: OutputStream) : AutoCloseable {
     override fun close() {
         if (closed) return
         closed = true
+        try {
+            if (!failed) writeWorkbookParts()
+        } finally {
+            // a failed export leaves no workbook parts, so the result is never a plausible-looking file
+            zip.close()
+        }
+    }
+
+    private fun writeWorkbookParts() {
         if (sheetNames.isEmpty()) {
             sheetNames += "Sheet1"
             writeSheet(1, emptyList(), emptyList<List<Any?>>().iterator(), 1)
@@ -160,7 +175,6 @@ class XlsxWriter(out: OutputStream) : AutoCloseable {
             append("</styleSheet>")
         }
         zip.finish()
-        zip.close()
     }
 
     private fun entry(name: String, body: StringBuilder.() -> Unit) {
@@ -190,10 +204,33 @@ class XlsxWriter(out: OutputStream) : AutoCloseable {
             return sb.reverse().append(row).toString()
         }
 
-        fun sanitizeName(raw: String): String {
-            val s = raw.map { if (it in "[]:*?/\\") '_' else it }.joinToString("")
-                .filter { it.code >= 0x20 }.trim('\'', ' ')
-            return s.ifEmpty { "Sheet" }
+        fun sanitizeName(raw: String): String =
+            stripIllegal(raw.map { if (it in "[]:*?/\\") '_' else it }.joinToString("")).trim('\'', ' ')
+
+        /** Truncates base so base+suffix fits 31 chars, with no edge apostrophes/spaces or split surrogate. */
+        fun finishName(base: String, suffix: String): String {
+            var b = base.take(31 - suffix.length)
+            if (b.isNotEmpty() && b.last().isHighSurrogate()) b = b.dropLast(1)
+            b = b.trim('\'', ' ')
+            return (b.ifEmpty { "Sheet" }) + suffix
+        }
+
+        /** Drops characters illegal in XML 1.0 (and control chars); lone surrogates included. */
+        fun stripIllegal(s: String): String {
+            val sb = StringBuilder(s.length)
+            var i = 0
+            while (i < s.length) {
+                val ch = s[i]
+                when {
+                    ch.isHighSurrogate() -> if (i + 1 < s.length && s[i + 1].isLowSurrogate()) {
+                        sb.append(ch).append(s[i + 1]); i++
+                    }
+                    ch.isLowSurrogate() || ch.code < 0x20 || ch.code == 0xFFFE || ch.code == 0xFFFF -> Unit
+                    else -> sb.append(ch)
+                }
+                i++
+            }
+            return sb.toString()
         }
 
         /** Escapes for XML text/attributes and drops characters illegal in XML 1.0. */
