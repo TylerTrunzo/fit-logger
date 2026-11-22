@@ -14,6 +14,8 @@ class ReadmeTest {
         for (k in TripSummarizer.columnDocs.keys) assertTrue(k in md, k)
         assertTrue("18DAF10E" in md && "OBDLink MX+" in md)
         assertTrue("1.0" in md && "2026-11-08T06:00:00Z" in md)
+        assertTrue("pid_0c" in md && "mode01_raw" in md && "PIDs 41 and 9F" in md)
+        assertTrue("_raw\"" !in md && "pid_0C_raw" !in md)
         val rows = Readme.sheetRows("1.0", "2026-11-08T06:00:00Z", "r")
         assertTrue(rows.all { it.size == 3 })
         assertTrue(rows.any { it[1] == "rpm" })

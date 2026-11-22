@@ -40,9 +40,8 @@ object Readme {
         for (p in PidCatalog.all) for (c in p.channels) {
             add("Channels", c.key, "${c.label}; unit ${c.unit}; PID ${pidHex(p.pid)}; tier ${p.tier} (${rate(p.tier)}); formula ${p.formula}")
         }
-        for (p in PidCatalog.all) if (p.channels.isEmpty()) {
-            add("Channels", "pid_${pidHex(p.pid)}_raw", "Raw hex only; PID ${pidHex(p.pid)}; tier ${p.tier} (${rate(p.tier)}); ${p.formula}")
-        }
+        add("Raw readings", "pid_xx (lowercase hex, e.g. pid_0c)", "An undecodable reply for that PID: the value is empty and the raw data bytes are stored as hex in the raw column. PIDs 41 and 9F are always stored this way (raw only).")
+        add("Raw readings", "mode01_raw", "A Mode 01 reply that could not be split or matched to its PID (multi-PID reply or single reply): value empty, the whole reply stored as hex in the raw column.")
         for (k in nonPidKeys) {
             val c = PidCatalog.channel(k) ?: continue
             val how = if (k == "adapter_voltage") "adapter ATRV read every 15 s" else "phone GPS"
