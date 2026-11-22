@@ -71,7 +71,7 @@ internal class Recorder(
     internal val sink: RecordSink,
     transcript: TranscriptSink,
     internal val clock: () -> Long,
-    private val previousKm: Double?,
+    previousKm: Double?,
     private val cfg: RecorderConfig,
 ) {
     private val start = clock()
@@ -96,6 +96,11 @@ internal class Recorder(
     private var rpmOffSince: Long? = null
     private var rpmSeenThisRound = false
     private var checkDistance = false
+    /**
+     * Latest `distance_since_clear` known: the stored one before this connection, then every reading this connection
+     * takes, so a second trip on the same connection compares against the end of the first, not the stored value.
+     */
+    private var lastKm: Double? = previousKm
 
     fun stats(): List<PollStat> = stats.map { (k, s) -> PollStat(headerName(k.first), k.second, s.requests, s.answered) }
 
@@ -386,10 +391,13 @@ internal class Recorder(
             rpmSeenThisRound = true
             rpmOffSince = if (v > 0) null else rpmOffSince ?: t
         }
-        if (key == "distance_since_clear" && checkDistance) {
-            checkDistance = false
-            val diff = previousKm?.let { v - it }
-            if (diff != null && diff >= 1.0) sink.event(TripEvent(t, "unlogged_driving", km(diff)))
+        if (key == "distance_since_clear") {
+            if (checkDistance) {
+                checkDistance = false
+                val diff = lastKm?.let { v - it }
+                if (diff != null && diff >= UNLOGGED_MIN_KM) sink.event(TripEvent(t, "unlogged_driving", km(diff)))
+            }
+            lastKm = v
         }
     }
 
@@ -398,6 +406,8 @@ internal class Recorder(
         const val STATUS_EVERY_MS = 1_000L
         const val ERROR_BACKOFF_MS = 200L
         const val MULTI_FAILS_TO_FALLBACK = 3
+        /** PID 31 has 1 km resolution and a SLOW reading can be up to 15 s old: smaller differences are not driving. */
+        const val UNLOGGED_MIN_KM = 2.0
         val VOLTS = Regex("(\\d+(?:\\.\\d+)?)\\s*V", RegexOption.IGNORE_CASE)
 
         fun hex(b: ByteArray) = b.joinToString("") { "%02X".format(it) }

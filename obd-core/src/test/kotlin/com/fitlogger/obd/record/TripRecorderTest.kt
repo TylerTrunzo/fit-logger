@@ -298,6 +298,21 @@ class TripRecorderTest {
         record(car(), none, previousKm = 111.5, untilMs = testScheduler.currentTime + 20_000)
         assertTrue(none.samples.any { it.key == "distance_since_clear" && it.value == 112.0 })
         assertTrue(none.events.none { it.type == "unlogged_driving" })
+
+        // Under 2 km is within the PID's 1 km resolution plus up to 15 s of staleness: no event.
+        val close = FakeRecordSink()
+        record(car(), close, previousKm = 110.5, untilMs = testScheduler.currentTime + 20_000)
+        assertTrue(close.events.none { it.type == "unlogged_driving" })
+    }
+
+    @Test fun twoTripsOnOneConnectionCompareAgainstTheLatestReading() = runTest {
+        val sink = FakeRecordSink()
+        // Engine on, off long enough to end the trip (30 s), then on again: two trips without reconnecting.
+        record(car(rpm = { t -> if (t < 40_000 || t >= 100_000) 800 else 0 }), sink, previousKm = 100.0, untilMs = 130_000)
+        assertEquals(2, sink.starts.size, "two trips: ${sink.starts}")
+        val unlogged = sink.events.filter { it.type == "unlogged_driving" }
+        assertEquals(1, unlogged.size, "only the first trip: $unlogged")
+        assertTrue(unlogged.single().tMs < sink.starts[1])
     }
 
     @Test fun dtcRecords() = runTest {

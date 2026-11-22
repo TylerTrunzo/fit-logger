@@ -103,7 +103,9 @@ object TripSummarizer {
             "in the trip-end stored re-read as \"P0420 (stored, at trip end)\"; \"none\" if the reads answered with no " +
             "codes; undecodable replies as \"raw <hex> (kind)\" with the same trip-end marking; null if no read answered",
         "dtc_scan_status" to "text; which of Mode 03 (stored), 07 (pending), 0A (permanent) answered at trip start " +
-            "(Full scan / Partial scan / No scan), then \"; trip-end stored read: answered\" or \"no answer\"",
+            "(Full scan / Partial scan / No scan), then \"; trip-end stored read: answered\", \"no answer\" (read " +
+            "but nothing came back) or \"not attempted\" (the trip did not end by engine off or ECU silence, e.g. " +
+            "stopped, paused, link lost or interrupted)",
         "readiness" to "text; raw Mode 01 PID 01 reply data bytes (hex) read at trip start",
         "flags" to "text; factual, \"; \"-separated: interrupted, short trip (engine_on_s < 60), N gaps > 30 s, " +
             "unlogged driving X km before this trip, GPS: no fix; null when none",
@@ -410,7 +412,7 @@ object TripSummarizer {
         n["fuel_est_lambda_missing_s"] = sec(a.lambdaMissingMs)
         n["economy_est_l_per_100km"] = if (fuelL != null && distance != null && distance >= 0.5) fuelL / distance * 100 else null
         n["catalyst_temp_max_c"] = st("catalyst_temp_b1s1").maxOrNull
-        val dtc = dtcSummary(once)
+        val dtc = dtcSummary(once, closeReason)
         n["dtc_count"] = dtc.count?.toDouble()
         n["values_per_s"] = if (durationS > 0) a.numeric / durationS else null
         n["gap_count"] = a.gapCount?.toDouble()
@@ -439,8 +441,14 @@ object TripSummarizer {
 
     private val rawDtc = Regex("^(.*:)?raw(?::([A-Za-z_]+))?$")
 
-    /** Trip-start DTC reads as listed; trip-end re-reads only add codes not seen at start. */
-    private fun dtcSummary(once: List<OncePerTripRecord>): DtcSummary {
+    /** Close reasons after which the recorder re-reads stored codes (its trip-end read); any other reason skips it. */
+    private val endReadReasons = setOf("engine_off", "no_response", "idle_disconnect")
+
+    /**
+     * Trip-start DTC reads as listed; trip-end re-reads only add codes not seen at start. [closeReason] null means
+     * unknown (treated as attempted).
+     */
+    private fun dtcSummary(once: List<OncePerTripRecord>, closeReason: String?): DtcSummary {
         val startAnswered = HashSet<String>()
         var endAnswered = false
         // entry text without the label → (kind label, seen at start)
@@ -459,7 +467,12 @@ object TripSummarizer {
             val k = entry to label
             entries[k] = (entries[k] ?: false) || !atEnd
         }
-        val endText = "; trip-end stored read: " + if (endAnswered) "answered" else "no answer"
+        val attempted = closeReason == null || closeReason in endReadReasons
+        val endText = "; trip-end stored read: " + when {
+            endAnswered -> "answered"
+            attempted -> "no answer"
+            else -> "not attempted"
+        }
         val which = dtcKinds.keys.filter { it in startAnswered }.joinToString(", ") { dtcKinds.getValue(it) }
         val status = when {
             startAnswered.isEmpty() -> "No scan (ECU did not answer)"

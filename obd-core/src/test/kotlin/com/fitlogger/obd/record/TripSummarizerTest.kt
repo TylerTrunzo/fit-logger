@@ -224,6 +224,31 @@ class TripSummarizerTest {
         assertEquals(2.0, r.numbers["dtc_count"])
     }
 
+    @Test fun endReadNotAttemptedWhenTheTripDidNotEndByTheEngine() {
+        for (reason in listOf("interrupted", "stopped", "paused", "link_lost", "error")) {
+            val r = summarize(emptyList(), once = startScan("none"), closeReason = reason)
+            assertEquals(
+                "Full scan at trip start: stored, pending, permanent; trip-end stored read: not attempted",
+                r.texts["dtc_scan_status"],
+                reason,
+            )
+        }
+    }
+
+    @Test fun endReadNoAnswerOnlyWhenItWasAttempted() {
+        for (reason in listOf("engine_off", "no_response", "idle_disconnect")) {
+            val r = summarize(emptyList(), once = startScan("none"), closeReason = reason)
+            assertEquals(
+                "Full scan at trip start: stored, pending, permanent; trip-end stored read: no answer",
+                r.texts["dtc_scan_status"],
+                reason,
+            )
+        }
+        // A trip-end record means it answered, whatever the close reason.
+        val r = summarize(emptyList(), once = startScan("none") + OncePerTripRecord(9, "dtc_stored", "none", "trip_end"), closeReason = "stopped")
+        assertEquals("Full scan at trip start: stored, pending, permanent; trip-end stored read: answered", r.texts["dtc_scan_status"])
+    }
+
     @Test fun onlyEndReadAnsweredIsNoScan() {
         val r = summarize(emptyList(), once = listOf(OncePerTripRecord(9, "dtc_stored", "none", "trip_end")))
         val status = r.texts["dtc_scan_status"]!!
