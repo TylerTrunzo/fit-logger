@@ -49,7 +49,7 @@ internal fun tripLocalTime(epochMs: Long, utcOffsetMin: Int): String =
 private class TripItem(val row: ClosedTripRow, val summary: TripSummary?)
 
 @Composable
-fun TripsScreen(resumeTick: Int, onExport: () -> Unit) {
+fun TripsScreen(resumeTick: Int, onExport: () -> Unit, onRestore: () -> Unit) {
     val context = LocalContext.current
     val imperial = remember(resumeTick) { Prefs.imperial(context) }
     var trips by remember { mutableStateOf<List<TripItem>?>(null) }
@@ -84,7 +84,16 @@ fun TripsScreen(resumeTick: Int, onExport: () -> Unit) {
         val list = trips
         when {
             list == null && error == null -> Text("Loading...")
-            list != null && list.isEmpty() -> Text("No finished trips yet.")
+            list != null && list.isEmpty() -> {
+                Text("No finished trips yet.")
+                // First run (or after Delete all data): offer to bring the history back from a backup.
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Had Fit Logger before? Your trips can come back from a backup.")
+                        Button(onClick = onRestore, modifier = Modifier.fillMaxWidth()) { Text("Restore from backup") }
+                    }
+                }
+            }
             list != null -> list.forEach { item -> TripRowCard(item, imperial) { open = item } }
         }
     }

@@ -55,6 +55,9 @@ interface TripDao {
     )
     fun closedTripsStarting(fromMs: Long, toMs: Long): List<ExportTripRow>
 
+    @Query("SELECT MAX(endMs) FROM trip WHERE endMs IS NOT NULL")
+    fun lastEndMs(): Long?
+
     @Query("SELECT json FROM trip_summary WHERE tripId = :tripId")
     fun summaryJson(tripId: Long): String?
 

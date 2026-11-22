@@ -32,7 +32,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.fitlogger.app.CaptureService
 import com.fitlogger.app.TripService
+import com.fitlogger.app.backup.BackupManager
 import com.fitlogger.app.data.RoomTripStore
+import com.fitlogger.app.export.ExportFiles
 import com.fitlogger.obd.CaptureStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -45,7 +47,7 @@ internal const val DELETE_WORD = "DELETE"
 internal fun deleteConfirmed(typed: String) = typed.trim() == DELETE_WORD
 
 @Composable
-fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: () -> Unit) {
+fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: () -> Unit, onOpenBackups: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tripStatus by TripService.status.collectAsState()
@@ -62,6 +64,7 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
     var odometer by remember { mutableStateOf(Prefs.odometerUnit(context)) }
 
     var typed by remember { mutableStateOf("") }
+    var alsoBackups by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -122,6 +125,7 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
         }
 
         HorizontalDivider()
+        Button(onClick = onOpenBackups, modifier = Modifier.fillMaxWidth()) { Text("Backups") }
         Button(onClick = onOpenSetup, modifier = Modifier.fillMaxWidth()) { Text("Setup and permissions") }
         OutlinedButton(onClick = onOpenDiagnostic, modifier = Modifier.fillMaxWidth()) { Text("Diagnostic capture") }
 
@@ -129,8 +133,8 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
         Text("Delete all data", style = MaterialTheme.typography.titleMedium)
         Text("Removes every trip and reading from this phone. This cannot be undone.")
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = false, onCheckedChange = null, enabled = false)
-            Text("Also delete backups. Backups are added in a later update.", style = MaterialTheme.typography.bodyMedium)
+            Checkbox(checked = alsoBackups, onCheckedChange = { alsoBackups = it })
+            Text("Also delete backups in ${ExportFiles.BACKUP_DIR}", style = MaterialTheme.typography.bodyMedium)
         }
         OutlinedTextField(
             value = typed,
@@ -152,9 +156,12 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
                 message = null
                 scope.launch {
                     message = try {
-                        withContext(Dispatchers.IO) { RoomTripStore.get(context).clearAll() }
+                        val removed = withContext(Dispatchers.IO) {
+                            RoomTripStore.get(context).clearAll()
+                            if (alsoBackups) BackupManager.get(context).deleteAll() else null
+                        }
                         typed = ""
-                        "All data deleted."
+                        "All data deleted." + (removed?.let { " $it backup(s) deleted." } ?: "")
                     } catch (e: Exception) {
                         "Could not delete: ${e.message ?: e.javaClass.simpleName}"
                     } finally {

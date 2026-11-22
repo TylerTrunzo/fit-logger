@@ -29,6 +29,8 @@ object Prefs {
     const val APP_FILE = "app_state"
     /** Boolean: the first-run setup was finished or skipped through. */
     const val KEY_SETUP_DONE = "setup_done"
+    /** Long, epoch ms UTC: when the last successful backup's snapshot was taken (missing = never). */
+    const val KEY_LAST_BACKUP_MS = "last_backup_ms"
 
     fun adapter(c: Context): SharedPreferences = c.getSharedPreferences(ADAPTER_FILE, Context.MODE_PRIVATE)
     fun car(c: Context): SharedPreferences = c.getSharedPreferences(CAR_FILE, Context.MODE_PRIVATE)
@@ -38,4 +40,5 @@ object Prefs {
     fun imperial(c: Context): Boolean = display(c).getBoolean(KEY_IMPERIAL, DEFAULT_IMPERIAL)
     fun odometerUnit(c: Context): String = display(c).getString(KEY_ODOMETER_UNIT, ODOMETER_KM) ?: ODOMETER_KM
     fun setupDone(c: Context): Boolean = app(c).getBoolean(KEY_SETUP_DONE, false)
+    fun lastBackupMs(c: Context): Long? = app(c).getLong(KEY_LAST_BACKUP_MS, -1).takeIf { it >= 0 }
 }

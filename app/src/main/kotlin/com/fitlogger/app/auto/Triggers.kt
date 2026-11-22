@@ -180,6 +180,7 @@ class BootReceiver : BroadcastReceiver() {
         runAsync {
             handleTrigger(ctx, Trigger.Boot)
             registerAll(ctx)
+            com.fitlogger.app.backup.scheduleBackups(ctx)
         }
     }
 }

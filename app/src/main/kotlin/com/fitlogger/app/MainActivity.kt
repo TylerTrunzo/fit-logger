@@ -60,6 +60,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.fitlogger.app.auto.registerAll
+import com.fitlogger.app.backup.scheduleBackups
+import com.fitlogger.app.ui.BackupsScreen
 import com.fitlogger.app.ui.Bonded
 import com.fitlogger.app.ui.ExportScreen
 import com.fitlogger.app.ui.LiveScreen
@@ -85,7 +87,7 @@ private val LargeTypography = Typography(
 )
 
 /** Top-level screens shown by [MainActivity]; Live, Trips and Settings are the bottom-navigation tabs. */
-enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export }
+enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups }
 
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
@@ -93,15 +95,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerAll(this) // hands-free start triggers; idempotent
+        scheduleBackups(this) // daily automatic backup; idempotent
         // The setup walkthrough on first run, otherwise the Live tab.
         val start = if (Prefs.setupDone(this)) Screen.Live else Screen.Setup
         setContent {
             var screen by rememberSaveable { mutableStateOf(start) }
+            // Backups opens from Settings or from the empty Trips list; back returns there.
+            var backupsFrom by rememberSaveable { mutableStateOf(Screen.Settings) }
             // The system back button leaves the sub-screens instead of closing the app.
             BackHandler(enabled = screen == Screen.Diagnostic || (screen == Screen.Setup && Prefs.setupDone(this))) {
                 screen = Screen.Settings
             }
             BackHandler(enabled = screen == Screen.Export) { screen = Screen.Trips }
+            BackHandler(enabled = screen == Screen.Backups) { screen = backupsFrom }
             MaterialTheme(colorScheme = darkColorScheme(), typography = LargeTypography) {
                 val tabs = listOf(Screen.Live to "Live", Screen.Trips to "Trips", Screen.Settings to "Settings")
                 Scaffold(
@@ -129,12 +135,18 @@ class MainActivity : ComponentActivity() {
                                 screen = Screen.Live
                             }
                             Screen.Live -> LiveScreen(resumeTick.intValue, onFix = { screen = Screen.Setup })
-                            Screen.Trips -> TripsScreen(resumeTick.intValue, onExport = { screen = Screen.Export })
+                            Screen.Trips -> TripsScreen(
+                                resumeTick.intValue,
+                                onExport = { screen = Screen.Export },
+                                onRestore = { backupsFrom = Screen.Trips; screen = Screen.Backups },
+                            )
                             Screen.Settings -> SettingsScreen(
                                 resumeTick.intValue,
                                 onOpenSetup = { screen = Screen.Setup },
                                 onOpenDiagnostic = { screen = Screen.Diagnostic },
+                                onOpenBackups = { backupsFrom = Screen.Settings; screen = Screen.Backups },
                             )
+                            Screen.Backups -> BackupsScreen(resumeTick.intValue, onBack = { screen = backupsFrom })
                             Screen.Export -> ExportScreen(onBack = { screen = Screen.Trips })
                             Screen.Diagnostic -> CaptureScreen(resumeTick.intValue) { screen = Screen.Settings }
                         }

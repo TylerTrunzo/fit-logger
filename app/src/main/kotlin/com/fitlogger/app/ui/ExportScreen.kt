@@ -57,7 +57,7 @@ private const val PER_MONTH_THRESHOLD = 1_000_000L
 
 private enum class Kind { Workbook, Zip }
 
-private fun appVersion(context: Context): String =
+internal fun appVersion(context: Context): String =
     runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "unknown"
 
 @Composable

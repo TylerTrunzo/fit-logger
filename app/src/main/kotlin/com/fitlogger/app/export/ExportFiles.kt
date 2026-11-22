@@ -9,22 +9,32 @@ import android.provider.MediaStore
 import java.io.IOException
 import java.io.OutputStream
 
-/** Saves exports to the public `Download/FitLogger/exports/` folder (copied off by USB) and hands them to the share sheet. */
+/**
+ * Saves exports to the public `Download/FitLogger/exports/` folder (copied off by USB) and hands them to the share sheet.
+ * Backups use the same [save] with [BACKUP_DIR].
+ */
 object ExportFiles {
     const val RELATIVE_DIR = "Download/FitLogger/exports/"
+    const val BACKUP_DIR = "Download/FitLogger/backups/"
     const val MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     const val MIME_ZIP = "application/zip"
 
     /**
-     * Creates [name] as a pending MediaStore download, lets [write] fill it, then publishes it. On any failure or
+     * Creates [name] in [relativeDir] as a pending MediaStore download, lets [write] fill it, then publishes it. On any failure or
      * cancellation the pending entry is deleted, so a half-written export never shows up in Downloads.
      */
-    suspend fun save(context: Context, name: String, mime: String, write: suspend (OutputStream) -> Unit): Uri {
+    suspend fun save(
+        context: Context,
+        name: String,
+        mime: String,
+        relativeDir: String = RELATIVE_DIR,
+        write: suspend (OutputStream) -> Unit,
+    ): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
             put(MediaStore.Downloads.MIME_TYPE, mime)
-            put(MediaStore.Downloads.RELATIVE_PATH, RELATIVE_DIR)
+            put(MediaStore.Downloads.RELATIVE_PATH, relativeDir)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)

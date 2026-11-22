@@ -20,8 +20,13 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
         @Volatile private var instance: RoomTripStore? = null
 
         /** The process-wide store over [FitDatabase.get] (one channel-id cache per process). No I/O here. */
-        fun get(context: android.content.Context): RoomTripStore =
-            instance ?: synchronized(this) { instance ?: RoomTripStore(FitDatabase.get(context)).also { instance = it } }
+        fun get(context: android.content.Context): RoomTripStore {
+            check(!FitDatabase.isSwapping()) { "database is being restored" }
+            return instance ?: synchronized(this) { instance ?: RoomTripStore(FitDatabase.get(context)).also { instance = it } }
+        }
+
+        /** Drops the process-wide store (its database was closed for a restore). */
+        internal fun forget() = synchronized(this) { instance = null }
     }
 
     private val channelIds = HashMap<Pair<String, String>, Int>()
@@ -113,6 +118,9 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
 
     /** Closed trips newest first, with their stored summaries. Not on the main thread. */
     fun closedTrips(): List<ClosedTripRow> = db.trips().closedTrips()
+
+    /** End time of the most recently ended trip, or null when no trip has ended. Not on the main thread. */
+    fun lastTripEndMs(): Long? = db.trips().lastEndMs()
 
     override fun addOdometer(tMs: Long, utcOffsetMin: Int, km: Double, unit: String) {
         require(unit == "km" || unit == "mi") { "unit must be km or mi: $unit" }
