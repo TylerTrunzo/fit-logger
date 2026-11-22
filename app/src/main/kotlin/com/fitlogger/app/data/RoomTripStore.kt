@@ -105,6 +105,9 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
 
     override fun lastDistanceSinceClearKm() = db.samples().lastDistanceSinceClear()
 
+    /** Closed trips newest first, with their stored summaries. Not on the main thread. */
+    fun closedTrips(): List<ClosedTripRow> = db.trips().closedTrips()
+
     override fun addOdometer(tMs: Long, utcOffsetMin: Int, km: Double, unit: String) {
         require(unit == "km" || unit == "mi") { "unit must be km or mi: $unit" }
         db.trips().insertOdometer(OdometerEntity(0, tMs, utcOffsetMin, km, unit))

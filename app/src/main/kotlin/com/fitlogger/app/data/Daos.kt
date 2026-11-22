@@ -5,6 +5,17 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 
+/** One closed trip for the Trips list. */
+data class ClosedTripRow(
+    val id: Long,
+    val startMs: Long,
+    val endMs: Long,
+    val utcOffsetMin: Int,
+    val closeReason: String?,
+    val shortTrip: Boolean,
+    val summaryJson: String?,
+)
+
 /** Blocking DAOs: [TripStore] is called from a background dispatcher. */
 @Dao
 interface TripDao {
@@ -24,6 +35,15 @@ interface TripDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) fun insertPollStats(s: List<PollStatEntity>)
 
     @Insert fun insertOdometer(o: OdometerEntity)
+
+    /** Closed trips, newest first, each with its summary JSON (null when none was stored). */
+    @Query(
+        "SELECT t.id AS id, t.startMs AS startMs, t.endMs AS endMs, t.utcOffsetMin AS utcOffsetMin, " +
+            "t.closeReason AS closeReason, t.shortTrip AS shortTrip, s.json AS summaryJson " +
+            "FROM trip t LEFT JOIN trip_summary s ON s.tripId = t.id WHERE t.endMs IS NOT NULL " +
+            "ORDER BY t.startMs DESC, t.id DESC",
+    )
+    fun closedTrips(): List<ClosedTripRow>
 }
 
 @Dao

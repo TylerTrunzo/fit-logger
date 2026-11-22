@@ -34,7 +34,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -58,6 +61,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.fitlogger.app.auto.registerAll
 import com.fitlogger.app.ui.Bonded
+import com.fitlogger.app.ui.LiveScreen
+import com.fitlogger.app.ui.TripsScreen
 import com.fitlogger.app.ui.Prefs
 import com.fitlogger.app.ui.SettingsScreen
 import com.fitlogger.app.ui.SetupScreen
@@ -78,8 +83,8 @@ private val LargeTypography = Typography(
     labelLarge = TextStyle(fontSize = 20.sp),
 )
 
-/** Top-level screens shown by [MainActivity]; Task 11 adds the tabbed ones. */
-enum class Screen { Setup, Settings, Diagnostic }
+/** Top-level screens shown by [MainActivity]; Live, Trips and Settings are the bottom-navigation tabs. */
+enum class Screen { Setup, Live, Trips, Settings, Diagnostic }
 
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
@@ -87,8 +92,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerAll(this) // hands-free start triggers; idempotent
-        // The setup walkthrough on first run, otherwise Settings (Task 11 puts Live / Trips / Settings tabs here).
-        val start = if (Prefs.setupDone(this)) Screen.Settings else Screen.Setup
+        // The setup walkthrough on first run, otherwise the Live tab.
+        val start = if (Prefs.setupDone(this)) Screen.Live else Screen.Setup
         setContent {
             var screen by rememberSaveable { mutableStateOf(start) }
             // The system back button leaves the sub-screens instead of closing the app.
@@ -96,18 +101,40 @@ class MainActivity : ComponentActivity() {
                 screen = Screen.Settings
             }
             MaterialTheme(colorScheme = darkColorScheme(), typography = LargeTypography) {
-                Surface(Modifier.fillMaxSize()) {
-                    when (screen) {
-                        Screen.Setup -> SetupScreen(resumeTick.intValue) {
-                            Prefs.app(this).edit().putBoolean(Prefs.KEY_SETUP_DONE, true).apply()
-                            screen = Screen.Settings
+                val tabs = listOf(Screen.Live to "Live", Screen.Trips to "Trips", Screen.Settings to "Settings")
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    bottomBar = {
+                        if (tabs.any { it.first == screen }) {
+                            NavigationBar {
+                                tabs.forEach { (tab, label) ->
+                                    NavigationBarItem(
+                                        selected = screen == tab,
+                                        onClick = { screen = tab },
+                                        icon = {},
+                                        label = { Text(label, fontSize = 18.sp) },
+                                        alwaysShowLabel = true,
+                                    )
+                                }
+                            }
                         }
-                        Screen.Settings -> SettingsScreen(
-                            resumeTick.intValue,
-                            onOpenSetup = { screen = Screen.Setup },
-                            onOpenDiagnostic = { screen = Screen.Diagnostic },
-                        )
-                        Screen.Diagnostic -> CaptureScreen(resumeTick.intValue) { screen = Screen.Settings }
+                    },
+                ) { padding ->
+                    Surface(Modifier.fillMaxSize().padding(padding)) {
+                        when (screen) {
+                            Screen.Setup -> SetupScreen(resumeTick.intValue) {
+                                Prefs.app(this).edit().putBoolean(Prefs.KEY_SETUP_DONE, true).apply()
+                                screen = Screen.Live
+                            }
+                            Screen.Live -> LiveScreen(resumeTick.intValue, onFix = { screen = Screen.Setup })
+                            Screen.Trips -> TripsScreen(resumeTick.intValue)
+                            Screen.Settings -> SettingsScreen(
+                                resumeTick.intValue,
+                                onOpenSetup = { screen = Screen.Setup },
+                                onOpenDiagnostic = { screen = Screen.Diagnostic },
+                            )
+                            Screen.Diagnostic -> CaptureScreen(resumeTick.intValue) { screen = Screen.Settings }
+                        }
                     }
                 }
             }
