@@ -10,6 +10,7 @@ coreKtx = "1.16.0"
 room = "2.7.1"
 ksp = "2.1.21-2.0.1"
 work = "2.10.1"
+poi = "5.4.1"
 playServicesLocation = "21.3.0"
 
 [libraries]
@@ -28,6 +29,7 @@ androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 play-services-location = { module = "com.google.android.gms:play-services-location", version.ref = "playServicesLocation" }
+poi-ooxml = { module = "org.apache.poi:poi-ooxml", version.ref = "poi" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
