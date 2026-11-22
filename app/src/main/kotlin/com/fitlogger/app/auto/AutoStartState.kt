@@ -32,6 +32,8 @@ object AutoStartState {
     /** Why the last background start of TripService was refused (for the Live screen); removed after a start works. */
     const val PREF_LAST_BLOCK = "last_block"
     const val PREF_LAST_BLOCK_MS = "last_block_ms"
+    /** When the last `note` event about a refused start was written (epoch ms); see [shouldNoteBlock]. */
+    const val PREF_LAST_BLOCK_NOTE_MS = "last_block_note_ms"
     /** Address of the car's own Bluetooth (audio) device; empty or missing = the Bluetooth trigger is off. */
     const val PREF_CAR_BT_ADDRESS = "car_bt_address"
 
@@ -95,20 +97,31 @@ object AutoStartState {
         }
     }
 
-    /** Records why a background start of TripService was refused: a `note` event (no trip) and [PREF_LAST_BLOCK]. */
+    /**
+     * Records why a background start of TripService was refused: always [PREF_LAST_BLOCK] / [PREF_LAST_BLOCK_MS], and
+     * a `note` event (no trip) only when the reason changed or an hour passed since the last note ([shouldNoteBlock]),
+     * so a standing refusal does not add an event every 15 min.
+     */
     fun recordBlocked(context: Context, reason: String) {
         val ctx = context.applicationContext
         val now = System.currentTimeMillis()
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(PREF_LAST_BLOCK, reason)
-            .putLong(PREF_LAST_BLOCK_MS, now)
-            .apply()
-        writeEvent(ctx, TripEvent(now, "note", "auto-start blocked: $reason"))
+        val note = synchronized(lock) {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val prevNoteMs = if (prefs.contains(PREF_LAST_BLOCK_NOTE_MS)) prefs.getLong(PREF_LAST_BLOCK_NOTE_MS, 0) else null
+            val note = shouldNoteBlock(prefs.getString(PREF_LAST_BLOCK, null), prevNoteMs, reason, now)
+            val edit = prefs.edit().putString(PREF_LAST_BLOCK, reason).putLong(PREF_LAST_BLOCK_MS, now)
+            if (note) edit.putLong(PREF_LAST_BLOCK_NOTE_MS, now)
+            edit.apply()
+            note
+        }
+        if (note) writeEvent(ctx, TripEvent(now, "note", "auto-start blocked: $reason"))
     }
 
     fun clearBlocked(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.contains(PREF_LAST_BLOCK)) prefs.edit().remove(PREF_LAST_BLOCK).remove(PREF_LAST_BLOCK_MS).apply()
+        if (prefs.contains(PREF_LAST_BLOCK)) {
+            prefs.edit().remove(PREF_LAST_BLOCK).remove(PREF_LAST_BLOCK_MS).remove(PREF_LAST_BLOCK_NOTE_MS).apply()
+        }
     }
 
     /** Room refuses the main thread: write there via [io], elsewhere (a receiver's goAsync thread, the worker) inline. */

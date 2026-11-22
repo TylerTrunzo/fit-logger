@@ -102,3 +102,22 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
         const val PAUSE_MAX_MS = 4 * 60 * 60_000L
     }
 }
+
+/** One IN_VEHICLE activity transition: when it happened (elapsed-realtime ns) and whether it was an enter. */
+internal data class VehicleTransition(val elapsedNanos: Long, val enter: Boolean)
+
+/**
+ * The one trigger a batch of IN_VEHICLE transitions stands for: the newest event no older than [maxAgeMs] at
+ * [nowNanos], or null. Acting on every event of a batch would let an enter after its exit leave a probe running.
+ */
+internal fun newestVehicleTrigger(batch: List<VehicleTransition>, nowNanos: Long, maxAgeMs: Long): Trigger? =
+    batch.filter { (nowNanos - it.elapsedNanos) / 1_000_000 <= maxAgeMs }
+        .maxByOrNull { it.elapsedNanos }
+        ?.let { if (it.enter) Trigger.InVehicleEnter else Trigger.InVehicleExit }
+
+/** How often the same refused-start reason is written as a `note` event at most. */
+internal const val BLOCK_NOTE_EVERY_MS = 60 * 60_000L
+
+/** Whether a refused background start gets a `note` event: when its reason changed, or an hour after the last note. */
+internal fun shouldNoteBlock(prevReason: String?, prevNoteMs: Long?, reason: String, nowMs: Long): Boolean =
+    prevReason != reason || prevNoteMs == null || nowMs - prevNoteMs >= BLOCK_NOTE_EVERY_MS

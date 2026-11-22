@@ -137,16 +137,13 @@ class ActivityTransitionReceiver : BroadcastReceiver() {
         if (!ActivityTransitionResult.hasResult(intent)) return
         val result = ActivityTransitionResult.extractResult(intent) ?: return
         val nowNanos = SystemClock.elapsedRealtimeNanos()
-        val triggers = result.transitionEvents
+        val batch = result.transitionEvents
             .filter { it.activityType == DetectedActivity.IN_VEHICLE }
-            .filter { (nowNanos - it.elapsedRealTimeNanos) / 1_000_000 <= MAX_EVENT_AGE_MS }
-            .sortedBy { it.elapsedRealTimeNanos }
-            .map {
-                if (it.transitionType == ActivityTransition.ACTIVITY_TRANSITION_ENTER) Trigger.InVehicleEnter else Trigger.InVehicleExit
-            }
-        if (triggers.isEmpty()) return
+            .map { VehicleTransition(it.elapsedRealTimeNanos, it.transitionType == ActivityTransition.ACTIVITY_TRANSITION_ENTER) }
+        // Only the newest event counts: an enter + exit pair in one batch must not leave a 15 min probe running.
+        val trigger = newestVehicleTrigger(batch, nowNanos, MAX_EVENT_AGE_MS) ?: return
         val ctx = context.applicationContext
-        runAsync { triggers.forEach { handleTrigger(ctx, it) } }
+        runAsync { handleTrigger(ctx, trigger) }
     }
 }
 
