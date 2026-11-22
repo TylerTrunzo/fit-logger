@@ -32,6 +32,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fitlogger.app.TripService
+import com.fitlogger.app.backup.BackupSpace
 import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.export.ExportFiles
@@ -189,7 +191,10 @@ private fun CheckRow(label: String, checked: Boolean, enabled: Boolean, onChange
     }
 }
 
-/** Full zip; with [includeDb] a `VACUUM INTO` copy of the database goes in from cacheDir and is deleted afterwards. */
+/**
+ * Full zip; with [includeDb] a `VACUUM INTO` copy of the database goes in from cacheDir and is deleted afterwards
+ * (refused while logging, and when cacheDir's filesystem lacks twice the database's size).
+ */
 private suspend fun saveZip(
     context: Context,
     manager: ExportManager,
@@ -199,8 +204,14 @@ private suspend fun saveZip(
     onProgress: (ExportProgress) -> Unit,
 ): Uri {
     val db = if (includeDb) File(context.cacheDir, "fit-export.db") else null
+    // VACUUM INTO holds the writer connection for its whole run and would stall a recording trip.
+    if (db != null && !TripService.isIdle()) throw IllegalStateException("Stop logging first")
     try {
-        db?.let { FitDatabase.get(context).snapshotTo(it) }
+        db?.let {
+            it.delete()
+            BackupSpace.check(context.getDatabasePath(FitDatabase.NAME), context.cacheDir)
+            FitDatabase.get(context).snapshotTo(it)
+        }
         return ExportFiles.save(context, name, ExportFiles.MIME_ZIP) { out ->
             manager.writeZip(out, range.fromMs, range.toMs, db, onProgress)
         }

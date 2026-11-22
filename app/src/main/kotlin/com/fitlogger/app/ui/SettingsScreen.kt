@@ -39,12 +39,19 @@ import com.fitlogger.obd.CaptureStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** The word the owner must type before everything is deleted. */
 internal const val DELETE_WORD = "DELETE"
 
 /** True when typed text confirms deletion (exact, case-sensitive, surrounding spaces ignored). */
 internal fun deleteConfirmed(typed: String) = typed.trim() == DELETE_WORD
+
+/** Delete all data: removes `trips/transcripts/` under [filesDir] (connection transcripts, VIN included). */
+internal fun deleteTranscripts(filesDir: File) {
+    val dir = File(filesDir, "trips/transcripts")
+    if (dir.exists() && !dir.deleteRecursively()) throw java.io.IOException("could not delete the connection transcripts")
+}
 
 @Composable
 fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: () -> Unit, onOpenBackups: () -> Unit) {
@@ -131,7 +138,10 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
 
         HorizontalDivider()
         Text("Delete all data", style = MaterialTheme.typography.titleMedium)
-        Text("Removes every trip and reading from this phone, including the safety copy kept by a restore. This cannot be undone.")
+        Text(
+            "Removes every trip and reading from this phone, the connection transcripts (they include the car's VIN), " +
+                "the safety copies kept by a restore and any damaged database set aside. This cannot be undone.",
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = alsoBackups, onCheckedChange = { alsoBackups = it })
             Text("Also delete backups in ${ExportFiles.BACKUP_DIR}", style = MaterialTheme.typography.bodyMedium)
@@ -160,6 +170,8 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
                             RoomTripStore.get(context).clearAll()
                             // The restore safety copies hold full old history: they go with the data.
                             BackupManager.get(context).deleteSafetyCopies()
+                            // Discovery transcripts hold the VIN and the car's raw replies.
+                            deleteTranscripts(context.filesDir)
                             if (alsoBackups) BackupManager.get(context).deleteAll() else null
                         }
                         typed = ""

@@ -89,10 +89,13 @@ interface SampleDao {
     @Query("SELECT MAX(tMs) FROM sample WHERE tripId = :tripId")
     fun lastMs(tripId: Long): Long?
 
-    /** Newest trip first, newest sample first, so the (tripId, tMs) index lets SQLite stop at the first match. */
+    /**
+     * Newest trip first, newest sample first. A sub-select (not a join) on the channel keeps the plan on the
+     * (tripId, tMs) index walked backwards, so SQLite stops at the first match instead of sorting every sample.
+     */
     @Query(
-        "SELECT s.value FROM sample s JOIN channel c ON c.id = s.channelId " +
-            "WHERE c.`key` = 'distance_since_clear' AND s.value IS NOT NULL ORDER BY s.tripId DESC, s.tMs DESC LIMIT 1",
+        "SELECT value FROM sample WHERE channelId IN (SELECT id FROM channel WHERE `key` = 'distance_since_clear') " +
+            "AND value IS NOT NULL ORDER BY tripId DESC, tMs DESC LIMIT 1",
     )
     fun lastDistanceSinceClear(): Double?
 }

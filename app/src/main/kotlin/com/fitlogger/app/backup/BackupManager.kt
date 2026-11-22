@@ -89,7 +89,8 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
 
     /**
      * Snapshots the database with `VACUUM INTO` and saves it with its manifest as a new backup zip. Refused while a
-     * session runs (the VACUUM would block the recorder's writes). Records the snapshot time as the last backup.
+     * session runs (the VACUUM would block the recorder's writes) and when the cache filesystem has less than twice the
+     * database's size free ([BackupSpace]). Records the snapshot time as the last backup.
      */
     suspend fun backupNow(): Result<Uri> = backupLock.withLock {
         runCatching {
@@ -98,6 +99,8 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
             val created = System.currentTimeMillis()
             val tmpDir = File(ctx.cacheDir, "backup").apply { mkdirs() }
             val snapshot = File(tmpDir, BackupArchive.DB_ENTRY)
+            snapshot.delete()
+            BackupSpace.check(ctx.getDatabasePath(FitDatabase.NAME), tmpDir)
             try {
                 db().snapshotTo(snapshot)
                 val (bytes, sha) = BackupArchive.measure(snapshot)

@@ -89,4 +89,29 @@ class BackupArchiveTest {
         val (zip, _) = backup(payload, schema = 5)
         assertEquals(BackupVerdict.NewerSchema(5, 1), verdict(zip))
     }
+
+    @Test
+    fun extractionStopsJustPastTheManifestSize() {
+        val db = File(dir, "src.db").apply { writeBytes(payload) }
+        val m = BackupManifest(schemaVersion = 1, appVersion = "x", createdUtc = "2026-11-22T10:15:30Z", dbBytes = 1000, dbSha256 = "00")
+        val zip = File(dir, "big.zip")
+        zip.outputStream().use { BackupArchive.write(it, m, db) }
+        val out = File(dir, "out.db")
+        val x = BackupArchive.extract(zip, out) as BackupArchive.Extracted.Found
+        assertEquals(1001L, x.bytes)
+        assertEquals(1001L, out.length(), "never writes more than dbBytes + 1")
+        assertEquals(BackupVerdict.Truncated, BackupCheck.validate(x.manifest, x.bytes, x.sha256, 1))
+    }
+
+    @Test
+    fun databaseBeforeManifestIsNotABackup() {
+        val zip = File(dir, "order.zip")
+        ZipOutputStream(zip.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("fit.db")); z.write(payload); z.closeEntry()
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(BackupManifest(schemaVersion = 1, appVersion = "x", createdUtc = "t", dbBytes = 1, dbSha256 = "00").toJson().toByteArray())
+            z.closeEntry()
+        }
+        assertEquals(BackupArchive.Extracted.NotABackup, BackupArchive.extract(zip, File(dir, "out.db")))
+    }
 }

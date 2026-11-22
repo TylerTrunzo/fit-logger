@@ -36,7 +36,9 @@ import androidx.compose.ui.unit.sp
 import com.fitlogger.app.TripService
 import com.fitlogger.app.backup.BackupInfo
 import com.fitlogger.app.backup.BackupManager
+import com.fitlogger.app.backup.BackupSpace
 import com.fitlogger.app.backup.RestorePlan
+import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.export.ExportFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,12 +65,14 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
     var refresh by remember { mutableIntStateOf(0) }
     var backups by remember { mutableStateOf<List<BackupInfo>?>(null) }
     var lastMs by remember { mutableStateOf<Long?>(null) }
+    var dbBytes by remember { mutableStateOf<Long?>(null) }
     var working by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<RestorePlan.Ready?>(null) }
 
     LaunchedEffect(resumeTick, refresh) {
         lastMs = Prefs.lastBackupMs(context)
+        dbBytes = runCatching { withContext(Dispatchers.IO) { BackupSpace.dbBytes(context.getDatabasePath(FitDatabase.NAME)) } }.getOrNull()
         backups = try {
             withContext(Dispatchers.IO) { manager.list() }
         } catch (e: Exception) {
@@ -140,6 +144,10 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
         OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
         Text("Backups", style = MaterialTheme.typography.headlineMedium)
         Text("Last backup: " + (lastMs?.let { localTime(it) } ?: "never"))
+        Text(
+            "Database: " + (dbBytes?.let { formatMb(it) } ?: "...") +
+                " · Backups: " + (backups?.let { l -> "${formatMb(l.sumOf { it.sizeBytes })} in ${l.size}" } ?: "..."),
+        )
         Text(
             "A backup is made automatically once a day after a new trip (not while logging), and saved to ${ExportFiles.BACKUP_DIR}. " +
                 "The 7 newest and the newest of each of the last 12 months are kept.",

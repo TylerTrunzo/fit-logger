@@ -105,7 +105,8 @@ object BackupArchive {
     /**
      * Reads the backup zip [zip] as a stream, parses its manifest and copies its `fit.db` to [dbOut] while hashing it.
      * Streaming (not the central directory) so a cut-off file still yields its manifest and the bytes that are there:
-     * the caller's [BackupCheck] then reports it as truncated. A zip with a duplicated entry is refused.
+     * the caller's [BackupCheck] then reports it as truncated. A zip with a duplicated entry, or with `fit.db` before a
+     * readable manifest, is refused. At most `dbBytes + 1` bytes are written (more reads as truncated / too big).
      * [dbOut] may exist (partly written) whatever this returns. Throws [IOException] only when writing [dbOut] fails.
      */
     fun extract(zip: File, dbOut: File): Extracted {
@@ -130,7 +131,10 @@ object BackupArchive {
                         }
                         DB_ENTRY -> {
                             if (db != null) return Extracted.NotABackup
-                            db = hashCopy(zin, out, tolerateInputEnd = true)
+                            // This app writes the manifest first; its size bounds the copy (one byte past it is
+                            // enough for the check to call the file too big), so a hostile entry cannot fill the disk.
+                            val m = manifestText?.let { BackupManifest.parse(it) } ?: return Extracted.NotABackup
+                            db = hashCopy(zin, out, tolerateInputEnd = true, maxBytes = m.dbBytes.coerceAtLeast(0) + 1)
                         }
                     }
                 }
@@ -148,15 +152,20 @@ object BackupArchive {
 
     /**
      * Copies [input] to [out] (when given) while hashing. With [tolerateInputEnd] a read failure (a cut-off or damaged
-     * stream) ends the copy and the bytes so far are measured; a write failure always propagates.
+     * stream) ends the copy and the bytes so far are measured; a write failure always propagates. Stops after [maxBytes].
      */
-    private fun hashCopy(input: InputStream, out: OutputStream?, tolerateInputEnd: Boolean = false): Pair<Long, String> {
+    private fun hashCopy(
+        input: InputStream,
+        out: OutputStream?,
+        tolerateInputEnd: Boolean = false,
+        maxBytes: Long = Long.MAX_VALUE,
+    ): Pair<Long, String> {
         val md = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(64 * 1024)
         var total = 0L
-        while (true) {
+        while (total < maxBytes) {
             val n = try {
-                input.read(buf)
+                input.read(buf, 0, minOf(buf.size.toLong(), maxBytes - total).toInt())
             } catch (e: IOException) {
                 if (tolerateInputEnd) -1 else throw e
             }
