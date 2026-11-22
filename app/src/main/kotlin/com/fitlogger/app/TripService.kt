@@ -220,7 +220,8 @@ class TripService : Service() {
         var wall = newWallClock()
         val sink = RoomRecordSink(store, { wall.now() }, { ZoneId.systemDefault() }, appVersion())
         val recSink = ServiceSink(sink, s)
-        val gps = GpsSampler(this) { sink.gpsSamples(it) }
+        // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
+        val gps = GpsSampler(this, { wall.now() }) { sink.gpsSamples(it) }
         var transport: BluetoothSppTransport? = null
         var carriedStats: List<PollStat> = emptyList()
         var holdsWakeLock = false
@@ -305,6 +306,8 @@ class TripService : Service() {
             TripRecorder.run(t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm()).collect { st ->
                 if (st is RecorderStatus.Recording) {
                     if (!gpsOn) {
+                        // A new trip (or a continued one) on this connection: renew the wake lock's 10 h timeout.
+                        acquireWakeLock()
                         // GpsSampler counts itself started even when permission was missing: restart it each trip.
                         gps.stop()
                         gps.start()

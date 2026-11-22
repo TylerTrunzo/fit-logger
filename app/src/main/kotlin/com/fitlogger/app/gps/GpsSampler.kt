@@ -7,9 +7,14 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.HandlerThread
+import android.os.SystemClock
 import com.fitlogger.obd.record.Sample
 
-/** Plain-value GPS fix; [timeMs] is the fix's own time (`Location.time`, epoch ms). Absent fields are null. */
+/**
+ * Plain-value GPS fix. [timeMs] is `Location.time` (GNSS/phone epoch ms, informational only); [elapsedRealtimeNanos]
+ * is when the fix was taken on the monotonic clock (`Location.elapsedRealtimeNanos`), which is what samples are
+ * stamped from ([fixWallMs]). Absent fields are null.
+ */
 data class GpsFix(
     val timeMs: Long,
     val lat: Double,
@@ -18,7 +23,15 @@ data class GpsFix(
     val speedMps: Float?,
     val bearingDeg: Float?,
     val accuracyM: Float?,
+    val elapsedRealtimeNanos: Long,
 )
+
+/**
+ * A fix's time on the trip's wall clock: [wallNowMs] (the recorder's monotonic-corrected clock) minus the fix's age
+ * on the monotonic clock, so GPS samples line up with OBD samples whatever `Location.time` or the phone clock say.
+ */
+fun fixWallMs(wallNowMs: Long, nowElapsedNanos: Long, fixElapsedNanos: Long): Long =
+    wallNowMs - Math.round((nowElapsedNanos - fixElapsedNanos) / 1e6)
 
 /** Seam between [GpsSampler] and the platform so JVM tests can use a fake. Callbacks arrive on a background thread. */
 interface LocationSource {
@@ -64,6 +77,7 @@ class AndroidLocationSource(private val context: Context) : LocationSource {
                     speedMps = if (loc.hasSpeed()) loc.speed else null,
                     bearingDeg = if (loc.hasBearing()) loc.bearing else null,
                     accuracyM = if (loc.hasAccuracy()) loc.accuracy else null,
+                    elapsedRealtimeNanos = loc.elapsedRealtimeNanos,
                 ),
             )
         }
@@ -90,9 +104,15 @@ class AndroidLocationSource(private val context: Context) : LocationSource {
     }
 }
 
-class GpsSampler(private val source: LocationSource, private val onSamples: (List<Sample>) -> Unit) {
-    constructor(context: Context, onSamples: (List<Sample>) -> Unit) :
-        this(AndroidLocationSource(context.applicationContext), onSamples)
+/** [wallNow] is the trip's wall clock (epoch ms) and [elapsedNanos] the monotonic clock the fixes are timed on. */
+class GpsSampler(
+    private val source: LocationSource,
+    private val wallNow: () -> Long,
+    private val elapsedNanos: () -> Long,
+    private val onSamples: (List<Sample>) -> Unit,
+) {
+    constructor(context: Context, wallNow: () -> Long, onSamples: (List<Sample>) -> Unit) :
+        this(AndroidLocationSource(context.applicationContext), wallNow, SystemClock::elapsedRealtimeNanos, onSamples)
 
     private var started = false
 
@@ -101,7 +121,8 @@ class GpsSampler(private val source: LocationSource, private val onSamples: (Lis
         if (started) return
         started = true
         source.start { f ->
-            onSamples(locationToSamples(f.timeMs, f.lat, f.lon, f.altM, f.speedMps, f.bearingDeg, f.accuracyM))
+            val tMs = fixWallMs(wallNow(), elapsedNanos(), f.elapsedRealtimeNanos)
+            onSamples(locationToSamples(tMs, f.lat, f.lon, f.altM, f.speedMps, f.bearingDeg, f.accuracyM))
         }
     }
 
