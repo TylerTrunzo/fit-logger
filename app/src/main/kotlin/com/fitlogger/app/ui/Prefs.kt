@@ -46,6 +46,9 @@ object Prefs {
      */
     const val KEY_DB_DAMAGED_IN_PLACE = "db_damaged_in_place"
 
+    /** Boolean: the car Bluetooth setting was cleared because it was the adapter; the Live screen shows it once. */
+    const val KEY_CAR_BT_CLEARED_NOTICE = "car_bt_cleared_notice"
+
     /** Boolean, default true: look up each trip's weather (rounded location and date go to Open-Meteo, on Wi-Fi). */
     const val KEY_WEATHER_ON = "weather_on"
     const val DEFAULT_WEATHER_ON = true

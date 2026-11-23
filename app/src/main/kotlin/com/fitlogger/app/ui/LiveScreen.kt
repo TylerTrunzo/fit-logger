@@ -40,6 +40,7 @@ import androidx.core.content.ContextCompat
 import com.fitlogger.app.TripService
 import com.fitlogger.app.liveControls
 import com.fitlogger.app.auto.AutoStartState
+import com.fitlogger.app.auto.CAR_CLEARED_NOTICE
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.record.RecorderStatus
@@ -71,6 +72,7 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit, onOpenLearningTest: () -> Uni
     val block = remember(resumeTick, now / 5000) {
         Prefs.car(context).getString(AutoStartState.PREF_LAST_BLOCK, null)
     }
+    var carNotice by remember { mutableStateOf(Prefs.app(context).getBoolean(Prefs.KEY_CAR_BT_CLEARED_NOTICE, false)) }
     val batteryMissing = remember(resumeTick) { !batteryOk(context) }
 
     val recorder = state.recorder
@@ -81,6 +83,17 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit, onOpenLearningTest: () -> Uni
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (carNotice) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(CAR_CLEARED_NOTICE)
+                    OutlinedButton(onClick = {
+                        Prefs.app(context).edit().remove(Prefs.KEY_CAR_BT_CLEARED_NOTICE).apply()
+                        carNotice = false
+                    }) { Text("Dismiss") }
+                }
+            }
+        }
         state.liveAlert?.let { Text(it, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold) }
         Text(controls.status, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         state.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }

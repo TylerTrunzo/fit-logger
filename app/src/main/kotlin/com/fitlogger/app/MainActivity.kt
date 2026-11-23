@@ -61,6 +61,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.fitlogger.app.auto.clearCarIfAdapter
 import com.fitlogger.app.auto.registerAll
 import com.fitlogger.app.backup.scheduleBackups
 import com.fitlogger.app.weather.scheduleWeather
@@ -109,6 +110,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        clearCarIfAdapter(this) // before any receiver can act on a car address that is the adapter
         registerAll(this) // hands-free start triggers; idempotent
         scheduleBackups(this) // daily automatic backup; idempotent
         scheduleWeather(this) // daily weather backfill on Wi-Fi; idempotent

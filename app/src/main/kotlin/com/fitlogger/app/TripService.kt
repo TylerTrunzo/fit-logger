@@ -126,6 +126,7 @@ class TripService : Service() {
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL_ID, "Trip logging", NotificationManager.IMPORTANCE_LOW))
         Notifications.ensureChannels(this)
+        com.fitlogger.app.auto.clearCarIfAdapter(this) // never trust a car address that is the adapter
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         tapIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
         startNowIntent = PendingIntent.getForegroundService(

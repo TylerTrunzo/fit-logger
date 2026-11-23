@@ -22,6 +22,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.fitlogger.app.auto.carChoices
+import com.fitlogger.app.auto.clearCarIfAdapter
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,7 +112,11 @@ fun SettingsScreen(
                     selected = adapter,
                     placeholder = "Choose a device",
                     enabled = !busy,
-                    onSelect = { adapter = it; Prefs.adapter(context).edit().putString(Prefs.KEY_ADAPTER, it).apply() },
+                    onSelect = {
+                        adapter = it
+                        Prefs.adapter(context).edit().putString(Prefs.KEY_ADAPTER, it).apply()
+                        if (clearCarIfAdapter(context)) car = null
+                    },
                 )
                 if (busy) Text("Stop logging or the Honda scan before changing the adapter.", style = MaterialTheme.typography.bodyMedium)
             }
@@ -120,7 +126,7 @@ fun SettingsScreen(
         Text("Logging starts when the phone connects to this device. Leave it empty to turn that off.", style = MaterialTheme.typography.bodyMedium)
         if (bonded is Bonded.Found) {
             DevicePicker(
-                devices = bonded.devices,
+                devices = bonded.devices.filter { it.address in carChoices(bonded.devices.map { d -> d.address }, adapter) },
                 selected = car,
                 placeholder = "None",
                 noneLabel = "None",
