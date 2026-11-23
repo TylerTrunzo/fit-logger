@@ -1,6 +1,7 @@
 package com.fitlogger.app.ui
 
 import com.fitlogger.app.data.FakeTripStore
+import com.fitlogger.app.data.WeatherEntity
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -44,6 +45,20 @@ class TripContextTest {
     fun weatherLines() {
         assertEquals("19.0 °C", weatherTemperature(19.04, imperial = false))
         assertEquals("66.2 °F", weatherTemperature(19.0, imperial = true))
+    }
+
+    private fun weatherRow(status: String, temperatureC: Double? = null) = WeatherEntity(
+        tripId = 1, which = "start", provider = "Open-Meteo", api = "forecast", lat = null, lon = null, hourUtcMs = null,
+        temperatureC = temperatureC, humidityPct = null, precipitationMm = null, weatherCode = null, fetchedMs = 0,
+        status = status,
+    )
+
+    @Test
+    fun weatherLineSaysWhyThereIsNoWeather() {
+        assertEquals("Not fetched yet", weatherLine(null, imperial = false))
+        assertEquals("No location", weatherLine(weatherRow("no_location"), imperial = false))
+        assertEquals("Weather could not be fetched (will retry)", weatherLine(weatherRow("error"), imperial = false))
+        assertEquals("19.0 °C", weatherLine(weatherRow("ok", temperatureC = 19.0), imperial = false))
     }
 }
 

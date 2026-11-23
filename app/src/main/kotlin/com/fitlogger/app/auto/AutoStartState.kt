@@ -60,8 +60,8 @@ object AutoStartState {
         val external = t != Trigger.AdapterConnected && t !is Trigger.RecorderIdle
         if (external && (before.probing || before.connected) && TripService.isIdle()) policy.on(Trigger.RecorderIdle())
         // A killed scan never calls ScanEnded: a remembered scanning state with no scan in this process is stale.
-        val scanTrigger = t == Trigger.ScanStarted || t == Trigger.ScanEnded
-        if (!scanTrigger && before.scanning && !ScanService.isRunning()) policy.on(Trigger.ScanEnded)
+        val scanTrigger = t == Trigger.ScanStarted || t is Trigger.ScanEnded
+        if (!scanTrigger && before.scanning && !ScanService.isRunning()) policy.on(Trigger.ScanEnded())
         val decision = policy.on(t)
         save(ctx, prefs, before, policy.state, t)
         decision

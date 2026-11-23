@@ -126,7 +126,7 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
                     Text("Module ${progress.module}")
                     Text("${progress.done} of ${progress.total} requests in this part")
                 }
-                pauseReason(status, run)?.let { Text("Last pause: ${ScanService.pauseText(it)}") }
+                pauseReason(status, run)?.let { Text("Last pause: ${ScanServiceLogic.pauseText(it)}") }
                 info?.let { Text("Replies stored: ${it.replies}") }
             }
         }

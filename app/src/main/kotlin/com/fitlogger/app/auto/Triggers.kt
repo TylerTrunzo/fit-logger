@@ -106,15 +106,27 @@ private fun startProbe(ctx: Context, windowMs: Long, intervalMs: Long) {
         .setAction(TripService.ACTION_PROBE)
         .putExtra(TripService.EXTRA_WINDOW_MS, windowMs)
         .putExtra(TripService.EXTRA_INTERVAL_MS, intervalMs)
-    try {
+    startTripServiceOrRecord(ctx, intent)
+}
+
+/**
+ * Starts TripService in the foreground with [intent]; a refused background start is recorded with
+ * [AutoStartState.recordBlocked] (Live screen and a `note` event). Returns whether the start was accepted.
+ */
+internal fun startTripServiceOrRecord(context: Context, intent: Intent): Boolean {
+    val ctx = context.applicationContext
+    return try {
         // From the background this relies on the battery-optimization exemption (or a system exemption such as an
         // activity-transition delivery); ForegroundServiceStartNotAllowedException is an IllegalStateException.
         ContextCompat.startForegroundService(ctx, intent)
         AutoStartState.clearBlocked(ctx)
+        true
     } catch (e: IllegalStateException) {
         AutoStartState.recordBlocked(ctx, e.javaClass.simpleName + (e.message?.let { ": $it" } ?: ""))
+        false
     } catch (e: SecurityException) {
         AutoStartState.recordBlocked(ctx, e.javaClass.simpleName + (e.message?.let { ": $it" } ?: ""))
+        false
     }
 }
 

@@ -1,12 +1,14 @@
 package com.fitlogger.app.scan
 
 import com.fitlogger.app.ServiceState
+import com.fitlogger.app.auto.Trigger
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.obd.record.RecorderStatus
 import com.fitlogger.obd.scan.ScanStatus
 import com.fitlogger.obd.scan.ScanStep
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -17,8 +19,47 @@ class ScanServiceLogicTest {
     }
 
     @Test
-    fun finishedReleases() {
-        assertEquals(ScanAction.Release, ScanServiceLogic.onStatus(ScanStatus.Finished))
+    fun finishedReleasesAndProbes() {
+        assertEquals(ScanAction.ReleaseAndProbe, ScanServiceLogic.onStatus(ScanStatus.Finished))
+    }
+
+    @Test
+    fun noAnswerReleasesWithoutTripStart() {
+        val a = ScanServiceLogic.onStatus(ScanStatus.Paused("no_answer"))
+        assertEquals(ScanAction.ReleaseAndProbe, a)
+        assertNotEquals(ScanAction.ReleaseAndStartTrip, a)
+    }
+
+    @Test
+    fun everyEndButEngineOffAndMovingProbes() {
+        assertEquals(ScanAction.ReleaseAndStartTrip, ScanServiceLogic.afterEnd(ScanStatus.Paused("moving")))
+        assertEquals(ScanAction.Release, ScanServiceLogic.afterEnd(ScanStatus.Paused("engine_off")))
+        for (last in listOf(
+            ScanStatus.Finished, ScanStatus.Paused("no_answer"), ScanStatus.Paused("stopped"),
+            ScanStatus.Progress(ScanStep.ENGINE, "0E", 200, 66_560), // stopped by the owner or failed mid-run
+            null, // stopped or failed before any status
+        )) {
+            assertEquals(ScanAction.ReleaseAndProbe, ScanServiceLogic.afterEnd(last), "$last")
+        }
+    }
+
+    @Test
+    fun scanEndedTriggerProbesOnlyForARunThatStartedAndIsCurrent() {
+        assertEquals(Trigger.ScanEnded(probe = true), ScanServiceLogic.scanEndedTrigger(started = true, current = true, last = ScanStatus.Finished))
+        assertEquals(Trigger.ScanEnded(probe = true), ScanServiceLogic.scanEndedTrigger(started = true, current = true, last = null))
+        assertEquals(Trigger.ScanEnded(probe = false), ScanServiceLogic.scanEndedTrigger(started = true, current = true, last = ScanStatus.Paused("engine_off")))
+        // moving starts trip logging itself
+        assertEquals(Trigger.ScanEnded(probe = false), ScanServiceLogic.scanEndedTrigger(started = true, current = true, last = ScanStatus.Paused("moving")))
+        assertEquals(Trigger.ScanEnded(probe = false), ScanServiceLogic.scanEndedTrigger(started = true, current = false, last = ScanStatus.Finished))
+        // refused before the scan ran (capture running, no adapter)
+        assertEquals(Trigger.ScanEnded(probe = false), ScanServiceLogic.scanEndedTrigger(started = false, current = true, last = null))
+    }
+
+    @Test
+    fun pauseTexts() {
+        assertEquals("The car stopped answering for a moment — tap Resume scan", ScanServiceLogic.pauseText("no_answer"))
+        assertEquals("the car moved", ScanServiceLogic.pauseText("moving"))
+        assertEquals("the engine is not running", ScanServiceLogic.pauseText("engine_off"))
     }
 
     @Test

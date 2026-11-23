@@ -36,7 +36,8 @@ fun weatherCodeText(code: Int): String? = when (code) {
 
 /** One line for a trip's start or end weather row: the values, or why there are none. */
 fun weatherLine(row: WeatherEntity?, imperial: Boolean): String = when {
-    row == null || row.status == "error" -> "Not fetched yet"
+    row == null -> "Not fetched yet"
+    row.status == "error" -> "Weather could not be fetched (will retry)"
     row.status == "no_location" -> "No location"
     else -> listOfNotNull(
         row.temperatureC?.let { weatherTemperature(it, imperial) },

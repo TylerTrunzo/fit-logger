@@ -239,7 +239,7 @@ class AutoStartPolicyTest {
             assertEquals(Decision.Ignore, policy.on(t), "$t while scanning")
         }
         assertFalse(policy.state.probing)
-        policy.on(Trigger.ScanEnded)
+        policy.on(Trigger.ScanEnded())
         assertFalse(policy.state.scanning)
         assertEquals(Decision.Probe(minutes(15), 20_000), policy.on(Trigger.InVehicleEnter))
     }
@@ -249,5 +249,47 @@ class AutoStartPolicyTest {
         policy.on(Trigger.ScanStarted)
         policy.on(Trigger.Boot)
         assertFalse(policy.state.scanning)
+    }
+
+    @Test
+    fun scanEndedClearsQuietHourAndBackoff() {
+        // The scan's own stop of TripService ends a connected session without a trip: that must not cost anything.
+        policy.on(Trigger.RecorderIdle(connected = true, hadTrip = false))
+        policy.on(Trigger.RecorderIdle(connected = true, hadTrip = false))
+        assertEquals(2, policy.state.backoffStep)
+        policy.on(Trigger.ScanStarted)
+        assertEquals(Decision.Ignore, policy.on(Trigger.ScanEnded()))
+        assertEquals(null, policy.state.periodicNotBeforeMs)
+        assertEquals(0, policy.state.backoffStep)
+        assertEquals(Decision.SingleAttempt, policy.on(Trigger.Periodic))
+    }
+
+    @Test
+    fun scanEndedClearsQuietHourAfterTrip() {
+        policy.on(Trigger.RecorderIdle(connected = true, hadTrip = true))
+        policy.on(Trigger.ScanStarted)
+        policy.on(Trigger.ScanEnded())
+        assertEquals(null, policy.state.periodicNotBeforeMs)
+        assertEquals(Decision.SingleAttempt, policy.on(Trigger.Periodic))
+    }
+
+    @Test
+    fun scanEndedWithProbeProbes() {
+        policy.on(Trigger.ScanStarted)
+        assertEquals(Decision.Probe(minutes(15), 20_000), policy.on(Trigger.ScanEnded(probe = true)))
+        assertFalse(policy.state.scanning)
+        assertTrue(policy.state.probing)
+        assertEquals(now, policy.state.lastAttemptMs)
+    }
+
+    @Test
+    fun scanEndedWithProbeWhilePausedDoesNotProbe() {
+        policy.on(Trigger.RecorderIdle(connected = true, hadTrip = true))
+        policy.on(Trigger.Pause)
+        policy.on(Trigger.ScanStarted)
+        assertEquals(Decision.Ignore, policy.on(Trigger.ScanEnded(probe = true)))
+        assertFalse(policy.state.probing)
+        assertFalse(policy.state.scanning)
+        assertEquals(null, policy.state.periodicNotBeforeMs)
     }
 }

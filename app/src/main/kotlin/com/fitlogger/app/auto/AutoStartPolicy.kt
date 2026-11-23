@@ -24,7 +24,11 @@ sealed interface Trigger {
     data object NotCharging : Trigger
     /** A scan owns the adapter: no trip start may be asked for. */
     data object ScanStarted : Trigger
-    data object ScanEnded : Trigger
+    /**
+     * The scan let go of the adapter. It clears the quiet hour and the back-off (the scan's own stop of TripService
+     * must not cost either); [probe] asks for a normal probe so a running engine is logged.
+     */
+    data class ScanEnded(val probe: Boolean = false) : Trigger
 }
 
 /** What to tell TripService. [Probe] → `ACTION_PROBE`; [SingleAttempt] → `ACTION_PROBE` with windowMs 0. */
@@ -72,7 +76,8 @@ data class AutoState(
  * - Leaving the vehicle / the car's Bluetooth disconnecting while connected → [Decision.EndWatch].
  * - [Trigger.ChargingStarted] off Wi-Fi → [Decision.Probe], once per plug-in (until [Trigger.NotCharging]); on Wi-Fi,
  *   paused or scanning → ignored.
- * - [Trigger.ScanStarted] ignores every external trigger until [Trigger.ScanEnded] or [Trigger.Boot].
+ * - [Trigger.ScanStarted] ignores every external trigger until [Trigger.ScanEnded] or [Trigger.Boot]. ScanEnded
+ *   clears the quiet hour and the back-off; with `probe` (and not paused) → [Decision.Probe].
  * - [Trigger.Pause] pauses: every trigger is ignored until [Trigger.Resume], leaving the vehicle, the car's Bluetooth
  *   disconnecting, or 4 h passing (a pause lasts "until the next trip"). The trigger that ends a pause by leaving is
  *   itself ignored; a trigger arriving after the 4 h is handled normally.
@@ -91,7 +96,7 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
             is Trigger.RecorderIdle -> s = idle(s.copy(connected = false, probing = false), t, now)
             Trigger.Boot -> s = s.copy(connected = false, probing = false, scanning = false)
             Trigger.ScanStarted -> s = s.copy(scanning = true, probing = false)
-            Trigger.ScanEnded -> s = s.copy(scanning = false)
+            is Trigger.ScanEnded -> s = s.copy(scanning = false, periodicNotBeforeMs = null, backoffStep = 0)
             Trigger.NotCharging -> s = s.copy(chargingHandled = false)
             else -> Unit
         }
@@ -119,7 +124,7 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
             return (if (ends) s.copy(paused = false, pausedAtMs = null) else s) to Decision.Ignore
         }
         val internal = t is Trigger.RecorderIdle || t == Trigger.AdapterConnected || t == Trigger.Boot ||
-            t == Trigger.NotCharging || t == Trigger.ScanStarted || t == Trigger.ScanEnded
+            t == Trigger.NotCharging || t == Trigger.ScanStarted || t is Trigger.ScanEnded
         if (s.scanning && !internal) return s to Decision.Ignore
         return when (t) {
             Trigger.InVehicleEnter, Trigger.CarBtConnected ->
@@ -147,6 +152,12 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
                 } else {
                     s.copy(chargingHandled = true, probing = true, lastAttemptMs = now) to
                         Decision.Probe(PROBE_WINDOW_MS, PROBE_INTERVAL_MS)
+                }
+            is Trigger.ScanEnded ->
+                if (t.probe) {
+                    s.copy(probing = true, lastAttemptMs = now) to Decision.Probe(PROBE_WINDOW_MS, PROBE_INTERVAL_MS)
+                } else {
+                    s to Decision.Ignore
                 }
             else -> s to Decision.Ignore
         }

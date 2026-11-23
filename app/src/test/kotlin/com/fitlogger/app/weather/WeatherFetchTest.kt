@@ -132,6 +132,17 @@ class WeatherFetchTest {
         assertTrue(store.weather.isEmpty())
     }
 
+    @Test fun http408And429StoreNothingAndSignalRetry() {
+        for (code in listOf(408, 429)) {
+            closedTrip()
+            failure = WeatherHttpException(code)
+            val f = fetch()
+            f.runOnce()
+            assertTrue(f.failed >= 1, "HTTP $code is transient")
+            assertTrue(store.weather.isEmpty(), "HTTP $code stores nothing")
+        }
+    }
+
     @Test fun ioErrorSignalsRetry() {
         closedTrip()
         failure = java.net.SocketTimeoutException("timeout")

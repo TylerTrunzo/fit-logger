@@ -14,13 +14,14 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
-import androidx.core.content.ContextCompat
 import com.fitlogger.app.BluetoothSppTransport
 import com.fitlogger.app.CaptureService
 import com.fitlogger.app.MainActivity
 import com.fitlogger.app.TripService
 import com.fitlogger.app.auto.AutoStartState
 import com.fitlogger.app.auto.Trigger
+import com.fitlogger.app.auto.handleTrigger
+import com.fitlogger.app.auto.startTripServiceOrRecord
 import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.ScanDao
@@ -59,7 +60,9 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Every end (finished, paused, stopped, failed) writes `scan_stopped`, sets the run's status, tells the policy
  * [Trigger.ScanEnded] and releases the link and the wake lock. A pause because the car moved also starts TripService,
- * so the drive is recorded. Commands arrive on the main thread; all database and Bluetooth work runs on [Dispatchers.IO].
+ * so the drive is recorded; any other end but `engine_off` asks TripService for a normal probe
+ * ([ScanServiceLogic.afterEnd]), so a running engine is logged. A refused start is recorded like other refused starts.
+ * Commands arrive on the main thread; all database and Bluetooth work runs on [Dispatchers.IO].
  */
 class ScanService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -143,6 +146,7 @@ class ScanService : Service() {
         var error: String? = null
         var transport: BluetoothSppTransport? = null
         var transcript: JsonlTranscriptSink? = null
+        var started = false
         try {
             // A stopped run may still be unwinding (BluetoothSocket.connect is not cancellable); never overlap it.
             previous?.join()
@@ -155,6 +159,7 @@ class ScanService : Service() {
             }
             // The policy's scanning flag is set only once the scan really runs; every end clears it ([finish]).
             runCatching { AutoStartState.apply(applicationContext, Trigger.ScanStarted) }
+            started = true
             val d = FitDatabase.get(applicationContext).scans()
             dao = d
             val (id, resumed) = openRun(d, address)
@@ -178,13 +183,17 @@ class ScanService : Service() {
             transcript?.let { note(it, "error: $error") }
             setError(run, "Scan ended: $error")
         } finally {
-            withContext(NonCancellable) { finish(run, dao, runId, last, error, transport, transcript) }
+            withContext(NonCancellable) { finish(run, started, dao, runId, last, error, transport, transcript) }
         }
     }
 
-    /** Records how the run ended, releases everything and hands a moving car to trip logging. */
+    /**
+     * Records how the run ended, releases everything and hands the car back to trip logging: a start for a moving car,
+     * a probe for any other end but `engine_off`. [started] is true once the policy was told [Trigger.ScanStarted].
+     */
     private fun finish(
         run: Long,
+        started: Boolean,
         dao: ScanDao?,
         runId: Long?,
         last: ScanStatus?,
@@ -205,9 +214,10 @@ class ScanService : Service() {
         }
         releaseWakeLock()
         if (current) _running.value = false
-        runCatching { AutoStartState.apply(applicationContext, Trigger.ScanEnded) }
-        val action = last?.let(ScanServiceLogic::onStatus)
-        if (current && action == ScanAction.ReleaseAndStartTrip) startTrip()
+        // Clears the scanning flag, the quiet hour and the back-off; for a probe it starts TripService (or records why not).
+        runCatching { handleTrigger(applicationContext, ScanServiceLogic.scanEndedTrigger(started, current, last)) }
+            .onFailure { Log.w(TAG, "could not hand the end of the scan to the auto-start policy", it) }
+        if (current && ScanServiceLogic.afterEnd(last) == ScanAction.ReleaseAndStartTrip) startTrip()
         if (current) {
             showFinalNotification(endText(last, error))
             stopSelf(runStartId)
@@ -279,8 +289,11 @@ class ScanService : Service() {
 
     /** The car moved: TripService records the drive (its own probe finds the adapter once this link is closed). */
     private fun startTrip() {
+        // A refused background start is recorded (Live screen, `note` event) like other refused starts.
         runCatching {
-            ContextCompat.startForegroundService(this, Intent(this, TripService::class.java).setAction(TripService.ACTION_START_NOW))
+            if (!startTripServiceOrRecord(this, Intent(this, TripService::class.java).setAction(TripService.ACTION_START_NOW))) {
+                Log.w(TAG, "trip logging was not allowed to start after the scan paused")
+            }
         }.onFailure { Log.w(TAG, "could not start trip logging after the scan paused", it) }
     }
 
@@ -320,7 +333,7 @@ class ScanService : Service() {
 
     private fun endText(last: ScanStatus?, error: String?): String = when {
         last == ScanStatus.Finished -> "Honda scan finished"
-        last is ScanStatus.Paused -> "Honda scan paused: ${pauseText(last.reason)}"
+        last is ScanStatus.Paused -> "Honda scan paused: ${ScanServiceLogic.pauseText(last.reason)}"
         error != null -> "Honda scan ended: $error"
         else -> _lastError.value?.let { "Honda scan not started: $it" } ?: "Honda scan stopped"
     }
@@ -412,12 +425,5 @@ class ScanService : Service() {
         }
 
         fun progressText(p: ScanStatus.Progress): String = "${stepText(p.step)}, module ${p.module}, ${p.done} of ${p.total}"
-
-        fun pauseText(reason: String): String = when (reason) {
-            ScanServiceLogic.MOVING -> "the car moved"
-            "engine_off" -> "the engine is not running"
-            ScanServiceLogic.STOPPED -> "stopped"
-            else -> reason
-        }
     }
 }

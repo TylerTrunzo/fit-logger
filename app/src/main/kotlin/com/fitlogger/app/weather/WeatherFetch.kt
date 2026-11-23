@@ -11,7 +11,7 @@ import java.net.URL
 import java.time.Instant
 import java.time.ZoneOffset
 
-/** A non-200 answer from the weather host. 4xx will not clear by itself; 5xx may. */
+/** A non-200 answer from the weather host. 4xx will not clear by itself, except 408 and 429; 5xx may. */
 class WeatherHttpException(val code: Int) : IOException("HTTP $code")
 
 /** The response had no usable data for the wanted hour: asking again will not help. */
@@ -49,14 +49,17 @@ private const val BATCH = 50
 private const val RETRY_ERRORS_AFTER_MS = 7L * 86_400_000L
 private const val PROVIDER = "Open-Meteo"
 
+/** Request timeout and too many requests: they clear by themselves, so they are retried like 5xx. */
+private val TRANSIENT_4XX = setOf(408, 429)
+
 /**
  * Fills in weather for closed trips that have none: the hour of the trip's start at its first GPS fix, and the hour
  * of its end at its last. Only rounded coordinates and a date leave the phone ([OpenMeteo.url]). Blocking.
  *
- * A trip with no GPS fix gets `no_location` rows and is not retried. A failure that will not clear (HTTP 4xx, or no
- * data for the wanted hour) stores `error` rows, which make the trip eligible again only after 7 days. A transient
- * failure (IOException, HTTP 5xx) stores nothing and is counted in [failed] so the caller can retry. No failure stops
- * the other trips.
+ * A trip with no GPS fix gets `no_location` rows and is not retried. A failure that will not clear (HTTP 4xx other
+ * than 408 and 429, or no data for the wanted hour) stores `error` rows, which make the trip eligible again only after
+ * 7 days. A transient failure (IOException, HTTP 5xx, 408 or 429) stores nothing and is counted in [failed] so the
+ * caller can retry. No failure stops the other trips.
  */
 class WeatherFetch(
     private val store: TripStore,
@@ -91,7 +94,8 @@ class WeatherFetch(
         return done
     }
 
-    private fun isPermanent(e: Exception) = e is NoDataException || (e is WeatherHttpException && e.code in 400..499)
+    private fun isPermanent(e: Exception) =
+        e is NoDataException || (e is WeatherHttpException && e.code in 400..499 && e.code !in TRANSIENT_4XX)
 
     /** Marks both ends `error` (with the rounded fix when there is one) so the trip is not asked for again for a week. */
     private fun storeError(id: Long) {
