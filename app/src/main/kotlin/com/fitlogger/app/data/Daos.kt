@@ -203,6 +203,11 @@ interface ScanDao {
     @Query("SELECT * FROM scan_run WHERE id = :runId")
     fun run(runId: Long): ScanRunEntity?
 
+    /**
+     * Every run, newest first (a handful of rows). Which run of a kind is shown or resumed is chosen from these by
+     * [com.fitlogger.app.scan.ScanServiceLogic.latestOfKind] and [com.fitlogger.app.scan.ScanServiceLogic.runToResume],
+     * so a null `kind` (a run from before v0.4.0) reads as the standard scan in one place.
+     */
     @Query("SELECT * FROM scan_run ORDER BY startedMs DESC, id DESC")
     fun runs(): List<ScanRunEntity>
 
@@ -218,10 +223,6 @@ interface ScanDao {
     /** Fills the VIN decoded from the stored engine reply. */
     @Query("UPDATE scan_run SET vin = :vin WHERE id = :runId")
     fun setVin(runId: Long, vin: String)
-
-    /** The newest run, or null. */
-    @Query("SELECT * FROM scan_run ORDER BY startedMs DESC, id DESC LIMIT 1")
-    fun latestRun(): ScanRunEntity?
 
     /** Changes a run's status in place (unlike [updateRun], which replaces the row). */
     @Query("UPDATE scan_run SET status = :status, pauseReason = :pauseReason, finishedMs = :finishedMs WHERE id = :runId")

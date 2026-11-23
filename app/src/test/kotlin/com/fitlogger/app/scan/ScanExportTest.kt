@@ -2,6 +2,7 @@ package com.fitlogger.app.scan
 
 import com.fitlogger.app.data.ScanReplyEntity
 import com.fitlogger.app.data.ScanRunEntity
+import com.fitlogger.obd.scan.ScanKind
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -20,9 +21,9 @@ import java.util.zip.ZipInputStream
 class ScanExportTest {
     private val started = Instant.parse("2026-11-20T10:00:00Z").toEpochMilli()
 
-    private fun run(status: String = "done", pause: String? = null, vin: String? = null) = ScanRunEntity(
+    private fun run(status: String = "done", pause: String? = null, vin: String? = null, kind: String? = null) = ScanRunEntity(
         id = 7, startedMs = started, finishedMs = started + 3_600_000, appVersion = "0.3.0", adapterId = "00:04:3E:AA:BB:CC",
-        vin = vin, status = status, pauseReason = pause,
+        vin = vin, status = status, pauseReason = pause, kind = kind,
     )
 
     private var nextId = 1L
@@ -144,6 +145,50 @@ class ScanExportTest {
         assertEquals(120_000L, r.replies)
         assertEquals(0L, r.answers)
         assertTrue(pulled >= 240_000) // one pass for replies, one for answers
+    }
+
+    @Test
+    fun exportReadmeNamesClusterScan() {
+        val cluster = listOf(
+            reply("60", 0x22, "0000", "220000", "18DAF160037F2231\r\r>", "negative", 0x31),
+            reply("60", 0x22, "0001", "220001", "18DAF16005620001AABB\r\r>", "positive"),
+            reply("60", 0x22, "F190", "22F190", "18DAF160037F2231\r\r>", "negative", 0x31),
+        )
+        val z = zipOf(Source(run(status = "paused", pause = "engine_off", kind = "cluster_full")) { cluster.asSequence() }, null)
+        val readme = text(z, "README.md")
+        assertTrue(readme.startsWith("# Fit Logger full cluster scan (odometer search)"), readme.lineSequence().first())
+        assertTrue("instrument cluster (module 60, answering as 18DAF160)" in readme)
+        assertTrue("every identifier from 0000 to FFFF" in readme)
+        assertTrue("Only service 22 (read data by identifier) was used." in readme)
+        assertTrue("- The instrument cluster (module 60): 3 of 65536 identifiers asked." in readme)
+        assertTrue("not finished" in readme.lowercase())
+        assertTrue("the engine stopped" in readme)
+        // none of the standard scan's steps
+        assertFalse("Step 1, finding modules" in readme)
+        assertFalse("Step 2, the engine ECU" in readme)
+        // the cluster's answers are listed the same way
+        assertEquals(listOf("0001"), text(z, "scan_answers.csv").split("\r\n").filter { it.isNotEmpty() }.drop(1).map { it.split(",")[3] })
+        assertEquals(4, text(z, "scan_replies.csv").split("\r\n").filter { it.isNotEmpty() }.size)
+
+        // a run from v0.3.0 (kind null) and a new standard one stay the standard scan
+        for (k in listOf(null, "standard")) {
+            val std = text(zipOf(Source(run(kind = k)) { rows().asSequence() }, null), "README.md")
+            assertTrue(std.startsWith("# Fit Logger Honda scan\n"), "kind $k")
+            assertTrue("Step 1, finding modules" in std, "kind $k")
+            assertFalse("cluster scan" in std, "kind $k")
+        }
+    }
+
+    @Test
+    fun clusterFileNameDiffersFromTheStandardOne() {
+        val zone = ZoneId.of("Europe/Belgrade")
+        val day = Instant.parse("2026-11-20T10:00:00Z").toEpochMilli()
+        assertEquals("honda-cluster-scan-2026-11-20.zip", ScanExport.fileName(day, zone, setOf("honda-scan-2026-11-20.zip"), ScanKind.CLUSTER_FULL))
+        assertEquals(
+            "honda-cluster-scan-2026-11-20-2.zip",
+            ScanExport.fileName(day, zone, setOf("honda-cluster-scan-2026-11-20.zip"), ScanKind.CLUSTER_FULL),
+        )
+        assertEquals("honda-scan-2026-11-20.zip", ScanExport.fileName(day, zone, emptySet(), ScanKind.STANDARD))
     }
 
     @Test

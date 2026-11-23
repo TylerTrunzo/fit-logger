@@ -64,7 +64,9 @@ sealed interface ScanStatus {
 }
 
 /**
- * The resumable, read-only Honda scan. Every command goes through an [ElmSession] with the scan guard profile.
+ * The resumable, read-only Honda scan. A [ScanKind.STANDARD] run asks discovery, the engine and the other modules; a
+ * [ScanKind.CLUSTER_FULL] run asks only [ScanPlanSource.moduleFull] of the cluster. Every command goes through an
+ * [ElmSession] with the scan guard profile.
  * It runs only while the engine ECU reports RPM > 0 and speed 0, checked before the first request and every
  * [CHECK_EVERY_MS]; otherwise it stores what it has, emits [ScanStatus.Paused] and sends nothing more. Requests
  * already in [ScanSink.done] are skipped, so a later run continues where the last one stopped. The caller owns
@@ -109,10 +111,14 @@ object ScanRunner {
         transcript: TranscriptSink,
         clock: () -> Long,
         plan: ScanPlanSource = ScanPlan,
+        kind: ScanKind = ScanKind.STANDARD,
     ): Flow<ScanStatus> = flow {
         val scan = Scan(ElmSession(transport, transcript, clock, GuardProfile.SCAN), sink, clock, this)
         try {
-            scan.execute(plan)
+            when (kind) {
+                ScanKind.STANDARD -> scan.execute(plan)
+                ScanKind.CLUSTER_FULL -> scan.executeCluster(plan)
+            }
         } finally {
             // Also on cancellation (the owner stopped) or a lost link: keep what was asked so far. Non-suspending.
             runCatching { scan.flush() }
@@ -155,9 +161,7 @@ object ScanRunner {
         private var lastCheck = 0L
 
         suspend fun execute(plan: ScanPlanSource) {
-            session.command("ATZ", RESET_TIMEOUT_MS)
-            INIT.forEach { session.command(it) }
-            if (!parked()) return
+            if (!start()) return
 
             if (!sweep(plan.discovery())) return
             if (!sweep(plan.engineBase())) return
@@ -175,6 +179,21 @@ object ScanRunner {
             for (m in modules) if (!sweep(plan.moduleSmart(m))) return
             flush()
             out.emit(ScanStatus.Finished)
+        }
+
+        /** The full cluster sweep: the same start, precondition checks, pausing, batching and resume. */
+        suspend fun executeCluster(plan: ScanPlanSource) {
+            if (!start()) return
+            if (!sweep(plan.moduleFull(ScanPlan.CLUSTER))) return
+            flush()
+            out.emit(ScanStatus.Finished)
+        }
+
+        /** Resets and sets up the adapter, then checks the car is parked with the engine running. */
+        private suspend fun start(): Boolean {
+            session.command("ATZ", RESET_TIMEOUT_MS)
+            INIT.forEach { session.command(it) }
+            return parked()
         }
 
         fun flush() {

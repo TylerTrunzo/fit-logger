@@ -4,6 +4,7 @@ import com.fitlogger.app.ServiceState
 import com.fitlogger.app.auto.Trigger
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.obd.record.RecorderStatus
+import com.fitlogger.obd.scan.ScanKind
 import com.fitlogger.obd.scan.ScanStatus
 
 /** What [ScanService] does after a runner status. */
@@ -104,4 +105,19 @@ object ScanServiceLogic {
      * caller only asks while no scan runs), so it is resumed too.
      */
     fun resumable(latest: ScanRunEntity?): Boolean = latest != null && latest.status != DONE
+
+    /** Newest first, as `scan_run` is listed: latest start, then the higher id. */
+    private val NEWEST_FIRST = compareByDescending<ScanRunEntity> { it.startedMs }.thenByDescending { it.id }
+
+    /** The newest run of [kind] in [runs] (any order), finished or not; a null `kind` is [ScanKind.STANDARD]. */
+    fun latestOfKind(runs: List<ScanRunEntity>, kind: ScanKind): ScanRunEntity? =
+        runs.filter { ScanKind.of(it.kind) == kind }.minWithOrNull(NEWEST_FIRST)
+
+    /**
+     * The run a start of [kind] resumes: the newest [resumable] run of that kind in [runs] (any order), or null for a
+     * new run. A run of the other kind is never resumed, so the owner's finished v0.3.0 scan (kind null) stays a
+     * finished standard scan.
+     */
+    fun runToResume(runs: List<ScanRunEntity>, kind: ScanKind): ScanRunEntity? =
+        runs.filter { ScanKind.of(it.kind) == kind && resumable(it) }.minWithOrNull(NEWEST_FIRST)
 }

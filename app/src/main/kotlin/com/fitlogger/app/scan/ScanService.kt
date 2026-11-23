@@ -31,6 +31,8 @@ import com.fitlogger.obd.Dir
 import com.fitlogger.obd.JsonlTranscriptSink
 import com.fitlogger.obd.TranscriptEntry
 import com.fitlogger.obd.record.TripEvent
+import com.fitlogger.obd.scan.ScanKind
+import com.fitlogger.obd.scan.ScanPlan
 import com.fitlogger.obd.scan.ScanRunner
 import com.fitlogger.obd.scan.ScanStatus
 import com.fitlogger.obd.scan.ScanStep
@@ -53,10 +55,12 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Foreground service that runs the Honda scan ([ScanRunner]) against the chosen adapter and stores it through
- * [RoomScanSink]. It owns the Bluetooth link while it runs and is exclusive with trip logging and the diagnostic
- * capture: a running capture refuses it, and a TripService session (probing, waiting or recording) is stopped first;
- * while it runs [isRunning] makes TripService refuse to start and the auto-start policy is told [Trigger.ScanStarted].
+ * Foreground service that runs the Honda scan ([ScanRunner]) of the [ScanKind] named by [EXTRA_KIND] (the standard
+ * scan or the full cluster scan) against the chosen adapter and stores it through [RoomScanSink]. Each kind keeps its
+ * own runs: a start resumes the latest unfinished run of its kind. It owns the Bluetooth link while it runs and is
+ * exclusive with trip logging and the diagnostic capture: a running capture refuses it, and a TripService session
+ * (probing, waiting or recording) is stopped first; while it runs [isRunning] makes TripService refuse to start and the
+ * auto-start policy is told [Trigger.ScanStarted].
  *
  * Every end (finished, paused, stopped, failed) writes `scan_stopped`, sets the run's status, tells the policy
  * [Trigger.ScanEnded] and releases the link and the wake lock. A pause because the car moved also starts TripService,
@@ -82,16 +86,22 @@ class ScanService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                if (!enterForeground()) return failStart(startId, "Could not start the scan service in the foreground.")
-                runStartId = startId
+                val kind = ScanKind.of(intent.getStringExtra(EXTRA_KIND))
                 val previous = job
-                if (previous?.isActive == true && !stopRequested) return START_NOT_STICKY // duplicate START
+                val duplicate = previous?.isActive == true && !stopRequested
+                if (!enterForeground(if (duplicate) _kind.value else kind)) {
+                    return failStart(startId, "Could not start the scan service in the foreground.", kind)
+                }
+                runStartId = startId
+                // A START while a run is going (of either kind) changes nothing: the screen offers Stop meanwhile.
+                if (duplicate) return START_NOT_STICKY
                 stopRequested = false
                 val run = nextRun.incrementAndGet()
                 // From here TripService refuses to start (it checks on the main thread too).
+                _kind.value = kind
                 _running.value = true
                 _lastError.value = null
-                job = scope.launch { session(run, previous) }
+                job = scope.launch { session(run, previous, kind) }
             }
             ACTION_STOP -> {
                 stopRequested = true
@@ -107,10 +117,10 @@ class ScanService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun enterForeground(): Boolean = try {
+    private fun enterForeground(kind: ScanKind): Boolean = try {
         startForeground(
             NOTIFICATION_ID,
-            buildNotification("Honda scan — connecting", ongoing = true),
+            buildNotification("${kindText(kind)} — connecting", ongoing = true),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
         )
         true
@@ -123,8 +133,9 @@ class ScanService : Service() {
         false
     }
 
-    private fun failStart(startId: Int, reason: String): Int {
+    private fun failStart(startId: Int, reason: String, kind: ScanKind): Int {
         if (job?.isActive == true) return START_NOT_STICKY // a scan is running; do not disturb it
+        _kind.value = kind // the screen shows the reason under the scan that was asked for
         _lastError.value = reason
         // startForegroundService promised a startForeground call: make it if allowed, tolerate failure.
         try {
@@ -139,7 +150,7 @@ class ScanService : Service() {
 
     // ---- session (IO) ----
 
-    private suspend fun session(run: Long, previous: Job?) {
+    private suspend fun session(run: Long, previous: Job?, kind: ScanKind) {
         var dao: ScanDao? = null
         var runId: Long? = null
         var last: ScanStatus? = null
@@ -150,7 +161,7 @@ class ScanService : Service() {
         try {
             // A stopped run may still be unwinding (BluetoothSocket.connect is not cancellable); never overlap it.
             previous?.join()
-            publish(run, null)
+            publish(run, null, kind)
             checkAdapterFree()?.let { setError(run, it); return }
             val (address, why) = adapterAddressOrRefusal()
             if (address == null) {
@@ -162,19 +173,19 @@ class ScanService : Service() {
             started = true
             val d = FitDatabase.get(applicationContext).scans()
             dao = d
-            val (id, resumed) = openRun(d, address)
+            val (id, resumed) = openRun(d, address, kind)
             runId = id
-            writeEvent(SCAN_STARTED, if (resumed) "run $id resumed" else "run $id")
+            writeEvent(SCAN_STARTED, startedDetail(id, kind, resumed))
             acquireWakeLock()
             // Appends on resume, so one run keeps one transcript.
             val tr = JsonlTranscriptSink(File(filesDir, "scans/$id.jsonl").apply { parentFile?.mkdirs() }, clock = clock)
             transcript = tr
-            note(tr, "app ${appVersion()} scan run $id ${if (resumed) "resuming" else "starting"}")
+            note(tr, "app ${appVersion()} ${kind.dbName} scan run $id ${if (resumed) "resuming" else "starting"}")
             val t = connect(address) { note(tr, "connect attempt failed: $it") }
             transport = t
-            ScanRunner.run(t, RoomScanSink(d, id), tr, clock).collect { st ->
+            ScanRunner.run(t, RoomScanSink(d, id), tr, clock, ScanPlan, kind).collect { st ->
                 last = st
-                publish(run, st)
+                publish(run, st, kind)
             }
         } catch (e: CancellationException) {
             throw e
@@ -183,7 +194,7 @@ class ScanService : Service() {
             transcript?.let { note(it, "error: $error") }
             setError(run, "Scan ended: $error")
         } finally {
-            withContext(NonCancellable) { finish(run, started, dao, runId, last, error, transport, transcript) }
+            withContext(NonCancellable) { finish(run, kind, started, dao, runId, last, error, transport, transcript) }
         }
     }
 
@@ -193,6 +204,7 @@ class ScanService : Service() {
      */
     private fun finish(
         run: Long,
+        kind: ScanKind,
         started: Boolean,
         dao: ScanDao?,
         runId: Long?,
@@ -210,7 +222,7 @@ class ScanService : Service() {
                 .onFailure { Log.e(TAG, "could not store the end of scan run $runId", it) }
             writeEvent(SCAN_STOPPED, end.eventDetail)
             // The screen shows why it stopped; the runner never emits a stop (the flow was cancelled).
-            if (end.status == ScanServiceLogic.STOPPED) publish(run, ScanStatus.Paused(ScanServiceLogic.STOPPED))
+            if (end.status == ScanServiceLogic.STOPPED) publish(run, ScanStatus.Paused(ScanServiceLogic.STOPPED), kind)
         }
         releaseWakeLock()
         if (current) _running.value = false
@@ -219,7 +231,7 @@ class ScanService : Service() {
             .onFailure { Log.w(TAG, "could not hand the end of the scan to the auto-start policy", it) }
         if (current && ScanServiceLogic.afterEnd(last) == ScanAction.ReleaseAndStartTrip) startTrip()
         if (current) {
-            showFinalNotification(endText(last, error))
+            showFinalNotification(endText(kind, last, error))
             stopSelf(runStartId)
         }
     }
@@ -254,17 +266,19 @@ class ScanService : Service() {
         return address to null
     }
 
-    /** Resumes the latest unfinished run, or starts a new one. Returns its id and whether it was resumed. */
-    private fun openRun(dao: ScanDao, address: String): Pair<Long, Boolean> {
-        val latest = dao.latestRun()
-        if (latest != null && ScanServiceLogic.resumable(latest)) {
-            dao.setRunStatus(latest.id, ScanServiceLogic.RUNNING, null, null)
-            return latest.id to true
+    /**
+     * Resumes the latest unfinished run of [kind], or starts a new one of that kind. Returns its id and whether it was
+     * resumed.
+     */
+    private fun openRun(dao: ScanDao, address: String, kind: ScanKind): Pair<Long, Boolean> {
+        ScanServiceLogic.runToResume(dao.runs(), kind)?.let {
+            dao.setRunStatus(it.id, ScanServiceLogic.RUNNING, null, null)
+            return it.id to true
         }
         val id = dao.insertRun(
             ScanRunEntity(
                 startedMs = clock(), finishedMs = null, appVersion = appVersion(), adapterId = address, vin = null,
-                status = ScanServiceLogic.RUNNING, pauseReason = null,
+                status = ScanServiceLogic.RUNNING, pauseReason = null, kind = kind.dbName,
             ),
         )
         return id to false
@@ -315,14 +329,14 @@ class ScanService : Service() {
 
     // ---- status and notification ----
 
-    private fun publish(run: Long, st: ScanStatus?) {
+    private fun publish(run: Long, st: ScanStatus?, kind: ScanKind) {
         // A superseded run (stopped, then a new START) must not touch shared status or the notification.
         if (nextRun.get() != run) return
         _status.value = st
         if (st is ScanStatus.Progress) {
             runCatching {
                 getSystemService(NotificationManager::class.java)
-                    .notify(NOTIFICATION_ID, buildNotification("Honda scan — ${progressText(st)}", ongoing = true))
+                    .notify(NOTIFICATION_ID, buildNotification("${kindText(kind)} — ${progressText(st, kind)}", ongoing = true))
             }
         }
     }
@@ -331,11 +345,14 @@ class ScanService : Service() {
         if (nextRun.get() == run) _lastError.value = reason
     }
 
-    private fun endText(last: ScanStatus?, error: String?): String = when {
-        last == ScanStatus.Finished -> "Honda scan finished"
-        last is ScanStatus.Paused -> "Honda scan paused: ${ScanServiceLogic.pauseText(last.reason)}"
-        error != null -> "Honda scan ended: $error"
-        else -> _lastError.value?.let { "Honda scan not started: $it" } ?: "Honda scan stopped"
+    private fun endText(kind: ScanKind, last: ScanStatus?, error: String?): String {
+        val name = kindText(kind)
+        return when {
+            last == ScanStatus.Finished -> "$name finished"
+            last is ScanStatus.Paused -> "$name paused: ${ScanServiceLogic.pauseText(last.reason)}"
+            error != null -> "$name ended: $error"
+            else -> _lastError.value?.let { "$name not started: $it" } ?: "$name stopped"
+        }
     }
 
     /** Keeps a non-ongoing notice after the service stops. */
@@ -388,9 +405,12 @@ class ScanService : Service() {
     }
 
     companion object {
-        /** Starts a new run, or resumes the latest run that is not done. */
+        /** Starts a new run of [EXTRA_KIND], or resumes the latest run of that kind that is not done. */
         const val ACTION_START = "com.fitlogger.app.action.SCAN_START"
         const val ACTION_STOP = "com.fitlogger.app.action.SCAN_STOP"
+
+        /** The [ScanKind.dbName] to start or resume; missing means [ScanKind.STANDARD]. */
+        const val EXTRA_KIND = "com.fitlogger.app.extra.SCAN_KIND"
 
         private const val TAG = "ScanService"
         private const val SCAN_STARTED = "scan_started"
@@ -414,6 +434,10 @@ class ScanService : Service() {
         /** The current run's latest status; `Paused("stopped")` after a stop or failure; null before the first. */
         val status: StateFlow<ScanStatus?> = _status.asStateFlow()
 
+        private val _kind = MutableStateFlow(ScanKind.STANDARD)
+        /** The kind of the current run, or of the last one started in this process. */
+        val kind: StateFlow<ScanKind> = _kind.asStateFlow()
+
         private val _lastError = MutableStateFlow<String?>(null)
         /** Why the last start was refused or the last run failed, or null. */
         val lastError: StateFlow<String?> = _lastError.asStateFlow()
@@ -424,6 +448,22 @@ class ScanService : Service() {
             ScanStep.MODULES -> "Step 3 of 3: other modules"
         }
 
-        fun progressText(p: ScanStatus.Progress): String = "${stepText(p.step)}, module ${p.module}, ${p.done} of ${p.total}"
+        /** The scan's name in the notification. */
+        fun kindText(kind: ScanKind): String = when (kind) {
+            ScanKind.STANDARD -> "Honda scan"
+            ScanKind.CLUSTER_FULL -> "Full cluster scan"
+        }
+
+        fun progressText(p: ScanStatus.Progress, kind: ScanKind = ScanKind.STANDARD): String = when (kind) {
+            ScanKind.STANDARD -> "${stepText(p.step)}, module ${p.module}, ${p.done} of ${p.total}"
+            ScanKind.CLUSTER_FULL -> "module ${p.module}, ${p.done} of ${p.total} identifiers"
+        }
+
+        /** The `scan_started` detail: `run 5`, `run 5 resumed`; a cluster run adds its kind (`run 6 cluster_full`). */
+        private fun startedDetail(id: Long, kind: ScanKind, resumed: Boolean): String = buildString {
+            append("run $id")
+            if (kind != ScanKind.STANDARD) append(" ${kind.dbName}")
+            if (resumed) append(" resumed")
+        }
     }
 }
