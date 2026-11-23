@@ -84,6 +84,7 @@ fun SettingsScreen(
     var imperial by remember { mutableStateOf(Prefs.imperial(context)) }
     var odometer by remember { mutableStateOf(Prefs.odometerUnit(context)) }
     var weatherOn by remember { mutableStateOf(Prefs.weatherOn(context)) }
+    var hondaLearning by remember { mutableStateOf(Prefs.hondaLearning(context)) }
 
     var typed by remember { mutableStateOf("") }
     var alsoBackups by remember { mutableStateOf(false) }
@@ -150,6 +151,20 @@ fun SettingsScreen(
             "Sends each trip's date and location rounded to about 1 km to Open-Meteo, a free weather service, when on Wi-Fi.",
             style = MaterialTheme.typography.bodyMedium,
         )
+
+        Text("Honda learning", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (hondaLearning) "Honda learning is on" else "Honda learning is off", Modifier.weight(1f))
+            Switch(checked = hondaLearning, onCheckedChange = {
+                hondaLearning = it
+                Prefs.app(context).edit().putBoolean(Prefs.KEY_HONDA_LEARNING, it).apply()
+            })
+        }
+        Text(
+            "Records the car's Honda data blocks on every drive so they can be decoded. Standard readings update about half as often while this is on.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)
 
         Text("Odometer entry unit", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

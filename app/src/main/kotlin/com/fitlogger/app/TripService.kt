@@ -25,7 +25,9 @@ import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.TripCloser
 import com.fitlogger.app.gps.GpsSampler
+import com.fitlogger.app.honda.PrefsBlockClassStore
 import com.fitlogger.app.scan.ScanService
+import com.fitlogger.app.ui.Prefs
 import com.fitlogger.app.warn.LiveWarnings
 import com.fitlogger.app.warn.Notifications
 import com.fitlogger.app.warn.WarningService
@@ -37,6 +39,7 @@ import com.fitlogger.obd.TranscriptEntry
 import com.fitlogger.obd.TranscriptSink
 import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.RecordSink
+import com.fitlogger.obd.record.RecorderConfig
 import com.fitlogger.obd.record.RecorderStatus
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripRecorder
@@ -373,7 +376,11 @@ class TripService : Service() {
         var ended: RecorderStatus.Ended? = null
         var gpsOn = false
         try {
-            TripRecorder.run(t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm()).collect { st ->
+            // Read once per connection: a change in Settings applies from the next connection.
+            val config = RecorderConfig(learning = Prefs.hondaLearning(this@TripService))
+            TripRecorder.run(
+                t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm(), config, PrefsBlockClassStore(this@TripService),
+            ).collect { st ->
                 if (st is RecorderStatus.Recording) {
                     if (!gpsOn) {
                         // A new trip (or a continued one) on this connection: renew the wake lock's 10 h timeout.
