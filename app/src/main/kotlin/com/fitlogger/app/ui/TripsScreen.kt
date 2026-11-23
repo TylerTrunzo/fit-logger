@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,7 +43,10 @@ import com.fitlogger.app.data.WeatherEntity
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.record.TripSummary
 import com.fitlogger.obd.warn.Warning
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -55,7 +59,18 @@ internal fun tripLocalTime(epochMs: Long, utcOffsetMin: Int): String =
     SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
         .format(Date(epochMs + utcOffsetMin * 60_000L))
 
+private const val NOTE_DEBOUNCE_MS = 1_000L
+
 private class TripItem(val row: ClosedTripRow, val summary: TripSummary?)
+
+private fun loadTrips(context: android.content.Context): List<TripItem> =
+    RoomTripStore.get(context).closedTrips().map { r ->
+        TripItem(r, r.summaryJson?.let { runCatching { SummaryJson.decode(it) }.getOrNull() })
+    }
+
+/** Note saves run one at a time, off the main thread, and outlive the screen so leaving it never loses text. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val noteSaves = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
 @Composable
 fun TripsScreen(
@@ -71,14 +86,11 @@ fun TripsScreen(
     var trips by remember { mutableStateOf<List<TripItem>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var open by remember { mutableStateOf<TripItem?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(resumeTick) {
         try {
-            trips = withContext(Dispatchers.IO) {
-                RoomTripStore.get(context).closedTrips().map { r ->
-                    TripItem(r, r.summaryJson?.let { runCatching { SummaryJson.decode(it) }.getOrNull() })
-                }
-            }
+            trips = withContext(Dispatchers.IO) { loadTrips(context) }
         } catch (e: Exception) {
             error = "Could not load trips: ${e.message ?: e.javaClass.simpleName}"
         }
@@ -87,8 +99,20 @@ fun TripsScreen(
     LaunchedEffect(trips, openTripId) {
         val id = openTripId ?: return@LaunchedEffect
         val list = trips ?: return@LaunchedEffect
-        list.firstOrNull { it.row.id == id }?.let { open = it }
+        // The list may predate the trip (it ended after the list loaded): resolve reloads once before giving up.
+        val result = try {
+            withContext(Dispatchers.IO) { resolveTripRequest(list, id, { it.row.id }) { loadTrips(context) } }
+        } catch (e: Exception) {
+            notice = "Could not open that trip: ${e.message ?: e.javaClass.simpleName}"
+            onOpenTripHandled()
+            return@LaunchedEffect
+        }
         onOpenTripHandled()
+        when (result) {
+            is TripRequestResult.Open -> { notice = null; open = result.item }
+            is TripRequestResult.Missing -> notice = "That trip could not be found."
+        }
+        if (result.list !== list) trips = result.list
     }
 
     open?.let { item ->
@@ -104,6 +128,7 @@ fun TripsScreen(
         Text("Trips", style = MaterialTheme.typography.headlineMedium)
         Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val list = trips
         when {
             list == null && error == null -> Text("Loading...")
@@ -160,12 +185,37 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
         value = withContext(Dispatchers.IO) { runCatching { RoomTripStore.get(context).weather(tripId) }.getOrNull() }
     }
     var tags by remember(tripId) { mutableStateOf<Set<String>?>(null) }
+    val draft = remember(tripId) { NoteDraft("") }
     var noteText by remember(tripId) { mutableStateOf<String?>(null) }
+    var noteSaved by remember(tripId) { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(tripId) {
         withContext(Dispatchers.IO) {
             runCatching { RoomTripStore.get(context).let { it.tags(tripId) to (it.note(tripId) ?: "") } }.getOrNull()
-        }?.let { (t, n) -> tags = t; noteText = n }
+        }?.let { (t, n) -> tags = t; draft.reset(n); noteText = n }
+    }
+    // Notes save by themselves: about 1 s after the last keystroke, and at once when this detail is left.
+    val appContext = context.applicationContext
+    LaunchedEffect(noteText) {
+        if (noteText == null || draft.pending() == null) return@LaunchedEffect
+        delay(NOTE_DEBOUNCE_MS)
+        val text = draft.pending() ?: return@LaunchedEffect
+        val failure = withContext(noteSaves.coroutineContext) {
+            runCatching { RoomTripStore.get(appContext).setNote(tripId, text, System.currentTimeMillis()) }.exceptionOrNull()
+        }
+        if (failure == null) {
+            draft.markSaved(text)
+            noteSaved = draft.pending() == null
+            saveError = null
+        } else {
+            saveError = "Could not save the note: ${failure.message ?: failure.javaClass.simpleName}"
+        }
+    }
+    DisposableEffect(tripId) {
+        onDispose {
+            val text = draft.pending() ?: return@onDispose
+            noteSaves.launch { runCatching { RoomTripStore.get(appContext).setNote(tripId, text, System.currentTimeMillis()) } }
+        }
     }
     doc?.let { (key, text) ->
         AlertDialog(
@@ -213,22 +263,11 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
         } else {
             OutlinedTextField(
                 value = currentNote,
-                onValueChange = { noteText = it },
+                onValueChange = { draft.edit(it); noteSaved = false; noteText = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Your note about this trip") },
+                placeholder = { Text("Your note about this trip (saved automatically)") },
             )
-            Button(
-                onClick = {
-                    val text = currentNote
-                    scope.launch {
-                        saveError = withContext(Dispatchers.IO) {
-                            runCatching { RoomTripStore.get(context).setNote(tripId, text, System.currentTimeMillis()) }
-                                .exceptionOrNull()?.let { "Could not save the note: ${it.message ?: it.javaClass.simpleName}" }
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Save note") }
+            if (noteSaved) Text("Saved", fontSize = 14.sp)
         }
         saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Weather (from Open-Meteo, not measured by the car)", style = MaterialTheme.typography.titleSmall)

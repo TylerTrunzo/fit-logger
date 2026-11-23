@@ -46,3 +46,63 @@ class TripContextTest {
         assertEquals("66.2 °F", weatherTemperature(19.0, imperial = true))
     }
 }
+
+class TripRequestTest {
+    private val ids = { x: Long -> x }
+
+    @Test
+    fun foundInLoadedListOpensWithoutReload() {
+        var reloads = 0
+        val r = resolveTripRequest(listOf(1L, 2L), 2L, ids) { reloads++; emptyList() }
+        assertEquals(TripRequestResult.Open(2L, listOf(1L, 2L)), r)
+        assertEquals(0, reloads)
+    }
+
+    @Test
+    fun missingFromStaleListReloadsThenOpens() {
+        val r = resolveTripRequest(listOf(1L), 3L, ids) { listOf(3L, 1L) }
+        assertEquals(TripRequestResult.Open(3L, listOf(3L, 1L)), r)
+    }
+
+    @Test
+    fun trulyMissingTripIsReported() {
+        val r = resolveTripRequest(listOf(1L), 9L, ids) { listOf(1L) }
+        assertEquals(TripRequestResult.Missing(listOf(1L)), r)
+    }
+}
+
+class NoteDraftTest {
+    @Test
+    fun cleanDraftHasNothingToSave() {
+        val d = NoteDraft("hello")
+        assertNull(d.pending())
+        d.edit("hello  ") // only whitespace differs
+        assertNull(d.pending())
+    }
+
+    @Test
+    fun editedDraftIsPendingUntilMarkedSaved() {
+        val d = NoteDraft("")
+        d.edit("rough idle")
+        assertEquals("rough idle", d.pending())
+        d.markSaved("rough idle")
+        assertNull(d.pending())
+    }
+
+    @Test
+    fun clearingASavedNotePendsADelete() {
+        val d = NoteDraft("old")
+        d.edit("")
+        assertEquals("", d.pending())
+    }
+
+    @Test
+    fun editDuringSaveStaysPending() {
+        val d = NoteDraft("")
+        d.edit("a")
+        val inFlight = d.pending()!!
+        d.edit("ab")
+        d.markSaved(inFlight)
+        assertEquals("ab", d.pending())
+    }
+}
