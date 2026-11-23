@@ -68,12 +68,12 @@ class ScanRunnerTest {
     }
 
     /**
-     * The simulated car. [rpm] and [speed] answer the precondition check; [special] overrides a (header, command,
-     * count) reply before the default behaviour below.
+     * The simulated car. [rpm] and [speed] answer the precondition check (null: the reply is lost, NO DATA);
+     * [special] overrides a (header, command, count) reply before the default behaviour below.
      */
     private class Car(
-        val rpm: () -> Int = { 800 },
-        val speed: () -> Int = { 0 },
+        val rpm: () -> Int? = { 800 },
+        val speed: () -> Int? = { 0 },
         val special: (String, String, Int) -> List<String>? = { _, _, _ -> null },
     )
 
@@ -103,8 +103,8 @@ class ScanRunnerTest {
             if (key.startsWith("ATSH")) header = key.removePrefix("ATSH")
             when {
                 key.startsWith("AT") -> ok("OK")
-                header == "DA0EF1" && key == "010C" -> ok(sf(ENG, "410C%04X".format(car.rpm() * 4)))
-                header == "DA0EF1" && key == "010D" -> ok(sf(ENG, "410D%02X".format(car.speed())))
+                header == "DA0EF1" && key == "010C" -> car.rpm()?.let { ok(sf(ENG, "410C%04X".format(it * 4))) } ?: ok("NO DATA")
+                header == "DA0EF1" && key == "010D" -> car.speed()?.let { ok(sf(ENG, "410D%02X".format(it))) } ?: ok("NO DATA")
                 else -> {
                     val n = counts.merge(header to key, 1, Int::plus)!!
                     car.special(header, key, n) ?: defaultReply(header, key)
@@ -175,7 +175,7 @@ class ScanRunnerTest {
         ScanRunner.run(f, MemSink(), NullSink, clock(), TinyPlan()).toList()
         val s = sent(f)
         assertEquals(listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH1", "ATSP7"), s.take(6))
-        assertEquals(listOf("ATSHDA0EF1", "010C", "010D"), s.drop(6).take(3))
+        assertEquals(listOf("ATST32", "ATSHDA0EF1", "010C", "010D"), s.drop(6).take(4))
         // a short timing for discovery, the normal one after
         val firstScan = s.indexOf("22F190")
         assertTrue(s.subList(0, firstScan).contains("ATST19"))
@@ -315,7 +315,7 @@ class ScanRunnerTest {
 
         assertEquals(ScanStatus.Paused("engine_off"), statuses.last())
         val s = sent(f)
-        assertEquals("010D", s.last())
+        assertEquals("010C", s.last(), "RPM 0: speed is not asked")
         assertEquals(scanRequests(f).size, sink.stored.size)
     }
 
@@ -328,6 +328,57 @@ class ScanRunnerTest {
         assertEquals(emptyList<Pair<String, String>>(), scanRequests(f))
         assertTrue(sink.stored.isEmpty())
         assertEquals(listOf("ATSHDA0EF1", "010C", "010D"), sent(f).takeLast(3))
+        assertEquals(1, sent(f).count { it == "010D" }, "a real speed is not retried")
+    }
+
+    @Test fun droppedCheckReplyIsRetried() = runTest {
+        // the first check passes; at the 30 s check one 010C and one 010D reply are lost, then answered
+        var rpmCalls = 0
+        var speedCalls = 0
+        val car = Car(
+            rpm = { if (++rpmCalls == 2) null else 800 },
+            speed = { if (++speedCalls == 2) null else 0 },
+        )
+        val f = fake(car, delayMs = 1_000)
+        val sink = MemSink()
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan()).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        assertFalse(statuses.any { it is ScanStatus.Paused })
+        assertEquals(92, sink.stored.size)
+    }
+
+    @Test fun unansweredSpeedPausesWithNoAnswer() = runTest {
+        val f = fake(Car(speed = { null }))
+        val sink = MemSink()
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan()).toList()
+
+        assertEquals(listOf<ScanStatus>(ScanStatus.Paused("no_answer")), statuses)
+        assertEquals(3, sent(f).count { it == "010D" }, "tried three times")
+        assertEquals(emptyList<Pair<String, String>>(), scanRequests(f))
+        assertTrue(sink.stored.isEmpty())
+    }
+
+    @Test fun unansweredRpmPausesWithEngineOff() = runTest {
+        val f = fake(Car(rpm = { null }))
+        val statuses = ScanRunner.run(f, MemSink(), NullSink, clock(), TinyPlan()).toList()
+
+        assertEquals(listOf<ScanStatus>(ScanStatus.Paused("engine_off")), statuses)
+        assertEquals(3, sent(f).count { it == "010C" })
+    }
+
+    @Test fun checkDuringDiscoveryUsesScanTimingThenRestores() = runTest {
+        // 10 s per reply: the 30 s check falls inside the 4-target discovery
+        val f = fake(delayMs = 10_000)
+        val statuses = ScanRunner.run(f, MemSink(), NullSink, clock(), TinyPlan(engineDids = 2)).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        val s = sent(f)
+        val firstScan = s.indexOf("22F190")
+        val midCheck = s.withIndex().first { it.index > firstScan && it.value == "010C" }.index
+        val nextDiscovery = s.withIndex().first { it.index > midCheck && it.value == "22F190" }.index
+        assertEquals("ATST32", s.subList(0, midCheck).last { it.startsWith("ATST") }, "check at the normal timing")
+        assertEquals("ATST19", s.subList(midCheck, nextDiscovery).last { it.startsWith("ATST") }, "discovery timing back")
     }
 
     @Test fun resumesFromLastStoredRow() = runTest {
@@ -345,7 +396,7 @@ class ScanRunnerTest {
         // a resume re-runs the adapter init and the precondition check before any scan request
         val s = sent(f)
         assertEquals("ATZ", s.first())
-        assertEquals(listOf("ATSHDA0EF1", "010C", "010D"), s.drop(6).take(3))
+        assertEquals(listOf("ATST32", "ATSHDA0EF1", "010C", "010D"), s.drop(6).take(4))
     }
 
     @Test fun discoveredModulesGetSmartScan() = runTest {

@@ -10,7 +10,7 @@ data class ScanReadmeInput(
     val finishedUtc: String?,
     /** `running`, `paused`, `stopped` or `done` (the `scan_run.status`). */
     val status: String,
-    /** `moving`, `engine_off` or `stopped` when the run paused or stopped. */
+    /** `moving`, `engine_off`, `no_answer` or `stopped` when the run paused or stopped. */
     val pauseReason: String?,
     val appVersion: String,
     val adapterId: String?,
@@ -169,6 +169,7 @@ object ScanReadme {
     private fun pauseText(r: String) = when (r) {
         "moving" -> "the car moved"
         "engine_off" -> "the engine stopped"
+        "no_answer" -> "the engine ECU did not answer the speed check"
         "stopped" -> "stopped by the owner"
         else -> r
     }

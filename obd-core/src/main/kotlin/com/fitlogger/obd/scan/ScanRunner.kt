@@ -54,7 +54,11 @@ interface ScanSink {
 sealed interface ScanStatus {
     data class Progress(val step: ScanStep, val module: String, val done: Int, val total: Int) : ScanStatus
 
-    data class Paused(val reason: String /* "moving" | "engine_off" | "stopped" */) : ScanStatus
+    /**
+     * [reason]: `moving` (a real speed above 0), `engine_off` (RPM 0 or no RPM answer), `no_answer` (RPM answered
+     * but speed did not, after [ScanRunner.CHECK_ATTEMPTS] tries; never treated as moving) or `stopped`.
+     */
+    data class Paused(val reason: String) : ScanStatus
 
     data object Finished : ScanStatus
 }
@@ -73,6 +77,9 @@ object ScanRunner {
     const val BUSY_RETRIES = 3
     const val BUSY_RETRY_DELAY_MS = 100L
     const val ECHO_RETRIES = 1
+
+    /** Tries per precondition reading (010C, 010D), so one lost reply does not pause the scan. */
+    const val CHECK_ATTEMPTS = 3
 
     private const val REQUEST_TIMEOUT_MS = 2_000L
     private const val RESET_TIMEOUT_MS = 3_000L
@@ -198,15 +205,20 @@ object ScanRunner {
             if (batch.size >= BATCH_SIZE) flush()
         }
 
-        /** The precondition: engine running (RPM > 0) and not moving (speed 0). Pauses otherwise. */
+        /**
+         * The precondition: engine running (RPM > 0) and not moving (speed 0). Pauses otherwise. It runs at the
+         * normal [SCAN_TIMING], not DISCOVER's short one; the next request's [useTiming] restores the step's timing.
+         */
         private suspend fun parked(): Boolean {
+            useTiming(SCAN_TIMING)
             useHeader(ENGINE_HEADER)
             val rpm = engineReading("010C", 0x0C, 2)?.let { (it[0] * 256 + it[1]) / 4.0 }
-            val speed = engineReading("010D", 0x0D, 1)?.get(0)
+            val speed = if (rpm != null && rpm > 0.0) engineReading("010D", 0x0D, 1)?.get(0) else null
             lastCheck = clock()
             val reason = when {
                 rpm == null || rpm <= 0.0 -> "engine_off" // no answer from the engine ECU: treat as not running
-                speed == null || speed != 0 -> "moving" // cannot prove it is parked: do not scan
+                speed == null -> "no_answer" // cannot prove it is parked: do not scan, but do not call it moving
+                speed != 0 -> "moving"
                 else -> return true
             }
             flush()
@@ -214,7 +226,13 @@ object ScanRunner {
             return false
         }
 
+        /** The engine's reply to [cmd], tried up to [CHECK_ATTEMPTS] times; null when it never answered properly. */
         private suspend fun engineReading(cmd: String, pid: Int, bytes: Int): List<Int>? {
+            repeat(CHECK_ATTEMPTS) { attemptReading(cmd, pid, bytes)?.let { return it } }
+            return null
+        }
+
+        private suspend fun attemptReading(cmd: String, pid: Int, bytes: Int): List<Int>? {
             val p = reassembleAll(parseCanLines(lines(session.command(cmd, REQUEST_TIMEOUT_MS).raw)))[ENGINE_RESPONSE]
                 ?.lastOrNull() ?: return null
             if (p.size < 2 + bytes || p[0] != 0x41.toByte() || p[1] != pid.toByte()) return null
@@ -227,8 +245,10 @@ object ScanRunner {
             header = h
         }
 
-        private suspend fun useTiming(step: ScanStep) {
-            val t = if (step == ScanStep.DISCOVER) DISCOVER_TIMING else SCAN_TIMING
+        private suspend fun useTiming(step: ScanStep) =
+            useTiming(if (step == ScanStep.DISCOVER) DISCOVER_TIMING else SCAN_TIMING)
+
+        private suspend fun useTiming(t: String) {
             if (t == timing) return
             session.command(t)
             timing = t
