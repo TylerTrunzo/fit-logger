@@ -288,6 +288,33 @@ class ScanRunnerTest {
         assertTrue(sink.stored.any { it.request == "240006" })
     }
 
+    /** Runs a plan whose engine list holds [extra], answering [cmd] on the engine with [replyPayload]; returns the stored record. */
+    private suspend fun TestScope.echoCase(extra: ScanRequest, replyPayload: String): ScanRecord {
+        val car = Car(special = { h, c, _ -> if (h == "DA0EF1" && c == extra.command) ok(sf(ENG, replyPayload)) else null })
+        val sink = MemSink()
+        ScanRunner.run(fake(car), sink, NullSink, clock(), TinyPlan(engineDids = 2, extraEngine = listOf(extra))).toList()
+        return rec(sink, "0E", extra.command)
+    }
+
+    private fun eng(service: Int, ident: String) =
+        ScanRequest(ScanStep.ENGINE, "0E", "DA0EF1", service, ident, "%02X".format(service) + ident)
+
+    @Test fun mode19SubFunctionEchoChecked() = runTest {
+        assertEquals("adapter_error", echoCase(eng(0x19, "0FFF"), "590EFF").outcome)
+        assertEquals("positive", echoCase(eng(0x19, "0FFF"), "590FFF").outcome)
+    }
+
+    @Test fun mode19DtcEchoChecked() = runTest {
+        val req = eng(0x19, "04030100FF")
+        assertEquals("adapter_error", echoCase(req, "5904C12300FF").outcome)
+        assertEquals("positive", echoCase(req, "590403010000").outcome)
+    }
+
+    @Test fun mode1AEchoChecked() = runTest {
+        assertEquals("adapter_error", echoCase(eng(0x1A, "87"), "5A88").outcome)
+        assertEquals("positive", echoCase(eng(0x1A, "87"), "5A87").outcome)
+    }
+
     @Test fun refusedCommandIsRecordedAndSkipped() = runTest {
         val forbidden = ScanRequest(ScanStep.ENGINE, "0E", "DA0EF1", 0x2E, "F190", "2EF190")
         val f = fake()

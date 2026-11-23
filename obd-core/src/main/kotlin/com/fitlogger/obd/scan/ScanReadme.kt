@@ -55,14 +55,16 @@ object ScanReadme {
         Triple(0x7F, "Service not supported in active session", "NOT NOW: it may exist in another diagnostic session, which the scan never opens."),
     )
 
-    /** The 17-character VIN in a stored engine (`18DAF10E`) positive `22F190` reply (62 F1 90 + 17 ASCII), or null. */
+    /** The 17-character VIN in a stored engine (`18DAF10E`) positive `22F190` reply (62 F1 90, an optional length byte 0x11, 17 ASCII), or null. */
     fun vin(response: String): String? {
         val lines = response.split('\r', '\n').map { it.replace(">", "").trim() }.filter { it.isNotEmpty() }
         val messages = reassembleAll(parseCanLines(lines))[ENGINE_RESPONSE] ?: return null
         for (p in messages) {
             if (p.size < 3 + VIN_LENGTH) continue
             if ((p[0].toInt() and 0xFF) != 0x62 || (p[1].toInt() and 0xFF) != 0xF1 || (p[2].toInt() and 0xFF) != 0x90) continue
-            val text = String(p, 3, VIN_LENGTH, Charsets.US_ASCII)
+            // This Honda puts a length byte (0x11 = 17) before the VIN; other ECUs start the VIN right away.
+            val offset = if (p.size >= 4 + VIN_LENGTH && (p[3].toInt() and 0xFF) == VIN_LENGTH) 4 else 3
+            val text = String(p, offset, VIN_LENGTH, Charsets.US_ASCII)
             if (text.all { it in '0'..'9' || it in 'A'..'Z' }) return text
         }
         return null
