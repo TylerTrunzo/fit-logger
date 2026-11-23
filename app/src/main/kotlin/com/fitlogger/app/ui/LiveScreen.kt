@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -36,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.fitlogger.app.TripService
+import com.fitlogger.app.liveControls
 import com.fitlogger.app.auto.AutoStartState
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.obd.pids.PidCatalog
@@ -44,7 +47,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import java.util.TimeZone
 
 /** The six readings shown big, in this order. */
@@ -72,25 +74,22 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit) {
     val batteryMissing = remember(resumeTick) { !batteryOk(context) }
 
     val recorder = state.recorder
-    val statusText = when {
-        state.paused -> "Paused"
-        recorder is RecorderStatus.Recording ->
-            "Recording ${Units.duration(((now - recorder.startedMs) / 1000.0).coerceAtLeast(0.0))}, " +
-                String.format(Locale.US, "%.1f values/s", recorder.valuesPerSec)
-        recorder is RecorderStatus.Waiting -> "Waiting for engine"
-        recorder is RecorderStatus.Connecting || state.probing -> "Looking for adapter"
-        recorder is RecorderStatus.Ended -> "Ended: ${recorder.reason}"
-        else -> "Not logging"
-    }
-    val active = !state.paused && (state.probing || (recorder != null && recorder !is RecorderStatus.Ended))
+    val controls = liveControls(state, now)
+    var confirmPause by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         state.liveAlert?.let { Text(it, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold) }
-        Text(statusText, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text(controls.status, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         state.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (controls.showStart) {
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { ContextCompat.startForegroundService(context, Intent(context, TripService::class.java).setAction(TripService.ACTION_START_NOW)) },
+            ) { Text("Start logging now") }
+        }
 
         if (block != null || batteryMissing) {
             Card(Modifier.fillMaxWidth()) {
@@ -120,18 +119,6 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit) {
 
         val dtcs = (recorder as? RecorderStatus.Recording)?.dtcs.orEmpty()
         Text(if (dtcs.isEmpty()) "No trouble codes" else "Trouble codes: " + dtcs.joinToString(", "), fontSize = 22.sp)
-
-        if (active) {
-            Button(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { ContextCompat.startForegroundService(context, Intent(context, TripService::class.java).setAction(TripService.ACTION_PAUSE)) },
-            ) { Text("Pause logging") }
-        } else {
-            Button(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { ContextCompat.startForegroundService(context, Intent(context, TripService::class.java).setAction(TripService.ACTION_START_NOW)) },
-            ) { Text("Start logging now") }
-        }
 
         // Odometer: owner-entered, never guessed.
         val unit = remember(resumeTick) { Prefs.odometerUnit(context) }
@@ -168,6 +155,10 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit) {
         }
         message?.let { Text(it) }
 
+        if (controls.showPause) {
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { confirmPause = true }) { Text("Pause logging") }
+        }
+
         if (latest.isNotEmpty()) {
             Text("All values", style = MaterialTheme.typography.titleMedium)
             latest.entries.sortedBy { it.key }.forEach { (key, v) ->
@@ -180,5 +171,19 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (confirmPause) {
+        AlertDialog(
+            onDismissRequest = { confirmPause = false },
+            text = { Text("Pause logging until you leave the car?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmPause = false
+                    ContextCompat.startForegroundService(context, Intent(context, TripService::class.java).setAction(TripService.ACTION_PAUSE))
+                }) { Text("Pause") }
+            },
+            dismissButton = { TextButton(onClick = { confirmPause = false }) { Text("Cancel") } },
+        )
     }
 }

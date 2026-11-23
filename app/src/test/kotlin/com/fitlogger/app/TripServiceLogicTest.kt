@@ -155,4 +155,39 @@ class TripServiceLogicTest {
         assertFalse(shouldStopForWatchEnd(RecorderStatus.Waiting(0L), openTrip = true))
         assertFalse(shouldStopForWatchEnd(null, openTrip = false))
     }
+
+    @Test
+    fun idleShowsStartOnly() {
+        assertEquals(LiveControls(showStart = true, showPause = false, status = "Not logging"), liveControls(ServiceState()))
+        val paused = liveControls(ServiceState(paused = true, recorder = RecorderStatus.Ended("paused")))
+        assertEquals(LiveControls(showStart = true, showPause = false, status = "Paused"), paused)
+    }
+
+    @Test
+    fun probingShowsStartAndConnectingTry() {
+        val c = liveControls(ServiceState(probing = true, attempt = 3))
+        assertEquals(LiveControls(showStart = true, showPause = false, status = "Connecting… try 3"), c)
+        assertEquals("Connecting… try 1", liveControls(ServiceState(probing = true)).status)
+    }
+
+    @Test
+    fun failedAttemptShowsReason() {
+        val c = liveControls(ServiceState(probing = true, attempt = 2, attemptError = "adapter not answering"))
+        assertEquals("Connecting… try 2 — adapter not answering", c.status)
+    }
+
+    @Test
+    fun connectedShowsPauseOnly() {
+        val waiting = liveControls(ServiceState(probing = true, attempt = 4, recorder = RecorderStatus.Waiting(0)))
+        assertEquals(LiveControls(showStart = false, showPause = true, status = "Waiting for engine"), waiting)
+        assertFalse(liveControls(ServiceState(recorder = RecorderStatus.Connecting)).showStart)
+        assertTrue(liveControls(ServiceState(recorder = RecorderStatus.Connecting)).showPause)
+    }
+
+    @Test
+    fun recordingShowsPauseOnly() {
+        val now = 10_000_000L
+        val st = ServiceState(recorder = RecorderStatus.Recording(now - 90_000, 12.34, emptyMap(), emptyList()))
+        assertEquals(LiveControls(showStart = false, showPause = true, status = "Recording 1 min, 12.3 values/s"), liveControls(st, now))
+    }
 }

@@ -1,6 +1,8 @@
 package com.fitlogger.app
 
+import com.fitlogger.app.ui.Units
 import com.fitlogger.obd.record.RecorderStatus
+import java.util.Locale
 
 /**
  * What [TripService] is doing. [recorder] is the latest recorder status of the current (or last) connection;
@@ -115,3 +117,30 @@ internal fun foregroundMasksToTry(current: Int?, fineLocationGranted: Boolean, b
 /** `ACTION_STOP` with `EXTRA_ONLY_IF_WAITING`: ends the post-trip watch only, never a recording or an open trip. */
 internal fun shouldStopForWatchEnd(recorder: RecorderStatus?, openTrip: Boolean): Boolean =
     recorder is RecorderStatus.Waiting && !openTrip
+
+/** What the Live screen shows: which of the two separate controls appear, and the big status line. */
+data class LiveControls(val showStart: Boolean, val showPause: Boolean, val status: String)
+
+/**
+ * Live screen controls for [state]. Start shows while not connected and not recording (also while probing: tapping it
+ * again only kicks an attempt); Pause shows only while connected or recording, so one tap can never turn into the other
+ * in the same spot. While probing the status counts attempts and, after a failure, says why.
+ */
+fun liveControls(state: ServiceState, nowMs: Long = System.currentTimeMillis()): LiveControls {
+    val r = state.recorder
+    val recording = r is RecorderStatus.Recording
+    val connected = r is RecorderStatus.Waiting || r is RecorderStatus.Connecting
+    val status = when {
+        state.paused -> "Paused"
+        r is RecorderStatus.Recording ->
+            "Recording ${Units.duration(((nowMs - r.startedMs) / 1000.0).coerceAtLeast(0.0))}, " +
+                String.format(Locale.US, "%.1f values/s", r.valuesPerSec)
+        r is RecorderStatus.Waiting -> "Waiting for engine"
+        state.probing -> "Connecting… try ${state.attempt.coerceAtLeast(1)}" +
+            (state.attemptError?.let { " — $it" } ?: "")
+        r is RecorderStatus.Connecting -> "Looking for adapter"
+        r is RecorderStatus.Ended -> "Ended: ${r.reason}"
+        else -> "Not logging"
+    }
+    return LiveControls(showStart = !connected && !recording, showPause = connected || recording, status = status)
+}
