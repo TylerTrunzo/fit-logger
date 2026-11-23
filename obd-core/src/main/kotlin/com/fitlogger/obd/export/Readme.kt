@@ -58,6 +58,12 @@ object Readme {
         }
         add("Raw readings", "pid_xx (lowercase hex, e.g. pid_0c)", "An undecodable reply for that PID: the value is empty and the raw data bytes are stored as hex in the raw column. PIDs 41 and 9F are always stored this way (raw only).")
         add("Raw readings", "mode01_raw", "A Mode 01 reply that could not be split or matched to its PID (multi-PID reply or single reply): value empty, the whole reply stored as hex in the raw column.")
+        add("Raw readings", "did_xxxx (4 lowercase hex digits, e.g. did_f110)", "A raw Honda data block read with Mode 22 (data identifier XXXX) during a trip while Honda learning is on. It is undecoded: the value is empty and the block's data bytes (after the 62 XX XX reply header) are stored as upper-case hex in the raw column. Never a decoded value. They appear in the per-trip CSVs and the database file, not in the per-second sheets (they have no value).")
+        add("Raw readings", "Source 18DAF10E", "The engine/CVT computer (the engine ECU's response header). Its did_ blocks come from this module.")
+        add("Raw readings", "Source 18DAF128", "The stability control (VSA) module. Its did_ blocks come from this module.")
+        add("Raw readings", "honda_learning event", "Events sheet and events.csv: written right after trip_start, detail on or off: whether this trip read Honda blocks. The trip summary's honda_learning column repeats it.")
+        add("Raw readings", "honda_id records", "Codes & Tests, kind honda_id: once per trip, the Honda identification blocks that answered; code is module:DID (e.g. 0E:F110), value is the data bytes as hex, undecoded.")
+        add("Raw readings", "poll_stat for blocks", "The database's poll_stat table counts block requests (answered and unanswered) under pid = 0x220000 | DID, e.g. DID F110 is pid 0x22F110. Negative or missing replies are only counted there, never stored as samples.")
         for (k in nonPidKeys) {
             val c = PidCatalog.channel(k) ?: continue
             val how = if (k == "adapter_voltage") "adapter ATRV read every 15 s" else "phone GPS"

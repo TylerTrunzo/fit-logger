@@ -32,6 +32,33 @@ class TripSummarizerTest {
         return (0..n).map { fromSec + it * stepSec }
     }
 
+    @Test fun blockReadsCounted() {
+        val s = build {
+            at(1.0, "rpm", 800.0)
+            at(2.0, "did_1234", null, "18DAF10E")
+            at(3.0, "did_1234", null, "18DAF10E")
+            at(3.5, "did_0abc", null, "18DAF128")
+            at(4.0, "pid_41", null)
+        }
+        val r = summarize(s, events = listOf(TripEvent(0, "honda_learning", "on")))
+        assertEquals(3.0, r.numbers["honda_block_reads"])
+        assertEquals("on", r.texts["honda_learning"])
+        assertEquals(0.0, summarize(build { at(1.0, "rpm", 800.0) }, events = listOf(TripEvent(0, "honda_learning", "on"))).numbers["honda_block_reads"])
+    }
+
+    @Test fun learningTextFromEvent() {
+        val r = summarize(build { at(1.0, "rpm", 800.0) }, events = listOf(TripEvent(0, "honda_learning", "off")))
+        assertEquals("off", r.texts["honda_learning"])
+        assertEquals(null, r.numbers["honda_block_reads"], "learning off: unknown, never 0")
+    }
+
+    @Test fun noLearningEventGivesNulls() {
+        val r = summarize(build { at(1.0, "rpm", 800.0); at(2.0, "did_1234", null) })
+        assertEquals(null, r.texts["honda_learning"])
+        assertEquals(null, r.numbers["honda_block_reads"])
+        assertTrue("honda_block_reads" in r.numbers && "honda_learning" in r.texts)
+    }
+
     @Test fun distanceIntegratesSpeed() {
         val s = build { steps(0.0, 100.0).forEach { at(it, "speed", 36.0) } }
         assertEquals(1.0, summarize(s).numbers["distance_km"]!!, 0.01)

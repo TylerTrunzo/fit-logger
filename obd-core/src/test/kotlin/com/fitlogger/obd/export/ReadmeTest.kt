@@ -34,4 +34,14 @@ class ReadmeTest {
         assertTrue("${WarningRules.LTFT_LIMIT_PCT}" in md && "${LiveAlerts.OVERHEAT_C}" in md && "${WarningRules.CHARGING_MAX_V}" in md)
         assertTrue("Drive profile" in md && "Short warm-up" in md && "Highway" in md && "Urban" in md && "Mixed" in md && "Unknown" in md)
     }
+
+    @Test
+    fun readmeExplainsDidKeys() {
+        val md = Readme.markdown("1.0", "2026-11-08T06:00:00Z", "r")
+        assertTrue("did_" in md && "undecoded" in md)
+        assertTrue("18DAF10E" in md && "engine/CVT computer" in md)
+        assertTrue("18DAF128" in md && "stability control" in md)
+        assertTrue("honda_learning" in md && "honda_id" in md && "poll_stat" in md && "0x220000" in md)
+        assertTrue("honda_block_reads" in md)
+    }
 }

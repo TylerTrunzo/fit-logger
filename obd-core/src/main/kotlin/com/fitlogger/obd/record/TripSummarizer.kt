@@ -101,6 +101,8 @@ object TripSummarizer {
         "values_per_s" to "1/s; samples with a numeric value (all sources) / duration_s",
         "gap_count" to "count; intervals > 5 s between consecutive rpm samples",
         "longest_gap_s" to "s; longest interval between consecutive rpm samples",
+        "honda_block_reads" to "count; raw Honda block samples (keys did_xxxx, undecoded) stored in the trip; 0 when learning was on " +
+            "and none answered; null when learning was off or the trip has no honda_learning event",
     )
 
     private val textDocs: List<Pair<String, String>> = listOf(
@@ -112,6 +114,7 @@ object TripSummarizer {
             "but nothing came back) or \"not attempted\" (the trip did not end by engine off or ECU silence, e.g. " +
             "stopped, paused, link lost or interrupted)",
         "readiness" to "text; raw Mode 01 PID 01 reply data bytes (hex) read at trip start",
+        "honda_learning" to "text; on or off, from the trip's honda_learning event (whether this trip read Honda blocks); null if the trip has none",
         "flags" to "text; factual, \"; \"-separated: interrupted, short trip (engine_on_s < 60), N gaps > 30 s, " +
             "unlogged driving X km before this trip, GPS: no fix; null when none",
     )
@@ -224,8 +227,12 @@ object TripSummarizer {
         var lastLon = 0.0
         var gpsKm: Double? = null
 
+        /** Raw Honda block samples (`did_xxxx`, no value); they count here, never in [numeric]. */
+        var blockReads = 0
+
         fun add(s: Sample) {
             if (s.source == "GPS") gpsSeen = true
+            if (s.key.startsWith("did_")) blockReads++
             val v = s.value ?: return
             val t = s.tMs
             numeric++
@@ -445,6 +452,9 @@ object TripSummarizer {
         n["gap_count"] = a.gapCount?.toDouble()
         n["longest_gap_s"] = sec(a.longestGapMs)
 
+        val learning = events.firstOrNull { it.type == "honda_learning" }?.detail?.takeIf { it == "on" || it == "off" }
+        n["honda_block_reads"] = if (learning == "on") a.blockReads.toDouble() else null
+
         val flags = mutableListOf<String>()
         if (closeReason == "interrupted" || events.any { it.type == "app_restart" }) flags += "interrupted"
         if (engineOnS != null && engineOnS < 60.0) flags += "short trip"
@@ -457,6 +467,7 @@ object TripSummarizer {
         tx["dtc_scan_status"] = dtc.status
         tx["readiness"] = once.filter { it.kind == "readiness" && base(it.code) == "raw" }
             .joinToString("; ") { prefixOf(it.code) + it.value }.ifEmpty { null }
+        tx["honda_learning"] = learning
         tx["flags"] = flags.joinToString("; ").ifEmpty { null }
         return TripSummary(n, tx)
     }

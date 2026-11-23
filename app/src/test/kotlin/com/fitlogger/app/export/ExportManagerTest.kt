@@ -177,6 +177,29 @@ class ExportManagerTest {
         assertEquals("2026-11-03T07:00:00.000Z,2026-11-03 08:00:00.000,18DAF10E,rpm,Engine RPM,800.0,rpm,", lines[1])
     }
 
+    @Test fun didSamplesInTripCsvNotInAllReadings() = runBlocking {
+        val id = store.openTrip(nov3, 60, "Europe/Belgrade", report, "1.2.3")
+        store.insertSamples(
+            id,
+            listOf(
+                Sample(nov3, "18DAF10E", "speed", 30.0, null),
+                Sample(nov3 + 100, "18DAF10E", "did_1234", null, "0A1B2C"),
+                Sample(nov3 + 200, "18DAF128", "did_abcd", null, "FF00"),
+            ),
+        )
+        store.closeTrip(id, nov3 + 1_000, "engine_off", summary(1.0), emptyList(), false)
+        val zip = ByteArrayOutputStream()
+        manager.writeZip(zip, 0, Long.MAX_VALUE, null)
+        val csv = String(zipEntries(zip.toByteArray()).getValue("trips/${driveId(nov3, 60)}_$id.csv"), Charsets.UTF_8)
+        assertTrue(csv.contains("18DAF10E,did_1234,,,,0A1B2C"), csv)
+        assertTrue(csv.contains("18DAF128,did_abcd,,,,FF00"), csv)
+        val bos = ByteArrayOutputStream()
+        manager.writeWorkbook(bos, 0, Long.MAX_VALUE)
+        val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
+        val header = wb.getSheet("All Readings").getRow(0).map { it.stringCellValue }
+        assertEquals(listOf("trip_id", "drive_id", "time_local", "speed (km/h)"), header)
+    }
+
     @Test fun rangeFiltersTrips() = runBlocking {
         val early = trip(nov3)
         val late = trip(nov20)
