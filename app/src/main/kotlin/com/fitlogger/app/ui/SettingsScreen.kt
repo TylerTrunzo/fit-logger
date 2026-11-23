@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.fitlogger.app.CaptureService
 import com.fitlogger.app.TripService
+import com.fitlogger.app.weather.enqueueWeatherNow
 import com.fitlogger.app.backup.BackupManager
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.export.ExportFiles
@@ -69,6 +70,7 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
     var car by remember(resumeTick) { mutableStateOf(Prefs.car(context).getString(Prefs.KEY_CAR_BT, null)) }
     var imperial by remember { mutableStateOf(Prefs.imperial(context)) }
     var odometer by remember { mutableStateOf(Prefs.odometerUnit(context)) }
+    var weatherOn by remember { mutableStateOf(Prefs.weatherOn(context)) }
 
     var typed by remember { mutableStateOf("") }
     var alsoBackups by remember { mutableStateOf(false) }
@@ -121,6 +123,20 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
             })
         }
         Text("Saved data and exports always stay metric.", style = MaterialTheme.typography.bodyMedium)
+
+        Text("Weather", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (weatherOn) "Weather lookup is on" else "Weather lookup is off", Modifier.weight(1f))
+            Switch(checked = weatherOn, onCheckedChange = {
+                weatherOn = it
+                Prefs.app(context).edit().putBoolean(Prefs.KEY_WEATHER_ON, it).apply()
+                if (it) enqueueWeatherNow(context)
+            })
+        }
+        Text(
+            "Sends each trip's date and location rounded to about 1 km to Open-Meteo, a free weather service, when on Wi-Fi.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
 
         Text("Odometer entry unit", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

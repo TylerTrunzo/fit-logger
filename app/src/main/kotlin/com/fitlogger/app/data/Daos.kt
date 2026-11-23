@@ -64,6 +64,16 @@ interface TripDao {
     )
     fun closedBefore(beforeId: Long, limit: Int): List<ClosedTripRow>
 
+    @Query("SELECT endMs FROM trip WHERE id = :tripId")
+    fun endMs(tripId: Long): Long?
+
+    /** Closed trips with no `trip_weather` row, newest first. */
+    @Query(
+        "SELECT id FROM trip WHERE endMs IS NOT NULL AND id NOT IN (SELECT tripId FROM trip_weather) " +
+            "ORDER BY id DESC LIMIT :limit",
+    )
+    fun needingWeather(limit: Int): List<Long>
+
     @Query("SELECT MAX(endMs) FROM trip WHERE endMs IS NOT NULL")
     fun lastEndMs(): Long?
 
@@ -94,6 +104,20 @@ interface SampleDao {
             "ORDER BY tMs, id LIMIT :limit",
     )
     fun page(tripId: Long, afterT: Long, afterId: Long, limit: Int): List<SampleEntity>
+
+    /** The first (or, with [newest], the last) GPS reading of [key] that has a value: its time and value. */
+    @Query(
+        "SELECT tMs, value FROM sample WHERE tripId = :tripId AND value IS NOT NULL AND channelId IN " +
+            "(SELECT id FROM channel WHERE source = 'GPS' AND `key` = :key) " +
+            "ORDER BY CASE WHEN :newest THEN -tMs ELSE tMs END, id LIMIT 1",
+    )
+    fun gpsEdge(tripId: Long, key: String, newest: Boolean): GpsReading?
+
+    @Query(
+        "SELECT value FROM sample WHERE tripId = :tripId AND tMs = :tMs AND value IS NOT NULL AND channelId IN " +
+            "(SELECT id FROM channel WHERE source = 'GPS' AND `key` = :key) ORDER BY id LIMIT 1",
+    )
+    fun gpsValueAt(tripId: Long, key: String, tMs: Long): Double?
 
     @Query("SELECT MAX(tMs) FROM sample WHERE tripId = :tripId")
     fun lastMs(tripId: Long): Long?
@@ -180,3 +204,6 @@ interface ScanDao {
     @Query("SELECT * FROM scan_reply WHERE runId = :runId ORDER BY tMs, id")
     fun repliesForRun(runId: Long): List<ScanReplyEntity>
 }
+
+/** One GPS reading: [tMs] and its non-null [value]. */
+data class GpsReading(val tMs: Long, val value: Double)

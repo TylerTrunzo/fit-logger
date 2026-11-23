@@ -54,4 +54,16 @@ interface TripStore {
 
     /** [unit] is the unit the owner entered: `"km"` or `"mi"`; [km] is always kilometres. */
     fun addOdometer(tMs: Long, utcOffsetMin: Int, km: Double, unit: String)
+
+    /** End time of a closed trip, or null when the trip is open or missing. */
+    fun tripEndMs(tripId: Long): Long?
+
+    /** Up to [limit] closed trips with no weather row yet (newest first). */
+    fun tripsNeedingWeather(limit: Int): List<Long>
+
+    /** ((lat, lon) of the first GPS fix, (lat, lon) of the last), or null when the trip has no complete fix. */
+    fun firstLastFix(tripId: Long): Pair<Pair<Double, Double>, Pair<Double, Double>>?
+
+    /** Stores weather rows; a row for the same trip and `which` replaces the old one. */
+    fun insertWeather(rows: List<WeatherEntity>)
 }

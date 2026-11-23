@@ -63,6 +63,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.fitlogger.app.auto.registerAll
 import com.fitlogger.app.backup.scheduleBackups
+import com.fitlogger.app.weather.scheduleWeather
 import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.ui.BackupsScreen
 import com.fitlogger.app.ui.Bonded
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         registerAll(this) // hands-free start triggers; idempotent
         scheduleBackups(this) // daily automatic backup; idempotent
+        scheduleWeather(this) // daily weather backfill on Wi-Fi; idempotent
         // The setup walkthrough on first run, otherwise the Live tab.
         val start = if (Prefs.setupDone(this)) Screen.Live else Screen.Setup
         setContent {

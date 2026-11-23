@@ -113,6 +113,25 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
 
     override fun lastDistanceSinceClearKm() = db.samples().lastDistanceSinceClear()
 
+    override fun tripEndMs(tripId: Long) = db.trips().endMs(tripId)
+
+    override fun tripsNeedingWeather(limit: Int) = db.trips().needingWeather(limit)
+
+    override fun firstLastFix(tripId: Long): Pair<Pair<Double, Double>, Pair<Double, Double>>? {
+        // A fix is a lat and a lon stamped with the same time; an edge reading with no partner has no fix.
+        fun fix(newest: Boolean): Pair<Double, Double>? {
+            val lat = db.samples().gpsEdge(tripId, "gps_lat", newest) ?: return null
+            val lon = db.samples().gpsValueAt(tripId, "gps_lon", lat.tMs) ?: return null
+            return lat.value to lon
+        }
+        val first = fix(false) ?: return null
+        return first to (fix(true) ?: return null)
+    }
+
+    override fun insertWeather(rows: List<WeatherEntity>) {
+        db.runInTransaction { for (r in rows) db.context().upsertWeather(r) }
+    }
+
     /** Closed trips newest first, with their stored summaries. Not on the main thread. */
     fun closedTrips(): List<ClosedTripRow> = db.trips().closedTrips()
 

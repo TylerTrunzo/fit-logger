@@ -228,6 +228,7 @@ class BootReceiver : BroadcastReceiver() {
             handleTrigger(ctx, Trigger.Boot)
             registerAll(ctx)
             com.fitlogger.app.backup.scheduleBackups(ctx)
+            com.fitlogger.app.weather.scheduleWeather(ctx)
         }
     }
 }

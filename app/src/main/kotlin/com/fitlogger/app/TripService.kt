@@ -28,6 +28,7 @@ import com.fitlogger.app.gps.GpsSampler
 import com.fitlogger.app.warn.LiveWarnings
 import com.fitlogger.app.warn.Notifications
 import com.fitlogger.app.warn.WarningService
+import com.fitlogger.app.weather.enqueueWeatherNow
 import com.fitlogger.obd.CaptureStatus
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.JsonlTranscriptSink
@@ -259,6 +260,7 @@ class TripService : Service() {
         var wall = newWallClock()
         val warnings = WarningService(st)
         val sink = RoomRecordSink(st, { wall.now() }, { ZoneId.systemDefault() }, appVersion(), onTripClosed = { id, endMs ->
+            enqueueWeatherNow(applicationContext) // derived data on Wi-Fi: never affects the closed trip (fails quietly)
             try {
                 Notifications.afterTrip(applicationContext, id, warnings.afterTrip(id, endMs))
             } catch (e: Exception) {

@@ -34,6 +34,7 @@ class FakeTripStore : TripStore, ExportSource {
     }
 
     val trips = linkedMapOf<Long, Trip>()
+    val weather = mutableListOf<WeatherEntity>()
     val looseEvents = mutableListOf<TripEvent>()
     val odometer = mutableListOf<List<Any>>()
 
@@ -104,6 +105,27 @@ class FakeTripStore : TripStore, ExportSource {
 
     override fun addOdometer(tMs: Long, utcOffsetMin: Int, km: Double, unit: String) {
         odometer += listOf(tMs, utcOffsetMin, km, unit)
+    }
+
+    override fun tripEndMs(tripId: Long) = trips[tripId]?.endMs
+
+    override fun tripsNeedingWeather(limit: Int) = trips.values
+        .filter { it.endMs != null && weather.none { w -> w.tripId == it.id } }
+        .sortedByDescending { it.id }.take(limit).map { it.id }
+
+    override fun firstLastFix(tripId: Long): Pair<Pair<Double, Double>, Pair<Double, Double>>? {
+        val s = trips[tripId]?.samples ?: return null
+        val lons = s.filter { it.key == "gps_lon" && it.value != null }.associate { it.tMs to it.value!! }
+        val fixes = s.filter { it.key == "gps_lat" && it.value != null && it.tMs in lons }.sortedBy { it.tMs }
+        if (fixes.isEmpty()) return null
+        return (fixes.first().value!! to lons.getValue(fixes.first().tMs)) to (fixes.last().value!! to lons.getValue(fixes.last().tMs))
+    }
+
+    override fun insertWeather(rows: List<WeatherEntity>) {
+        for (r in rows) {
+            weather.removeAll { it.tripId == r.tripId && it.which == r.which }
+            weather += r
+        }
     }
 
     // ExportSource
