@@ -13,8 +13,18 @@ sealed interface Trigger {
     data object Resume : Trigger
     /** TripService has a link to the adapter. */
     data object AdapterConnected : Trigger
-    /** TripService ended its session: neither probing nor connected. */
-    data object RecorderIdle : Trigger
+    /**
+     * TripService ended its session: neither probing nor connected. [connected] says the session had a link to the
+     * adapter, [hadTrip] that it recorded a trip (a watch after a trip counts); both false when nothing is known.
+     */
+    data class RecorderIdle(val connected: Boolean = false, val hadTrip: Boolean = false) : Trigger
+    /** The phone started charging (the one-time charging job fired); [onWifi] is true at home. */
+    data class ChargingStarted(val onWifi: Boolean) : Trigger
+    /** The phone was seen not charging: the next [ChargingStarted] counts as a new plug-in. */
+    data object NotCharging : Trigger
+    /** A scan owns the adapter: no trip start may be asked for. */
+    data object ScanStarted : Trigger
+    data object ScanEnded : Trigger
 }
 
 /** What to tell TripService. [Probe] → `ACTION_PROBE`; [SingleAttempt] → `ACTION_PROBE` with windowMs 0. */
@@ -23,6 +33,8 @@ sealed interface Decision {
     data object SingleAttempt : Decision
     /** `ACTION_STOP` with `onlyIfProbing` true: never ends a trip. */
     data object StopProbe : Decision
+    /** `ACTION_STOP` with `EXTRA_ONLY_IF_WAITING` true: ends the post-trip watch, never an open trip. */
+    data object EndWatch : Decision
     data object Ignore : Decision
 }
 
@@ -37,6 +49,14 @@ data class AutoState(
     val lastAttemptMs: Long? = null,
     val paused: Boolean = false,
     val pausedAtMs: Long? = null,
+    /** [Trigger.Periodic] is ignored until this epoch ms (quiet hour or back-off), or null. */
+    val periodicNotBeforeMs: Long? = null,
+    /** Index into [AutoStartPolicy.BACKOFF_MS] for the next connected session that records no trip. */
+    val backoffStep: Int = 0,
+    /** This plug-in already produced its probe (or was ignored); cleared by [Trigger.NotCharging]. */
+    val chargingHandled: Boolean = false,
+    /** A scan is running, so every external trigger is ignored. */
+    val scanning: Boolean = false,
 )
 
 /**
@@ -45,7 +65,14 @@ data class AutoState(
  *
  * - Entering a vehicle or the car's Bluetooth connecting → [Decision.Probe] for 15 min at 20 s.
  * - Leaving the vehicle / the car's Bluetooth disconnecting while probing and not connected → [Decision.StopProbe].
- * - [Trigger.Periodic] → [Decision.SingleAttempt], unless probing, connected, or an attempt started < 10 min ago.
+ * - [Trigger.Periodic] → [Decision.SingleAttempt], unless probing, connected, an attempt started < 10 min ago, or
+ *   inside the quiet hour after a trip ([QUIET_MS]) / the back-off after a connected session without a trip
+ *   ([BACKOFF_MS]: 1 h, 2 h, 4 h, then 4 h). A trip resets the back-off. Entering a vehicle, the car's Bluetooth and
+ *   a fresh plug-in are not blocked by either.
+ * - Leaving the vehicle / the car's Bluetooth disconnecting while connected → [Decision.EndWatch].
+ * - [Trigger.ChargingStarted] off Wi-Fi → [Decision.Probe], once per plug-in (until [Trigger.NotCharging]); on Wi-Fi,
+ *   paused or scanning → ignored.
+ * - [Trigger.ScanStarted] ignores every external trigger until [Trigger.ScanEnded] or [Trigger.Boot].
  * - [Trigger.Pause] pauses: every trigger is ignored until [Trigger.Resume], leaving the vehicle, the car's Bluetooth
  *   disconnecting, or 4 h passing (a pause lasts "until the next trip"). The trigger that ends a pause by leaving is
  *   itself ignored; a trigger arriving after the 4 h is handled normally.
@@ -61,14 +88,27 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
         // Connection bookkeeping always applies, also while paused.
         when (t) {
             Trigger.AdapterConnected -> s = s.copy(connected = true, probing = false)
-            Trigger.RecorderIdle -> s = s.copy(connected = false, probing = false)
-            Trigger.Boot -> s = s.copy(connected = false, probing = false)
+            is Trigger.RecorderIdle -> s = idle(s.copy(connected = false, probing = false), t, now)
+            Trigger.Boot -> s = s.copy(connected = false, probing = false, scanning = false)
+            Trigger.ScanStarted -> s = s.copy(scanning = true, probing = false)
+            Trigger.ScanEnded -> s = s.copy(scanning = false)
+            Trigger.NotCharging -> s = s.copy(chargingHandled = false)
             else -> Unit
         }
         if (s.paused && now - (s.pausedAtMs ?: now) >= PAUSE_MAX_MS) s = s.copy(paused = false, pausedAtMs = null)
         val (next, decision) = decide(s, t, now)
         state = next
         return decision
+    }
+
+    /** Quiet hour after a trip; back-off after a connected session that recorded none; nothing when never connected. */
+    private fun idle(s: AutoState, t: Trigger.RecorderIdle, now: Long): AutoState = when {
+        !t.connected -> s
+        t.hadTrip -> s.copy(backoffStep = 0, periodicNotBeforeMs = now + QUIET_MS)
+        else -> s.copy(
+            periodicNotBeforeMs = now + BACKOFF_MS[s.backoffStep],
+            backoffStep = minOf(s.backoffStep + 1, BACKOFF_MS.lastIndex),
+        )
     }
 
     private fun decide(s: AutoState, t: Trigger, now: Long): Pair<AutoState, Decision> {
@@ -78,19 +118,36 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
             val ends = t == Trigger.InVehicleExit || t == Trigger.CarBtDisconnected
             return (if (ends) s.copy(paused = false, pausedAtMs = null) else s) to Decision.Ignore
         }
+        val internal = t is Trigger.RecorderIdle || t == Trigger.AdapterConnected || t == Trigger.Boot ||
+            t == Trigger.NotCharging || t == Trigger.ScanStarted || t == Trigger.ScanEnded
+        if (s.scanning && !internal) return s to Decision.Ignore
         return when (t) {
             Trigger.InVehicleEnter, Trigger.CarBtConnected ->
                 s.copy(probing = true, lastAttemptMs = now) to Decision.Probe(PROBE_WINDOW_MS, PROBE_INTERVAL_MS)
             Trigger.InVehicleExit, Trigger.CarBtDisconnected ->
-                if (s.probing && !s.connected) s.copy(probing = false) to Decision.StopProbe else s to Decision.Ignore
+                when {
+                    s.probing && !s.connected -> s.copy(probing = false) to Decision.StopProbe
+                    s.connected -> s to Decision.EndWatch
+                    else -> s to Decision.Ignore
+                }
             Trigger.Periodic -> {
                 val recent = s.lastAttemptMs?.let { now - it in 0 until PERIODIC_MIN_GAP_MS } ?: false
-                if (s.probing || s.connected || recent) {
+                val quiet = s.periodicNotBeforeMs?.let { now < it } ?: false
+                if (s.probing || s.connected || recent || quiet) {
                     s to Decision.Ignore
                 } else {
                     s.copy(probing = true, lastAttemptMs = now) to Decision.SingleAttempt
                 }
             }
+            is Trigger.ChargingStarted ->
+                if (s.chargingHandled) {
+                    s to Decision.Ignore
+                } else if (t.onWifi) {
+                    s.copy(chargingHandled = true) to Decision.Ignore
+                } else {
+                    s.copy(chargingHandled = true, probing = true, lastAttemptMs = now) to
+                        Decision.Probe(PROBE_WINDOW_MS, PROBE_INTERVAL_MS)
+                }
             else -> s to Decision.Ignore
         }
     }
@@ -100,6 +157,10 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
         const val PROBE_INTERVAL_MS = 20_000L
         const val PERIODIC_MIN_GAP_MS = 10 * 60_000L
         const val PAUSE_MAX_MS = 4 * 60 * 60_000L
+        /** No periodic attempt for this long after a session that recorded a trip. */
+        const val QUIET_MS = 60 * 60_000L
+        /** Wait after a connected session without a trip: 1 h, then 2 h, then 4 h (stays). */
+        val BACKOFF_MS = listOf(1, 2, 4).map { it * 60 * 60_000L }
     }
 }
 

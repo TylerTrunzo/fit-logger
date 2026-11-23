@@ -83,6 +83,7 @@ internal fun handleTrigger(context: Context, t: Trigger) {
         is Decision.Probe -> startProbe(ctx, d.windowMs, d.intervalMs)
         Decision.SingleAttempt -> startProbe(ctx, 0, AutoStartPolicy.PROBE_INTERVAL_MS)
         Decision.StopProbe -> stopProbe(ctx)
+        Decision.EndWatch -> Unit // Task 6: ACTION_STOP with EXTRA_ONLY_IF_WAITING
         Decision.Ignore -> Unit
     }
 }

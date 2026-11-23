@@ -208,7 +208,7 @@ class TripService : Service() {
     private fun onSessionFinished(s: Session) {
         if (destroyed || session !== s) return // superseded by a newer START, or the instance is gone
         session = null
-        runCatching { AutoStartState.onIdle(applicationContext) }
+        runCatching { AutoStartState.onIdle(applicationContext, connected = false, hadTrip = false) } // Task 6: real session outcome
         if (s.endReason == PAUSED) showFinalNotification("Paused") else removeNotification()
         // Only stops when no command arrived after the last one handled; a queued START keeps the service.
         stopSelf(lastStartId)
@@ -540,7 +540,7 @@ class TripService : Service() {
         session?.let {
             if (it.endReason == null) it.endReason = STOPPED
             it.job.cancel()
-            runCatching { AutoStartState.onIdle(applicationContext) }
+            runCatching { AutoStartState.onIdle(applicationContext, connected = false, hadTrip = false) } // Task 6: real session outcome
         }
         session = null
         scope.cancel()
