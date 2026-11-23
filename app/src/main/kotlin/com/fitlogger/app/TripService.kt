@@ -270,6 +270,8 @@ class TripService : Service() {
         val gps = GpsSampler(this, { wall.now() }, { sink.gpsSamples(it) }) { logGpsError(sink, wall.now(), it) }
         var transport: BluetoothSppTransport? = null
         var carriedStats: List<PollStat> = emptyList()
+        // Per session, keyed by trip: a reconnect that continues a trip must not raise its alerts again.
+        val liveWarnings = LiveWarnings(st)
         var holdsWakeLock = false
         try {
             // A stopped session may still be unwinding (BluetoothSocket.connect is not cancellable); never overlap it.
@@ -289,7 +291,7 @@ class TripService : Service() {
                 runCatching { AutoStartState.onConnected(applicationContext) }
                 wall = newWallClock()
                 acquireWakeLock() // renews the timeout for each connection
-                val ended = runConnection(s, t, recSink, sink, gps, wall)
+                val ended = runConnection(s, t, recSink, sink, gps, wall, liveWarnings)
                 t.close()
                 transport = null
                 carriedStats = ended?.stats.orEmpty()
@@ -352,6 +354,7 @@ class TripService : Service() {
         sink: RoomRecordSink,
         gps: GpsSampler,
         wall: WallClock,
+        liveWarnings: LiveWarnings,
     ): RecorderStatus.Ended? = coroutineScope {
         val ticker = launch {
             while (isActive) {
@@ -362,7 +365,6 @@ class TripService : Service() {
         val transcript = openTranscript(wall) ?: NoTranscript
         var ended: RecorderStatus.Ended? = null
         var gpsOn = false
-        val liveWarnings = LiveWarnings(store)
         try {
             TripRecorder.run(t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm()).collect { st ->
                 if (st is RecorderStatus.Recording) {
@@ -397,7 +399,7 @@ class TripService : Service() {
     private fun liveAlertLine(live: LiveWarnings, sink: RoomRecordSink, st: RecorderStatus.Recording, nowMs: Long): String? {
         try {
             val tripId = sink.openTripId() ?: return null
-            for (w in live.onRecording(st.startedMs, tripId, st.latest, nowMs)) Notifications.liveAlert(applicationContext, w)
+            for (w in live.onRecording(tripId, st.latest, nowMs)) Notifications.liveAlert(applicationContext, tripId, w)
             return live.active.takeIf { it.isNotEmpty() }?.joinToString(" | ") { com.fitlogger.app.warn.liveAlertText(it) }
         } catch (e: Exception) {
             Log.e(TAG, "live alerts failed", e)

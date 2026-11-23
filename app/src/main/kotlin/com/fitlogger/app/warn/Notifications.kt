@@ -43,9 +43,9 @@ object Notifications {
         nm.createNotificationChannel(NotificationChannel(AFTER_TRIP_CHANNEL, "After-trip summary", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
-    /** Heads-up alert, one id per rule so it is posted once per trip and replaces itself; nothing to tap. */
-    fun liveAlert(context: Context, w: Warning) {
-        post(context, ALERT_BASE_ID + (w.rule.hashCode() and 0xFF)) {
+    /** Heads-up alert, tagged with the trip and one id per rule: posted once per trip, and a new trip's alert sounds again; nothing to tap. */
+    fun liveAlert(context: Context, tripId: Long, w: Warning) {
+        post(context, tripId.toString(), ALERT_BASE_ID + (w.rule.hashCode() and 0xFF)) {
             NotificationCompat.Builder(context, ALERTS_CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_warning)
                 .setContentTitle("Car alert")
@@ -59,7 +59,7 @@ object Notifications {
 
     /** One notification per closed trip with its warnings (silent when there are none) and a "Tag this trip" action. */
     fun afterTrip(context: Context, tripId: Long, warnings: List<Warning>) {
-        post(context, AFTER_TRIP_BASE_ID + (tripId % 100_000).toInt()) {
+        post(context, null, AFTER_TRIP_BASE_ID + (tripId % 100_000).toInt()) {
             val open = Intent(context, MainActivity::class.java)
                 .putExtra(MainActivity.EXTRA_TAG_TRIP_ID, tripId)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -79,7 +79,7 @@ object Notifications {
         }
     }
 
-    private fun post(context: Context, id: Int, build: () -> Notification) {
+    private fun post(context: Context, tag: String?, id: Int, build: () -> Notification) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -87,7 +87,7 @@ object Notifications {
                 return
             }
             ensureChannels(context)
-            context.getSystemService(NotificationManager::class.java)?.notify(id, build())
+            context.getSystemService(NotificationManager::class.java)?.notify(tag, id, build())
         } catch (e: Exception) {
             Log.w(TAG, "could not post notification", e)
         }

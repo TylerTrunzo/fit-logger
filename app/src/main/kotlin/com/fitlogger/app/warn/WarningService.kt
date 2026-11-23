@@ -31,17 +31,20 @@ class WarningService(private val store: TripStore) {
  * alert stored as a live warning and as a `warning` event at the moment it fired. Blocking: not on the main thread.
  */
 class LiveWarnings(private val store: TripStore) {
-    private var tripKey: Long? = null
+    private var currentTripId: Long? = null
     private var alerts: LiveAlerts? = null
     private val raised = ArrayList<Warning>()
 
     /** Alerts raised so far on the current trip. */
     val active: List<Warning> get() = raised.toList()
 
-    /** [tripKey] identifies the trip (its start time); returns the alerts newly raised by this reading. */
-    fun onRecording(tripKey: Long, tripId: Long, latest: Map<String, Pair<Double, Long>>, nowMs: Long): List<Warning> {
-        if (tripKey != this.tripKey || alerts == null) {
-            this.tripKey = tripKey
+    /**
+     * Returns the alerts newly raised by this reading of trip [tripId]. The same trip id (e.g. after a reconnect) keeps
+     * its alerts and what they already raised; a different trip id starts fresh, seeded from the last closed trip.
+     */
+    fun onRecording(tripId: Long, latest: Map<String, Pair<Double, Long>>, nowMs: Long): List<Warning> {
+        if (tripId != currentTripId || alerts == null) {
+            currentTripId = tripId
             raised.clear()
             alerts = LiveAlerts(store.lastMilOn())
         }

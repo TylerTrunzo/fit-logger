@@ -88,19 +88,38 @@ class WarningServiceTest {
         val cur = store.openTrip(50_000, 0, "UTC", report, "t")
         val live = LiveWarnings(store)
         val hot = mapOf("coolant_1" to (115.0 to 60_000L))
-        assertTrue(live.onRecording(50_000, cur, hot, 60_000).isEmpty())
-        val fired = live.onRecording(50_000, cur, hot + ("coolant_1" to (115.0 to 80_000L)), 80_000)
+        assertTrue(live.onRecording(cur, hot, 60_000).isEmpty())
+        val fired = live.onRecording(cur, hot + ("coolant_1" to (115.0 to 80_000L)), 80_000)
         assertEquals(listOf("coolant"), fired.map { it.rule })
         assertEquals(fired, store.warnings(cur))
         assertEquals(listOf("warning"), store.trips.getValue(cur).events.map { it.type })
-        assertTrue(live.onRecording(50_000, cur, hot + ("coolant_1" to (115.0 to 90_000L)), 90_000).isEmpty())
+        assertTrue(live.onRecording(cur, hot + ("coolant_1" to (115.0 to 90_000L)), 90_000).isEmpty())
+    }
+
+    @Test fun sameTripAfterReconnectDoesNotAlertAgainNewTripDoes() {
+        val first = store.openTrip(0, 0, "UTC", report, "t")
+        val live = LiveWarnings(store)
+        fun hot(t: Long) = mapOf("coolant_1" to (115.0 to t))
+        live.onRecording(first, hot(1_000), 1_000)
+        assertEquals(1, live.onRecording(first, hot(25_000), 25_000).size)
+        // Reconnect: the same trip continues, with the same holder.
+        assertTrue(live.onRecording(first, hot(40_000), 40_000).isEmpty())
+        assertEquals(1, live.active.size, "line kept across the reconnect")
+        assertEquals(1, store.warnings(first).size)
+        // A new trip starts fresh.
+        val second = store.openTrip(100_000, 0, "UTC", report, "t")
+        assertTrue(live.active.isNotEmpty())
+        live.onRecording(second, hot(101_000), 101_000)
+        assertTrue(live.active.isEmpty())
+        assertEquals(1, live.onRecording(second, hot(125_000), 125_000).size)
+        assertEquals(1, store.warnings(second).size)
     }
 
     @Test fun milAlertUsesPreviousTripLastReading() {
         val prev = closedTrip(0, summary())
         store.insertSamples(prev, listOf(Sample(5, "E", "mil_on", 0.0, null)))
         val cur = store.openTrip(50_000, 0, "UTC", report, "t")
-        val fired = LiveWarnings(store).onRecording(50_000, cur, mapOf("mil_on" to (1.0 to 51_000L)), 51_000)
+        val fired = LiveWarnings(store).onRecording(cur, mapOf("mil_on" to (1.0 to 51_000L)), 51_000)
         assertEquals(listOf("dtc"), fired.map { it.rule })
     }
 
