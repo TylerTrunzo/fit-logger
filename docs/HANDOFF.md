@@ -1,6 +1,6 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-11-22: the v1 build (Phase 1A + 1B + 1C) is done on branch `claude/bold-ritchie-hmphej`, not yet released.
+Last updated 2026-11-23: v0.3.0 is built on branch `claude/bold-ritchie-hmphej` (on top of the v0.2.0 build, which is on the owner's phone); v0.3.0 is not released yet.
 
 ## What this is
 An Android app (Kotlin) for the owner's **2019 Honda Fit** that logs as much real OBD-II data as
@@ -10,8 +10,9 @@ will later be merged with the owner's ChatGPT master spreadsheet (maintenance, f
 into one dataset. No AI inside the app. iPhone is out of scope.
 
 ## Read next
-0. `docs/superpowers/specs/2026-11-23-v030-design.md` — **current work**: the v0.3.0 design, awaiting owner approval; then the plan. Decisions behind it: `2026-11-23-v030-decisions.md`.
-0b. `docs/superpowers/v0.2.1-backlog.md` — agreed items for the next small update (planned, not started).
+0. `docs/superpowers/specs/2026-11-23-v030-design.md` — **current work**: the approved v0.3.0 design (built). Decisions behind it: `2026-11-23-v030-decisions.md`. The plan: `docs/superpowers/plans/2026-11-23-v030-build.md`.
+0a. `docs/superpowers/v0.3.0-owner-checklist.md` — what the owner does to install and test v0.3.0.
+0b. `docs/superpowers/v0.2.1-backlog.md` — its items were all folded into v0.3.0.
 1. `docs/superpowers/specs/2026-11-21-fit-obd-logger-design.md` — the approved design (goals,
    anti-goals, data model, phases, agreed follow-ons).
 2. `docs/superpowers/phase0-findings.md` — what the real car does (29-bit CAN, ECU `18DAF10E`,
@@ -25,23 +26,28 @@ into one dataset. No AI inside the app. iPhone is out of scope.
 ## State
 - `main` holds Phase 0 plus fixes, app **v0.1.4**, installed on the owner's phone and working:
   connects, discovers, polls everything, saves a raw transcript, on-screen log viewer, "Save logs to
-  Downloads". Its data is Phase 0 capture only: nothing to migrate into v0.2.0.
+  Downloads". Its data was Phase 0 capture only.
 - Branch `claude/bold-ritchie-hmphej` holds **v1** (1A trip recording, 1B hands-free start, 1C Excel
   workbook / zip exports, automatic backups with restore). All unit tests pass and the debug APK
-  builds. **Not released yet**: no signed v0.2.0 APK and no tag exist. The branch still has to be
+  builds. v0.2.0 is on the owner's phone and recording real drives. The branch still has to be
   merged into `main` (or released from the branch) by the owner.
 - Owner decisions after reviewing the master workbook are at the end of the spec (metric exports,
   workbook-matching sheets, optional odometer entry, one release).
+- **v0.3.0 is built on the same branch, not released** (no tag yet). It adds: adapter sleep (quiet hour and
+  back-off), start on plug-in, a 20-minute watch after a trip, `engine_off` close reason, GPS and damaged-database
+  fixes, the exact read-only command guard, after-trip warnings and three live alerts, Open-Meteo weather on Wi-Fi,
+  trip tags and notes, the resumable Honda scan with its zip file, and database version 2 (additive migration). All
+  unit tests pass and the debug APK builds; `APP_VERSION=0.3.0` gives versionCode 300. Not yet tested on the phone.
 - Roadmap: 1A trip recording → 1B hands-free start → 1C exports (single Excel workbook + full zip +
   README) and automatic backups with restore (**all built, v0.2.0**) → warnings, weather backfill, trip
   tags → Phase 2 Honda enhanced data (verified codes only) → Phase 3+ phone sensors →
   master-spreadsheet integration.
 
 ## Next
-1. Release v0.2.0 (see "Build and release") and have the owner work through
-   `docs/superpowers/v0.2.0-owner-checklist.md`. Compare the owner's Excel export (OBD Vehicle Health
-   sheet) against the master workbook's layout; fix what the first drives show.
-2. Then plan the next step: warnings, weather backfill, trip tags.
+1. Release v0.3.0 (see "Build and release") and have the owner work through
+   `docs/superpowers/v0.3.0-owner-checklist.md`. Things to check from what comes back: the first plugged-in
+   drive's export (was the 6-minute late start slow detection?), the weather status, and the Honda scan zip.
+2. Then plan Phase 2 (Honda enhanced data) from the scan results, verified codes only.
 
 ## Owner preferences
 - Plain language; the owner is not a developer. Explain what to tap.
@@ -56,9 +62,10 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   :app:testDebugUnitTest :app:assembleDebug`.
 - Signing: keystore `release/fitlogger-release.jks` (alias `fitlogger`); password is the GitHub
   Actions secret `RELEASE_KEYSTORE_PASSWORD` (owner also has it). Never regenerate the key.
-- versionCode is derived from the version (`0.1.4` → 104, `0.2.0` → 200). `APP_VERSION=x.y.z` or a
+- versionCode is derived from the version (`0.1.4` → 104, `0.2.0` → 200, `0.3.0` → 300). `APP_VERSION=x.y.z` or a
   `vX.Y.Z` tag sets it.
-- **To release v0.2.0**: the owner opens the repository on GitHub → Releases → "Draft a new release",
+- **To release v0.3.0** (v0.2.0 is already out): the same steps with the tag `v0.3.0` (versionCode 300).
+  Original v0.2.0 steps: the owner opens the repository on GitHub → Releases → "Draft a new release",
   creates the tag `v0.2.0` on the branch to release (merge `claude/bold-ritchie-hmphej` into `main`
   first, or pick the branch as the target) and publishes it. `.github/workflows/release.yml` then
   builds the signed APK (versionCode 200 from the tag) and attaches it to the release.
@@ -70,8 +77,8 @@ into one dataset. No AI inside the app. iPhone is out of scope.
 - Stale remote branches `phase0-capture` and `fix/v0.1.1-diagnostics` can be deleted by the owner.
 
 ## Hard rules (from the spec)
-- Read-only toward the car: only modes 01, 03, 06, 07, 09, 0A plus AT/ST adapter commands; the
-  guard in `ElmSession` enforces it. Never clear codes.
+- Read-only toward the car: trip logging uses only modes 01, 03, 06, 07, 09, 0A; the Honda scan also uses
+  02, 19, 1A, 21, 22, 24. Adapter commands are an exact allowlist. The guard in `ElmSession` enforces it. Never clear codes.
 - Store SI/native units; convert only for display/export.
 - Every update must install over the old version (same key, higher versionCode, no destructive DB
   migrations).

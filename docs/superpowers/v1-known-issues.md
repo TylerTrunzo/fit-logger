@@ -24,6 +24,7 @@ build notes (the v1 build ledger).
 - Data-quality request counts cover only the last connection of a trip that reconnected, and are missing on interrupted trips.
 
 ## Trip service and notification (app)
+- Fixed in v0.3.0: the adapter no longer stays awake because of the 15-minute check (quiet hour and back-off), and switching off is recorded as `engine_off`.
 - The notification can still say "Recording" for up to 3 minutes after a trip ends.
 - No Pause button during the 30 s reconnect window.
 - A trip paused or stopped during a reconnect gets the current time as its end, not the last reading.
@@ -34,7 +35,7 @@ build notes (the v1 build ledger).
 - An adapter that keeps dropping and coming back is retried without a limit.
 - Closing a trip left open by a crash writes its "app restart" note and the close in two steps (not one transaction).
 
-- An error inside the GPS listener (sink.gpsSamples on the GPS thread) is not caught and would crash the app.
+- ~~An error inside the GPS listener (sink.gpsSamples on the GPS thread) is not caught and would crash the app.~~ Fixed in v0.3.0 (logged as a `gps_error` event).
 
 ## Hands-free start (app)
 - When Android refuses to start the service from inside the service, the refusal is not recorded; a later success clears the last blocked note.
@@ -70,7 +71,20 @@ build notes (the v1 build ledger).
 - Backup retention counts months in UTC rather than local time.
 - The first start after a restore may do recovery file moves on the main thread.
 - The recovery message after a put-back can name the wrong data in rare cases; files named `.unopenable-*` are not mentioned to the owner.
+- Fixed in v0.3.0: a damaged file that cannot be moved aside no longer stops logging silently (the owner is told, the file stays), and no thread can reopen a fresh empty database after damage is found.
 - If storage keeps damaging the database, each fresh database is set aside again and the app restarts each time (a restart loop until the phone's storage is fixed); every damaged file is kept as `corrupt-*`.
-- A damaged database is set aside only while its "database damaged" message is pending; if the app is killed before that message is saved, the next start could treat the missing file as an interrupted restore and put an old pre-restore copy back (the damaged data is kept as `corrupt-*`).
+- ~~A damaged database is set aside only while its "database damaged" message is pending; if the app is killed before that message is saved, the next start could treat the missing file as an interrupted restore and put an old pre-restore copy back (the damaged data is kept as `corrupt-*`).~~ Fixed in v0.3.0 (the message is saved before the file is moved).
 - A damaged live database counts as "opened fine" when rotating restore safety copies, so one safety generation can be lost (the data is kept as `corrupt-*`).
 - Swap and rollback logic and some retention edge cases are not covered by tests.
+
+## v0.3.0 (small issues left, none loses data or stores a fake reading)
+
+- A short, quiet start-up: a Stop tapped just as a trip starts could end the trip as "stopped"; a refused background start after a scan pause is only logged.
+- Warnings and alerts: no tests at the exact limits (fuel trim 10.0, 13.5 V, 300 s); the live-alert hold times assume an update about once a second; the check-engine light is compared to exactly 1.
+- Warnings history picks the "previous trip" by trip number rather than start time.
+- Weather: a "too many requests" or "timeout" answer is treated as final instead of retried; the error log says "will retry" for answers that will not be retried; an invalid number can show as 0.0.
+- Trip notes: the note is saved a moment after typing, so killing the app within one second loses the last words; a "not found" notice can linger.
+- Trip README: wording says "previous trip" and "three trips" in fixed text; the Units row leaves out the US-gallon exception; the adapter address is written in the scan README.
+- Honda scan: one dropped answer in the first check (engine running, car still) pauses the scan, and the 30-second re-check can take up to about 55 s; a scan Start tapped just as one finishes can be ignored; Mode 19 failure type 00 gets no second pass; some commands are not checked for a matching echo; the file reads the database in two passes, so a scan still running can show slightly different numbers.
+- Damaged-database recovery: a file that was only partly moved is reported as left in place; the "left in place" message can show once more after a restore; a failed flag-clear could set aside a healthy database (rare); a few extra app restarts are possible in odd cases.
+- Not covered by tests yet: the new Settings, scan and notification screens on a real phone; starting, stopping and restoring wiring in the service and activity; the first run of the version 1 to 2 database upgrade on a phone (the owner checklist covers it).
