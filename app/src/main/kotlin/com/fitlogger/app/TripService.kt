@@ -20,6 +20,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.fitlogger.app.auto.AutoStartState
 import com.fitlogger.app.auto.noteNotChargingIfUnplugged
+import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.TripCloser
@@ -152,6 +153,8 @@ class TripService : Service() {
     // ---- commands (main thread) ----
 
     private fun start(windowMs: Long, intervalMs: Long, kick: Boolean = false) {
+        // A damaged database (or a restore swap) refuses every use in this process: no session, no crash, no restart.
+        FitDatabase.unusableReason()?.let { refuseUnusableDatabase(it); return }
         clearPause()
         if (CaptureService.status.value.let { it != null && it !is CaptureStatus.Ended }) {
             setError("diagnostic capture is running")
@@ -234,9 +237,23 @@ class TripService : Service() {
 
     // ---- session (IO) ----
 
+    /** Records a start refused because the database may not be used (shown on the Live screen like other refusals). */
+    private fun refuseUnusableDatabase(reason: String, run: Long? = null) {
+        setError(reason, run)
+        runCatching { AutoStartState.recordBlocked(applicationContext, "database unusable: $reason") }
+    }
+
     private suspend fun runSession(s: Session, previous: Job?) {
+        // The first use in a fresh process opens the database, which can refuse (a damaged file still in place).
+        val st = try {
+            store
+        } catch (e: Exception) {
+            Log.w(TAG, "session refused: database unusable", e)
+            refuseUnusableDatabase(e.message ?: "database unusable", s.run)
+            return
+        }
         var wall = newWallClock()
-        val sink = RoomRecordSink(store, { wall.now() }, { ZoneId.systemDefault() }, appVersion())
+        val sink = RoomRecordSink(st, { wall.now() }, { ZoneId.systemDefault() }, appVersion())
         val recSink = ServiceSink(sink, s)
         // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
         val gps = GpsSampler(this, { wall.now() }, { sink.gpsSamples(it) }) { logGpsError(sink, wall.now(), it) }
@@ -453,7 +470,7 @@ class TripService : Service() {
     }.getOrNull() ?: "?"
 
     private fun writeEvent(e: TripEvent) {
-        val st = store
+        val st = runCatching { store }.getOrNull() ?: return // database unusable in this process
         eventScope.launch { runCatching { st.insertEvent(null, e) } }
     }
 

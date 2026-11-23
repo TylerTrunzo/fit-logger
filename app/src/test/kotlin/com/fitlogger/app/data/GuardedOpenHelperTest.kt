@@ -98,6 +98,8 @@ class GuardedOpenHelperTest {
         assertTrue(blockDone.await(5, TimeUnit.SECONDS))
         opener.join(5_000)
         blocker.join(5_000)
+        assertFalse(opener.isAlive, "opener did not finish")
+        assertFalse(blocker.isAlive, "blocker did not finish")
         assertTrue(opened.get().exceptionOrNull() is IllegalStateException, "in-flight open handed out a database")
     }
 

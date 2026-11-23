@@ -1,6 +1,7 @@
 package com.fitlogger.app.data
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -98,6 +99,47 @@ class CorruptionSetAsideTest {
         val result = SetAsideOnCorruptionFactory.handleCorruption("/d/fitlogger.db", {}, { error("prefs") }, { moved = true }, quiet)
         assertEquals(SetAsideResult.MOVED, result)
         assertTrue(moved)
+    }
+
+    @Test
+    fun startupWithoutInPlaceFlag_opensNormallyAndDoesNotTouchTheFile() {
+        var retries = 0
+        assertEquals(FitDatabase.DamagedStartup.Normal, FitDatabase.startupDecision(flagSet = false) { retries++; true })
+        assertEquals(0, retries)
+    }
+
+    @Test
+    fun startupRetryMoves_continuesOnAFreshDatabase() {
+        assertEquals(FitDatabase.DamagedStartup.MovedNow, FitDatabase.startupDecision(flagSet = true) { true })
+    }
+
+    @Test
+    fun startupRetryFails_databaseUnusableButNoRestart() {
+        assertEquals(FitDatabase.DamagedStartup.StillInPlace, FitDatabase.startupDecision(flagSet = true) { false })
+        // The process stays up: the reason tells the owner what to do and does not announce a restart.
+        val reason = FitDatabase.blockReason(swapping = false, damaged = true, inPlace = true)!!
+        assertTrue(reason.contains("could not be moved aside"))
+        assertTrue(reason.contains("Backups"))
+        assertFalse(reason.contains("restart"))
+        // A restore swap in this state still reports the damage, not the swap.
+        assertEquals(reason, FitDatabase.blockReason(swapping = true, damaged = true, inPlace = true))
+    }
+
+    @Test
+    fun startupRetry_isTheCallbackSequenceWithoutRestart() {
+        // The retry runs handleCorruption directly (no afterSetAside, so nothing can restart): message before move,
+        // and the not-moved text again when it still fails.
+        val steps = mutableListOf<String>()
+        val decision = FitDatabase.startupDecision(flagSet = true) {
+            SetAsideOnCorruptionFactory.handleCorruption(
+                "/data/fitlogger.db", {}, { steps += "message:$it" }, { steps += "move"; throw IOException("EROFS") }, quiet,
+            ) == SetAsideResult.MOVED
+        }
+        assertEquals(FitDatabase.DamagedStartup.StillInPlace, decision)
+        assertEquals(
+            listOf("message:${FitDatabase.DAMAGED_MESSAGE}", "move", "message:${FitDatabase.DAMAGED_NOT_MOVED_MESSAGE}"),
+            steps,
+        )
     }
 
     @Test
