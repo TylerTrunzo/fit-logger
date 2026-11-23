@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Only the weather lookup uses it, and only to the Open-Meteo hosts (weather/WeatherFetch.kt). -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -15,6 +17,7 @@
 
     <application
         android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:label="Fit Logger"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
@@ -42,6 +45,10 @@
             android:name=".TripService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location" />
+        <service
+            android:name=".scan.ScanService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
         <!-- Hands-free start (auto/Triggers.kt). -->
         <receiver
             android:name=".auto.ActivityTransitionReceiver"

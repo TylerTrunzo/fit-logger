@@ -55,6 +55,26 @@ interface TripDao {
     )
     fun closedTripsStarting(fromMs: Long, toMs: Long): List<ExportTripRow>
 
+    /** Closed trips with a stored summary and id below [beforeId], newest first. */
+    @Query(
+        "SELECT t.id AS id, t.startMs AS startMs, t.endMs AS endMs, t.utcOffsetMin AS utcOffsetMin, " +
+            "t.closeReason AS closeReason, t.shortTrip AS shortTrip, s.json AS summaryJson " +
+            "FROM trip t JOIN trip_summary s ON s.tripId = t.id WHERE t.endMs IS NOT NULL AND t.id < :beforeId " +
+            "ORDER BY t.id DESC LIMIT :limit",
+    )
+    fun closedBefore(beforeId: Long, limit: Int): List<ClosedTripRow>
+
+    @Query("SELECT endMs FROM trip WHERE id = :tripId")
+    fun endMs(tripId: Long): Long?
+
+    /** Closed trips with no `trip_weather` row, or only `error` rows fetched before [cutoffMs], newest first. */
+    @Query(
+        "SELECT id FROM trip WHERE endMs IS NOT NULL AND id NOT IN " +
+            "(SELECT tripId FROM trip_weather WHERE status != 'error' OR fetchedMs >= :cutoffMs) " +
+            "ORDER BY id DESC LIMIT :limit",
+    )
+    fun needingWeather(limit: Int, cutoffMs: Long): List<Long>
+
     @Query("SELECT MAX(endMs) FROM trip WHERE endMs IS NOT NULL")
     fun lastEndMs(): Long?
 
@@ -86,6 +106,20 @@ interface SampleDao {
     )
     fun page(tripId: Long, afterT: Long, afterId: Long, limit: Int): List<SampleEntity>
 
+    /** The first (or, with [newest], the last) GPS reading of [key] that has a value: its time and value. */
+    @Query(
+        "SELECT tMs, value FROM sample WHERE tripId = :tripId AND value IS NOT NULL AND channelId IN " +
+            "(SELECT id FROM channel WHERE source = 'GPS' AND `key` = :key) " +
+            "ORDER BY CASE WHEN :newest THEN -tMs ELSE tMs END, id LIMIT 1",
+    )
+    fun gpsEdge(tripId: Long, key: String, newest: Boolean): GpsReading?
+
+    @Query(
+        "SELECT value FROM sample WHERE tripId = :tripId AND tMs = :tMs AND value IS NOT NULL AND channelId IN " +
+            "(SELECT id FROM channel WHERE source = 'GPS' AND `key` = :key) ORDER BY id LIMIT 1",
+    )
+    fun gpsValueAt(tripId: Long, key: String, tMs: Long): Double?
+
     @Query("SELECT MAX(tMs) FROM sample WHERE tripId = :tripId")
     fun lastMs(tripId: Long): Long?
 
@@ -98,6 +132,13 @@ interface SampleDao {
             "AND value IS NOT NULL ORDER BY tripId DESC, tMs DESC LIMIT 1",
     )
     fun lastDistanceSinceClear(): Double?
+
+    /** Latest `mil_on` reading of the most recently closed trip, or null when it has none. */
+    @Query(
+        "SELECT value FROM sample WHERE tripId = (SELECT id FROM trip WHERE endMs IS NOT NULL ORDER BY id DESC LIMIT 1) " +
+            "AND channelId IN (SELECT id FROM channel WHERE `key` = 'mil_on') AND value IS NOT NULL ORDER BY tMs DESC LIMIT 1",
+    )
+    fun lastMilOn(): Double?
 }
 
 @Dao
@@ -116,3 +157,101 @@ interface EventDao {
     @Query("SELECT * FROM once_per_trip WHERE tripId = :tripId ORDER BY tMs, id")
     fun onceForTrip(tripId: Long): List<OncePerTripEntity>
 }
+
+@Dao
+interface WarningDao {
+    @Insert fun insert(w: WarningEntity): Long
+
+    @Query("SELECT * FROM warning WHERE tripId = :tripId ORDER BY tMs, id")
+    fun forTrip(tripId: Long): List<WarningEntity>
+}
+
+/** Weather, tags and the note of a trip. */
+@Dao
+interface ContextDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun upsertWeather(w: WeatherEntity)
+
+    @Query("SELECT * FROM trip_weather WHERE tripId = :tripId ORDER BY which DESC")
+    fun weatherForTrip(tripId: Long): List<WeatherEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE) fun insertTag(t: TagEntity)
+
+    @Query("DELETE FROM trip_tag WHERE tripId = :tripId AND tag = :tag")
+    fun deleteTag(tripId: Long, tag: String)
+
+    @Query("DELETE FROM trip_tag WHERE tripId = :tripId")
+    fun deleteTags(tripId: Long)
+
+    @Query("DELETE FROM trip_note WHERE tripId = :tripId")
+    fun deleteNote(tripId: Long)
+
+    @Query("SELECT * FROM trip_tag WHERE tripId = :tripId ORDER BY tag")
+    fun tagsForTrip(tripId: Long): List<TagEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun upsertNote(n: NoteEntity)
+
+    @Query("SELECT * FROM trip_note WHERE tripId = :tripId")
+    fun noteForTrip(tripId: Long): NoteEntity?
+}
+
+@Dao
+interface ScanDao {
+    @Insert fun insertRun(r: ScanRunEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun updateRun(r: ScanRunEntity)
+
+    @Query("SELECT * FROM scan_run WHERE id = :runId")
+    fun run(runId: Long): ScanRunEntity?
+
+    @Query("SELECT * FROM scan_run ORDER BY startedMs DESC, id DESC")
+    fun runs(): List<ScanRunEntity>
+
+    @Insert fun insertReplies(replies: List<ScanReplyEntity>)
+
+    @Query("SELECT * FROM scan_reply WHERE runId = :runId ORDER BY tMs, id")
+    fun repliesForRun(runId: Long): List<ScanReplyEntity>
+
+    /** One page of [runId]'s replies after [afterId], in insertion order, so an export streams them. */
+    @Query("SELECT * FROM scan_reply WHERE runId = :runId AND id > :afterId ORDER BY id LIMIT :limit")
+    fun repliesAfter(runId: Long, afterId: Long, limit: Int): List<ScanReplyEntity>
+
+    /** Fills the VIN decoded from the stored engine reply. */
+    @Query("UPDATE scan_run SET vin = :vin WHERE id = :runId")
+    fun setVin(runId: Long, vin: String)
+
+    /** The newest run, or null. */
+    @Query("SELECT * FROM scan_run ORDER BY startedMs DESC, id DESC LIMIT 1")
+    fun latestRun(): ScanRunEntity?
+
+    /** Changes a run's status in place (unlike [updateRun], which replaces the row). */
+    @Query("UPDATE scan_run SET status = :status, pauseReason = :pauseReason, finishedMs = :finishedMs WHERE id = :runId")
+    fun setRunStatus(runId: Long, status: String, pauseReason: String?, finishedMs: Long?)
+
+    /** (module, request) of every stored reply of [runId]: where a resumed run continues. */
+    @Query("SELECT module, request FROM scan_reply WHERE runId = :runId")
+    fun doneRequests(runId: Long): List<ScanDone>
+
+    /** Raw replies of [runId] to [request] (e.g. discovery's `22F190`). */
+    @Query("SELECT response FROM scan_reply WHERE runId = :runId AND request = :request")
+    fun responsesTo(runId: Long, request: String): List<String>
+
+    /** Identifiers of [module]'s [outcome] replies to [service]. */
+    @Query("SELECT ident FROM scan_reply WHERE runId = :runId AND module = :module AND service = :service AND outcome = :outcome")
+    fun idents(runId: Long, module: String, service: Int, outcome: String): List<String>
+
+    /** Raw positive replies of [module] to the given services. */
+    @Query(
+        "SELECT response FROM scan_reply WHERE runId = :runId AND module = :module AND service IN (:services) " +
+            "AND outcome = 'positive'",
+    )
+    fun positiveResponses(runId: Long, module: String, services: List<Int>): List<String>
+
+    @Query("SELECT COUNT(*) FROM scan_reply WHERE runId = :runId")
+    fun replyCount(runId: Long): Int
+}
+
+/** One stored (module, request) pair of a scan. */
+data class ScanDone(val module: String, val request: String)
+
+/** One GPS reading: [tMs] and its non-null [value]. */
+data class GpsReading(val tMs: Long, val value: Double)

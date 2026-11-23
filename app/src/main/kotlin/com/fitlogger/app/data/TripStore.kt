@@ -6,6 +6,8 @@ import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripSummary
+import com.fitlogger.obd.warn.PastTrip
+import com.fitlogger.obd.warn.Warning
 
 /**
  * Trip storage. Every method blocks (database I/O): call it from a background dispatcher, never the main thread.
@@ -33,9 +35,51 @@ interface TripStore {
 
     fun closeTrip(tripId: Long, endMs: Long, reason: String, summary: TripSummary, stats: List<PollStat>, shortTrip: Boolean)
 
+    /** The stored summary of a trip, or null when there is none. */
+    fun summary(tripId: Long): TripSummary?
+
+    fun insertWarnings(tripId: Long, w: List<Warning>)
+
+    /** The trip's warnings in time order. */
+    fun warnings(tripId: Long): List<Warning>
+
+    /** Up to [limit] closed trips with a summary and an id below [beforeTripId], newest first. */
+    fun history(beforeTripId: Long, limit: Int): List<PastTrip>
+
+    /** Latest `mil_on` reading of the most recently closed trip, or null when it has none. */
+    fun lastMilOn(): Boolean?
+
     /** Latest stored `distance_since_clear` reading across all trips, or null. */
     fun lastDistanceSinceClearKm(): Double?
 
     /** [unit] is the unit the owner entered: `"km"` or `"mi"`; [km] is always kilometres. */
     fun addOdometer(tMs: Long, utcOffsetMin: Int, km: Double, unit: String)
+
+    /** End time of a closed trip, or null when the trip is open or missing. */
+    fun tripEndMs(tripId: Long): Long?
+
+    /**
+     * Up to [limit] closed trips that need weather, newest first: those with no weather row, and those whose rows are
+     * all `error` fetched before [retryErrorsBefore]. `ok` and `no_location` rows are final.
+     */
+    fun tripsNeedingWeather(limit: Int, retryErrorsBefore: Long): List<Long>
+
+    /** ((lat, lon) of the first GPS fix, (lat, lon) of the last), or null when the trip has no complete fix. */
+    fun firstLastFix(tripId: Long): Pair<Pair<Double, Double>, Pair<Double, Double>>?
+
+    /** Stores weather rows; a row for the same trip and `which` replaces the old one. */
+    fun insertWeather(rows: List<WeatherEntity>)
+
+    /** The trip's weather rows (start and end), whichever were stored. */
+    fun weather(tripId: Long): List<WeatherEntity>
+
+    /** Replaces the trip's tags with [tags]; throws [IllegalArgumentException] (changing nothing) for a tag not in the fixed list. */
+    fun setTags(tripId: Long, tags: Set<String>)
+
+    fun tags(tripId: Long): Set<String>
+
+    /** Sets the trip's one note; a blank [text] deletes it. [nowMs] is stored as the last-edited time. */
+    fun setNote(tripId: Long, text: String, nowMs: Long)
+
+    fun note(tripId: Long): String?
 }

@@ -13,6 +13,7 @@ class ElmSession(
     private val transport: Transport,
     private val sink: TranscriptSink,
     private val clock: () -> Long,
+    private val profile: GuardProfile = GuardProfile.TRIP,
 ) {
     private val start = clock()
     private val lock = Mutex()
@@ -87,8 +88,8 @@ class ElmSession(
     }
 
     private suspend fun send(cmd: String, timeoutMs: Long): ElmResponse {
+        if (!CommandGuard.allowed(cmd, profile)) throw ForbiddenCommandException(cmd)
         val normalized = cmd.replace(" ", "").uppercase()
-        requireAllowed(cmd, normalized)
 
         if (lastTimedOut) {
             lastTimedOut = false
@@ -97,6 +98,23 @@ class ElmSession(
         note(Dir.TX, cmd)
         transport.write((cmd + "\r").toByteArray(Charsets.ISO_8859_1))
 
+        val (raw, gotPrompt) = readToPrompt(timeoutMs, "reply to '$cmd'")
+        if (!gotPrompt) return ElmResponse.Timeout(raw)
+        return classify(raw, normalized)
+    }
+
+    /**
+     * Sends nothing and reads whatever the adapter still sends, up to the `>` prompt or [timeoutMs]. For a module
+     * that answered NRC 0x78 (response pending): the final reply can come after the adapter's own reply window.
+     * Returns the raw text read (empty if nothing came).
+     */
+    suspend fun awaitMore(timeoutMs: Long): String = lock.withLock {
+        lastTimedOut = false // the bytes still to come are exactly what the caller wants, not a stale reply
+        readToPrompt(timeoutMs, "more of a pending reply").first
+    }
+
+    /** Reads up to the prompt or [timeoutMs]; returns the text and whether the prompt came. Marks a timeout. */
+    private suspend fun readToPrompt(timeoutMs: Long, what: String): Pair<String, Boolean> {
         val raw = StringBuilder()
         val buf = ByteArray(256)
         var closed = false
@@ -114,23 +132,14 @@ class ElmSession(
         }
         if (closed) {
             note(Dir.NOTE, "transport closed")
-            throw IOException("Transport closed while waiting for reply to '$cmd'")
+            throw IOException("Transport closed while waiting for $what")
         }
         if (done == null) {
             note(Dir.NOTE, "timeout after ${timeoutMs}ms")
             lastTimedOut = true
-            return ElmResponse.Timeout(raw.toString())
+            return raw.toString() to false
         }
-        return classify(raw.toString(), normalized)
-    }
-
-    private fun requireAllowed(cmd: String, normalized: String) {
-        // Embedded CR/LF or other unusual characters would let the adapter run a second command.
-        if (!cmd.all { it in SAFE_CHARS }) throw ForbiddenCommandException(cmd)
-        if (normalized.startsWith("AT") || normalized.startsWith("ST")) return
-        if (normalized.length < 2 || normalized.substring(0, 2) !in ALLOWED_MODES) {
-            throw ForbiddenCommandException(cmd)
-        }
+        return raw.toString() to true
     }
 
     private fun classify(raw: String, normalizedCmd: String): ElmResponse {
@@ -165,7 +174,5 @@ class ElmSession(
 
     private companion object {
         const val LATE_REPLY_WINDOW_MS = 500L
-        val SAFE_CHARS: Set<Char> = (('0'..'9') + ('A'..'Z') + ('a'..'z') + " ?<>.,=:".toList()).toSet()
-        val ALLOWED_MODES = setOf("01", "03", "06", "07", "09", "0A")
     }
 }

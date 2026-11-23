@@ -1,0 +1,191 @@
+package com.fitlogger.app.ui
+
+import android.Manifest
+import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.fitlogger.app.data.FitDatabase
+import com.fitlogger.app.export.ExportFiles
+import com.fitlogger.app.scan.RoomScanExportSource
+import com.fitlogger.app.scan.ScanExport
+import com.fitlogger.app.data.ScanRunEntity
+import com.fitlogger.app.scan.ScanService
+import com.fitlogger.app.scan.ScanServiceLogic
+import com.fitlogger.obd.scan.ScanStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.ZoneId
+
+/** The latest scan run and how many replies it has stored. */
+private data class RunInfo(val run: ScanRunEntity, val replies: Int)
+
+/** Settings → Honda scan: what the scan does, Start / Resume / Stop, and its progress. */
+@Composable
+fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val running by ScanService.running.collectAsState()
+    val status by ScanService.status.collectAsState()
+    val lastError by ScanService.lastError.collectAsState()
+    var info by remember { mutableStateOf<RunInfo?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var btMissing by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var saveResult by remember { mutableStateOf<String?>(null) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    // Database reads off the main thread; reloaded when the scan starts or ends and after each progress step.
+    LaunchedEffect(running, status, resumeTick) {
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val dao = FitDatabase.get(context).scans()
+                dao.latestRun()?.let { RunInfo(it, dao.replyCount(it.id)) }
+            }
+        }
+        info = loaded.getOrNull()
+        loadError = loaded.exceptionOrNull()?.let { "Could not read the scan: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("Honda scan", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            "Asks every module the car shows on the OBD port what it can report, and stores every answer. It only " +
+                "reads: it never changes a setting or clears a code.",
+        )
+        Text("Conditions: parked, engine running.", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "It takes about 45 min for the engine, plus a few minutes per other module. You can stop it at any time " +
+                "and resume it later, also after the phone restarts.",
+        )
+        Text(
+            "Trip logging is paused while the scan runs: starting the scan ends any trip being recorded. If the car " +
+                "moves the scan pauses and trip logging starts; if the engine stops the scan pauses too.",
+        )
+
+        val run = info?.run
+        val canResume = ScanServiceLogic.resumable(run)
+        if (running) {
+            Button(
+                onClick = { context.startService(Intent(context, ScanService::class.java).setAction(ScanService.ACTION_STOP)) },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Stop scan") }
+        } else {
+            Button(
+                onClick = {
+                    if (!hasPermission(context, Manifest.permission.BLUETOOTH_CONNECT)) {
+                        btMissing = true
+                        return@Button
+                    }
+                    btMissing = false
+                    ContextCompat.startForegroundService(context, Intent(context, ScanService::class.java).setAction(ScanService.ACTION_START))
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (canResume) "Resume scan" else "Start scan") }
+        }
+        if (btMissing) Text("Bluetooth is not allowed yet. Use \"Setup and permissions\" in Settings.", color = MaterialTheme.colorScheme.error)
+        lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Status: ${stateText(running, status, run)}", style = MaterialTheme.typography.titleMedium)
+                val progress = status as? ScanStatus.Progress
+                if (running && progress != null) {
+                    Text(ScanService.stepText(progress.step))
+                    Text("Module ${progress.module}")
+                    Text("${progress.done} of ${progress.total} requests in this part")
+                }
+                pauseReason(status, run)?.let { Text("Last pause: ${ScanServiceLogic.pauseText(it)}") }
+                info?.let { Text("Replies stored: ${it.replies}") }
+            }
+        }
+
+        OutlinedButton(
+            enabled = run != null && !saving && (info?.replies ?: 0) > 0,
+            onClick = {
+                val target = run ?: return@OutlinedButton
+                saving = true
+                saveResult = null
+                saveError = null
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) { runCatching { saveScanFile(context, target) } }
+                    saving = false
+                    val failure = saved.exceptionOrNull()
+                    if (failure is CancellationException) throw failure
+                    if (failure != null) {
+                        saveError = "Could not save the scan file: ${failure.message ?: failure.javaClass.simpleName}"
+                    } else {
+                        val (uri, name) = saved.getOrThrow()
+                        saveResult = "Saved $name to ${ExportFiles.SCANS_DIR}"
+                        runCatching { ExportFiles.share(context, listOf(uri), ExportFiles.MIME_ZIP) }
+                            .onFailure { saveError = "Saved, but could not open the share sheet: ${it.message ?: it.javaClass.simpleName}" }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (saving) "Saving scan file..." else "Save scan file") }
+        if (run != null && run.status != ScanServiceLogic.DONE) {
+            Text("The scan is not finished: the file will say how far it got.")
+        }
+        saveResult?.let { Text(it) }
+        saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to Settings") }
+    }
+}
+
+private fun stateText(running: Boolean, status: ScanStatus?, run: ScanRunEntity?): String = when {
+    running && status == null -> "Connecting"
+    running -> "Scanning"
+    run == null -> "Not started"
+    run.status == ScanServiceLogic.DONE -> "Finished"
+    run.status == ScanServiceLogic.PAUSED -> "Paused"
+    else -> "Stopped" // stopped, or left running by an app that was closed
+}
+
+/** The reason of the last pause: this process's last status, else the run's stored reason. */
+private fun pauseReason(status: ScanStatus?, run: ScanRunEntity?): String? =
+    (status as? ScanStatus.Paused)?.reason ?: run?.pauseReason
+
+/** Writes the run's zip to Download/FitLogger/scans/ (off the main thread), fills the run's VIN if it was unknown; returns the file and its name. */
+private suspend fun saveScanFile(context: android.content.Context, run: ScanRunEntity): Pair<android.net.Uri, String> {
+    val dao = FitDatabase.get(context).scans()
+    val name = ScanExport.fileName(run.startedMs, ZoneId.systemDefault(), ExportFiles.existingNames(context, ExportFiles.SCANS_DIR))
+    val transcript = File(context.filesDir, "scans/${run.id}.jsonl")
+    var vin: String? = null
+    val uri = ExportFiles.save(context, name, ExportFiles.MIME_ZIP, ExportFiles.SCANS_DIR) { out ->
+        vin = ScanExport(RoomScanExportSource(dao)).writeZip(out, run.id, transcript).vin
+    }
+    vin?.let { v -> if (run.vin == null) runCatching { dao.setVin(run.id, v) } }
+    return uri to name
+}

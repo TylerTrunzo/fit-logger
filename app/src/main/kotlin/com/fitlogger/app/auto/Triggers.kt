@@ -7,11 +7,17 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -33,13 +39,15 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "AutoStart"
 private const val FALLBACK_WORK = "auto_start_fallback"
+private const val CHARGING_WORK = "charging"
 /** Transition events older than this (e.g. replayed after re-registering) are not acted on. */
 private const val MAX_EVENT_AGE_MS = 10 * 60_000L
 
 private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "auto-start").apply { isDaemon = true } }
 
 /**
- * Registers the triggers that need registering: the periodic fallback (unique, KEEP, 15 min) and, when
+ * Registers the triggers that need registering: the periodic fallback (unique, KEEP, 15 min), the charging job
+ * (unique "charging"; KEEP here so opening the app never disturbs a pending one) and, when
  * ACTIVITY_RECOGNITION is granted, IN_VEHICLE enter/exit transitions. The car Bluetooth and boot receivers are in the
  * manifest. Idempotent: called from [BootReceiver] and MainActivity.onCreate.
  */
@@ -52,6 +60,8 @@ fun registerAll(context: Context) {
             PeriodicWorkRequestBuilder<FallbackWorker>(15, TimeUnit.MINUTES).build(),
         )
     }.onFailure { Log.w(TAG, "fallback worker not scheduled", it) }
+    runCatching { enqueueCharging(ctx, rearmOnNotCharging(), ExistingWorkPolicy.KEEP) }
+        .onFailure { Log.w(TAG, "charging job not scheduled", it) }
     registerActivityTransitions(ctx)
 }
 
@@ -83,6 +93,7 @@ internal fun handleTrigger(context: Context, t: Trigger) {
         is Decision.Probe -> startProbe(ctx, d.windowMs, d.intervalMs)
         Decision.SingleAttempt -> startProbe(ctx, 0, AutoStartPolicy.PROBE_INTERVAL_MS)
         Decision.StopProbe -> stopProbe(ctx)
+        Decision.EndWatch -> endWatch(ctx)
         Decision.Ignore -> Unit
     }
 }
@@ -95,15 +106,27 @@ private fun startProbe(ctx: Context, windowMs: Long, intervalMs: Long) {
         .setAction(TripService.ACTION_PROBE)
         .putExtra(TripService.EXTRA_WINDOW_MS, windowMs)
         .putExtra(TripService.EXTRA_INTERVAL_MS, intervalMs)
-    try {
+    startTripServiceOrRecord(ctx, intent)
+}
+
+/**
+ * Starts TripService in the foreground with [intent]; a refused background start is recorded with
+ * [AutoStartState.recordBlocked] (Live screen and a `note` event). Returns whether the start was accepted.
+ */
+internal fun startTripServiceOrRecord(context: Context, intent: Intent): Boolean {
+    val ctx = context.applicationContext
+    return try {
         // From the background this relies on the battery-optimization exemption (or a system exemption such as an
         // activity-transition delivery); ForegroundServiceStartNotAllowedException is an IllegalStateException.
         ContextCompat.startForegroundService(ctx, intent)
         AutoStartState.clearBlocked(ctx)
+        true
     } catch (e: IllegalStateException) {
         AutoStartState.recordBlocked(ctx, e.javaClass.simpleName + (e.message?.let { ": $it" } ?: ""))
+        false
     } catch (e: SecurityException) {
         AutoStartState.recordBlocked(ctx, e.javaClass.simpleName + (e.message?.let { ": $it" } ?: ""))
+        false
     }
 }
 
@@ -115,6 +138,45 @@ private fun stopProbe(ctx: Context) {
     // startService (not startForegroundService): if the service is not running there is nothing to stop, and the
     // background refusal that follows is the right outcome.
     runCatching { ctx.startService(intent) }
+}
+
+/** Ends the post-trip watch: TripService stops only while it waits for the engine with no trip open. */
+private fun endWatch(ctx: Context) {
+    val intent = Intent(ctx, TripService::class.java)
+        .setAction(TripService.ACTION_STOP)
+        .putExtra(TripService.EXTRA_ONLY_IF_WAITING, true)
+    runCatching { ctx.startService(intent) } // not running → nothing to end
+}
+
+/** The unique "charging" job: runs [ChargingWorker] once the phone is charging, after [job]'s delay. */
+private fun enqueueCharging(ctx: Context, job: ChargingJob, policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE) {
+    val delayMs = (job as? ChargingJob.After)?.delayMs ?: return // WaitForUnplug: armed by the not-charging check
+    val request = OneTimeWorkRequestBuilder<ChargingWorker>()
+        .setConstraints(Constraints.Builder().setRequiresCharging(true).build())
+        .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+        .build()
+    WorkManager.getInstance(ctx).enqueueUniqueWork(CHARGING_WORK, policy, request)
+}
+
+private fun isCharging(ctx: Context): Boolean =
+    (ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager).isCharging
+
+/** True when the active network is Wi-Fi (the car has none, so Wi-Fi means home). Needs ACCESS_NETWORK_STATE. */
+private fun onWifi(ctx: Context): Boolean {
+    val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+    return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+}
+
+/**
+ * If the phone is not charging: tells the policy (so the next plug-in counts as new) and arms the charging job.
+ * Called by the fallback worker and when a TripService session ends.
+ */
+internal fun noteNotChargingIfUnplugged(context: Context) {
+    val ctx = context.applicationContext
+    if (isCharging(ctx)) return
+    AutoStartState.apply(ctx, Trigger.NotCharging)
+    enqueueCharging(ctx, rearmOnNotCharging())
 }
 
 /** goAsync + a background thread, so the receiver may touch prefs and the database. */
@@ -178,6 +240,7 @@ class BootReceiver : BroadcastReceiver() {
             handleTrigger(ctx, Trigger.Boot)
             registerAll(ctx)
             com.fitlogger.app.backup.scheduleBackups(ctx)
+            com.fitlogger.app.weather.scheduleWeather(ctx)
         }
     }
 }
@@ -185,8 +248,23 @@ class BootReceiver : BroadcastReceiver() {
 /** The 15 min fallback for when neither activity recognition nor the car's Bluetooth fired: one connection attempt. */
 class FallbackWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
+        runCatching { noteNotChargingIfUnplugged(applicationContext) }
+            .onFailure { Log.w(TAG, "not-charging check failed", it) }
         runCatching { handleTrigger(applicationContext, Trigger.Periodic) }
             .onFailure { Log.w(TAG, "periodic trigger failed", it) }
+        return Result.success()
+    }
+}
+
+/** Fires when the phone is charging (a plug-in): one [Trigger.ChargingStarted], then re-armed per [nextChargingJob]. */
+class ChargingWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    override fun doWork(): Result {
+        val ctx = applicationContext
+        runCatching {
+            val wifi = onWifi(ctx)
+            handleTrigger(ctx, Trigger.ChargingStarted(wifi))
+            enqueueCharging(ctx, nextChargingJob(wifi))
+        }.onFailure { Log.w(TAG, "charging trigger failed", it) }
         return Result.success()
     }
 }

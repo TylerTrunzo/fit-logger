@@ -3,6 +3,8 @@ package com.fitlogger.obd.export
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.pids.Tier
 import com.fitlogger.obd.record.TripSummarizer
+import com.fitlogger.obd.warn.LiveAlerts
+import com.fitlogger.obd.warn.WarningRules
 
 /** The export's README, as Markdown and as (Section, Item, Detail) rows for a README sheet. */
 object Readme {
@@ -32,14 +34,25 @@ object Readme {
         add("Rules", "Timestamps", "Stored as UTC. Local times use the UTC offset stored with each trip, not the phone's current zone. Drive ID is the trip start in that local time.")
         add("Rules", "Odometer", "Entered by the owner only. A trip uses a reading within 15 min before its start (or in its first 5 min) and within 15 min after its end; otherwise the cell is empty. Never extrapolated.")
         add("Rules", "Fuel estimate", "fuel_used_est_l and economy_est_l_per_100km are estimates from MAF, commanded lambda and fuel-cut status. Check them against full-to-full fill-ups before relying on them.")
-        add("Sheets", "OBD Vehicle Health", "One row per trip, columns match the master workbook. CVT min/avg/max C and the Steady TC gap columns (and TC gap sample count) are blank until Phase 2. Assessment is blank: the app does not interpret.")
+        add("Sheets", "OBD Vehicle Health", "One row per trip, columns match the master workbook. Flags / anomalies ends with \"; warnings: \" and the trip's warning details when it has any. CVT min/avg/max C and the Steady TC gap columns (and TC gap sample count) are blank until Phase 2. Assessment is blank: the app does not interpret.")
+        add("Sheets", "Drive Context", "One row per trip, the master workbook's DriveContextTable columns. CVT end C and the Moving TC columns are blank until Phase 2. Scanner fuel used US gal is fuel_used_est_l converted to US gallons (the only non-metric value in the export) and is an estimate. Notes / source is the owner's tags and note, then the app version and trip id.")
+        add("Sheets", "Warnings", "One row per warning: trip_id, drive_id, time_local, rule, kind (live = raised during the drive, after_trip = worked out when the trip closed), value, threshold, detail. Rules and thresholds are under Warning rules.")
         add("Sheets", "OBD Metrics", "One row per channel per trip, columns match the master workbook. Normalized values equal raw values (metric source).")
-        add("Sheets", "Trip Summary", "One row per trip with every summary column below.")
+        add("Sheets", "Trip Summary", "One row per trip with every summary column below, then the weather, tags, note and warning count columns.")
         add("Sheets", "All Readings", "Per-second readings: trip_id, drive_id, time_local, then one column per channel (key and unit in the name, GPS included). Continues on All Readings 2, 3... past Excel's row limit.")
         add("Sheets", "Codes & Tests", "Once-per-trip reads: stored, pending and permanent DTCs, readiness, Mode 06 tests and Mode 09 info, as received.")
         add("Sheets", "Events", "Trip and connection events. Events between trips have no trip_id; their local time uses the offset of the nearest exported trip (utc_offset_min column).")
         add("Sheets", "Odometer", "Odometer readings the owner entered (km, and the unit they were typed in), for the master workbook's Settings.")
         add("Sheets", "README", "This sheet.")
+        add("Weather", "Source", "Weather is external model data from Open-Meteo (open-meteo.com), looked up for the trip's start and end hour at its start and end location rounded to about 1 km. It is not measured by the car or the app. Empty when weather is switched off, there was no location or the lookup failed.")
+        add("Owner entries", "Tags and notes", "Tags and notes are entered by the owner in the app; the app never adds them. Tags are separated by ; in the tags column.")
+        add("Warning rules", "Purpose", "Warnings are derived from the readings by fixed rules, not read from the car. A rule whose input is missing produces nothing.")
+        add("Warning rules", "Warning: ltft", "After trip: average warm long-term fuel trim outside ±${WarningRules.LTFT_LIMIT_PCT} % with at least ${WarningRules.LTFT_MIN_WARM_S} s warm running.")
+        add("Warning rules", "Warning: charging", "After trip: at least ${WarningRules.CHARGING_MIN_RUNNING_S} s of engine running and module voltage never above ${WarningRules.CHARGING_MAX_V} V. Live: module voltage below ${LiveAlerts.LOW_V} V for ${LiveAlerts.LOW_V_HOLD_MS / 1000} s with rpm above ${LiveAlerts.RUNNING_RPM}.")
+        add("Warning rules", "Warning: coolant", "After trip: maximum coolant above the median maximum of the last ${WarningRules.COOLANT_HISTORY} warm trips (each warm for at least ${WarningRules.WARM_TRIP_S} s) plus ${WarningRules.COOLANT_MARGIN_C} °C, once ${WarningRules.COOLANT_LEARN_TRIPS} such trips exist; until then above ${WarningRules.COOLANT_FIXED_C} °C. Live: coolant at or above ${LiveAlerts.OVERHEAT_C} °C for ${LiveAlerts.OVERHEAT_HOLD_MS / 1000} s.")
+        add("Warning rules", "Warning: dtc", "A trouble code in the trip's stored, pending or permanent codes that the previous trip did not have (after trip), or the check-engine light turning on (live).")
+        add("Warning rules", "Warning: misfire", "After trip: the Mode 06 misfire count of one cylinder rose over three trips in a row and is at least ${WarningRules.MISFIRE_MARGIN} above every other cylinder.")
+        add("Drive profile", "Rule", "Drive profile (Drive Context sheet) is worked out from the trip's own data: Unknown when there is no speed data (moving_s empty or 0); Short warm-up when coolant never reached ${WorkbookSheets.WARM_COOLANT_C.toInt()} °C or the trip lasted under ${(WorkbookSheets.SHORT_TRIP_S / 60).toInt()} min; otherwise by the share of moving time above 80 km/h (moving_above_80_s / moving_s): ${(WorkbookSheets.HIGHWAY_SHARE * 100).toInt()} % or more is Highway, under ${(WorkbookSheets.URBAN_SHARE * 100).toInt()} % is Urban, anything between is Mixed. The owner's tags do not change it.")
         for (p in PidCatalog.all) for (c in p.channels) {
             add("Channels", c.key, "${c.label}; unit ${c.unit}; PID ${pidHex(p.pid)}; tier ${p.tier} (${rate(p.tier)}); formula ${p.formula}")
         }
@@ -51,6 +64,7 @@ object Readme {
             add("Channels", c.key, "${c.label}; unit ${c.unit}; $how")
         }
         for ((k, doc) in TripSummarizer.columnDocs) add("Summary columns", k, doc)
+        for ((k, doc) in WorkbookSheets.contextColumnDocs) add("Summary columns", k, doc)
         return r
     }
 

@@ -2,6 +2,8 @@ package com.fitlogger.obd.export
 
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.record.TripSummarizer
+import com.fitlogger.obd.warn.LiveAlerts
+import com.fitlogger.obd.warn.WarningRules
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -19,5 +21,17 @@ class ReadmeTest {
         val rows = Readme.sheetRows("1.0", "2026-11-08T06:00:00Z", "r")
         assertTrue(rows.all { it.size == 3 })
         assertTrue(rows.any { it[1] == "rpm" })
+    }
+
+    @Test
+    fun readmeDocumentsWarningsWeatherTagsAndDriveProfile() {
+        val md = Readme.markdown("1.0", "2026-11-08T06:00:00Z", "r")
+        assertTrue("Warnings" in md && "Drive Context" in md)
+        assertTrue("not measured by the car" in md && "Open-Meteo" in md)
+        assertTrue("owner" in md && "tags" in md)
+        for (k in WorkbookSheets.contextColumns) assertTrue(k in md, k)
+        for (rule in listOf("ltft", "charging", "coolant", "dtc", "misfire")) assertTrue("**Warning: $rule**" in md, rule)
+        assertTrue("${WarningRules.LTFT_LIMIT_PCT}" in md && "${LiveAlerts.OVERHEAT_C}" in md && "${WarningRules.CHARGING_MAX_V}" in md)
+        assertTrue("Drive profile" in md && "Short warm-up" in md && "Highway" in md && "Urban" in md && "Mixed" in md && "Unknown" in md)
     }
 }

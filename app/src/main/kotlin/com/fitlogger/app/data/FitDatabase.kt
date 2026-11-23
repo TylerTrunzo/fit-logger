@@ -2,6 +2,7 @@ package com.fitlogger.app.data
 
 import android.content.Context
 import android.content.Intent
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -23,7 +24,11 @@ import java.io.IOException
     entities = [
         TripEntity::class, ChannelEntity::class, SampleEntity::class, EventEntity::class, OncePerTripEntity::class,
         PollStatEntity::class, SummaryEntity::class, OdometerEntity::class,
+        WarningEntity::class, WeatherEntity::class, TagEntity::class, NoteEntity::class,
+        ScanRunEntity::class, ScanReplyEntity::class,
     ],
+    // 1 -> 2 only adds tables; Room generates the migration from the committed schemas (never destructive).
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
     version = FitDatabase.SCHEMA_VERSION,
     exportSchema = true,
 )
@@ -32,6 +37,9 @@ abstract class FitDatabase : RoomDatabase() {
     abstract fun channels(): ChannelDao
     abstract fun samples(): SampleDao
     abstract fun events(): EventDao
+    abstract fun warnings(): WarningDao
+    abstract fun context(): ContextDao
+    abstract fun scans(): ScanDao
 
     /**
      * Writes a consistent copy of the open database to [file] with `VACUUM INTO` (an existing [file] is replaced).
@@ -43,11 +51,21 @@ abstract class FitDatabase : RoomDatabase() {
         openHelper.writableDatabase.execSQL("VACUUM INTO '$path'")
     }
 
+    /** What the start does about a damaged file that an earlier process could not move aside. */
+    internal enum class DamagedStartup {
+        /** No such file: open as usual. */
+        Normal,
+        /** The retried move worked: open as usual (a fresh database, like the moved case). */
+        MovedNow,
+        /** It is still in place: the database is unusable in this process, and the app stays up (no restart). */
+        StillInPlace,
+    }
+
     companion object {
         private const val TAG = "FitDatabase"
 
         /** Room schema version; also what a backup's manifest records and what a restore compares against. */
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
         const val NAME = "fitlogger.db"
 
         @Volatile private var instance: FitDatabase? = null
@@ -55,17 +73,30 @@ abstract class FitDatabase : RoomDatabase() {
         @Volatile private var swapping = false
         /** Set once a damaged database was set aside: this process must not touch the database again (it restarts). */
         @Volatile private var damaged = false
+        /** Set when a damaged file is still at the live path at startup: unusable in this process, no restart. */
+        @Volatile private var damagedInPlace = false
 
         /** Why the database may not be used in this process, or null when it may. Pure: tested on the JVM. */
-        internal fun blockReason(swapping: Boolean, damaged: Boolean): String? = when {
+        internal fun blockReason(swapping: Boolean, damaged: Boolean, inPlace: Boolean = false): String? = when {
+            inPlace -> "the database is damaged and could not be moved aside; restore from a backup in Settings \u2192 Backups"
             damaged -> "database was damaged and set aside; the app restarts"
             swapping -> "database is being restored"
             else -> null
         }
 
+        /** Why the database may not be used in this process right now, or null (no I/O; a first open may still refuse). */
+        fun unusableReason(): String? = blockReason(swapping, damaged, damagedInPlace)
+
         /** Throws when [blockReason] says the database may not be used now. */
         internal fun checkUsable() {
-            blockReason(swapping, damaged)?.let { throw IllegalStateException(it) }
+            unusableReason()?.let { throw IllegalStateException(it) }
+        }
+
+        /** Pure: [retryMove] (true when the file moved) runs only when [flagSet]. Tested on the JVM. */
+        internal fun startupDecision(flagSet: Boolean, retryMove: () -> Boolean): DamagedStartup = when {
+            !flagSet -> DamagedStartup.Normal
+            retryMove() -> DamagedStartup.MovedNow
+            else -> DamagedStartup.StillInPlace
         }
 
         private fun build(context: Context): FitDatabase {
@@ -73,24 +104,75 @@ abstract class FitDatabase : RoomDatabase() {
             return Room.databaseBuilder(ctx, FitDatabase::class.java, NAME)
                 // Android's default corruption handler deletes the file; ours sets it aside and tells the owner.
                 .openHelperFactory(
-                    SetAsideOnCorruptionFactory(afterSetAside = { afterCorruptSetAside(ctx) }) { file -> setAsideCorrupt(ctx, file) },
+                    SetAsideOnCorruptionFactory(
+                        saveMessage = { text -> saveDamagedMessage(ctx, text) },
+                        afterSetAside = { afterCorruptSetAside(ctx) },
+                    ) { file -> setAsideCorrupt(ctx, file) },
                 )
                 .build()
+        }
+
+        /**
+         * Saves the "damaged" message, committed synchronously; the not-moved text also sets
+         * [Prefs.KEY_DB_DAMAGED_IN_PLACE] in the same commit. Throws when the commit fails (the caller logs it).
+         */
+        private fun saveDamagedMessage(ctx: Context, text: String) {
+            val edit = Prefs.app(ctx).edit().putString(Prefs.KEY_DB_DAMAGED, text)
+            if (text == DAMAGED_NOT_MOVED_MESSAGE) edit.putBoolean(Prefs.KEY_DB_DAMAGED_IN_PLACE, true)
+            if (!edit.commit()) throw IOException("could not save the damaged-database message")
+        }
+
+        /**
+         * Before Room opens anything: a damaged file an earlier process could not move is moved now, while no
+         * connection holds it (message first, as in the callback). Still stuck, the database is refused for this
+         * process without a restart, so the app stays up, shows the message and can restore.
+         */
+        private fun handleDamagedInPlace(ctx: Context) {
+            val decision = startupDecision(damagedInPlaceFlag(ctx)) {
+                Log.w(TAG, "a damaged database was left in place; retrying the move")
+                SetAsideOnCorruptionFactory.handleCorruption(
+                    ctx.getDatabasePath(NAME).path, {}, { saveDamagedMessage(ctx, it) }, { setAsideCorrupt(ctx, it) },
+                ) == SetAsideResult.MOVED
+            }
+            when (decision) {
+                DamagedStartup.Normal -> Unit
+                DamagedStartup.MovedNow -> setDamagedInPlaceFlag(ctx, false)
+                DamagedStartup.StillInPlace -> {
+                    damagedInPlace = true
+                    damaged = true
+                    throw IllegalStateException(unusableReason())
+                }
+            }
+        }
+
+        /** Whether a damaged file is recorded as still at the live path ([Prefs.KEY_DB_DAMAGED_IN_PLACE]). */
+        internal fun damagedInPlaceFlag(ctx: Context): Boolean = Prefs.app(ctx).getBoolean(Prefs.KEY_DB_DAMAGED_IN_PLACE, false)
+
+        /**
+         * Sets or clears [Prefs.KEY_DB_DAMAGED_IN_PLACE] (committed synchronously). A restore clears it once it has
+         * moved the live file aside, and sets it back if it rolls that move back.
+         */
+        internal fun setDamagedInPlaceFlag(ctx: Context, on: Boolean) {
+            val edit = Prefs.app(ctx).edit()
+            if (on) edit.putBoolean(Prefs.KEY_DB_DAMAGED_IN_PLACE, true) else edit.remove(Prefs.KEY_DB_DAMAGED_IN_PLACE)
+            if (!edit.commit()) Log.e(TAG, "could not save the in-place flag")
         }
 
         private fun setAsideCorrupt(ctx: Context, file: File) {
             val copies = safetyCopies(ctx)
             val moved = SafetyCopies(file, copies.marker, ::fsyncDirectory).setAsideCorrupt(System.currentTimeMillis())
             Log.e(TAG, "damaged database set aside as ${moved.name}")
-            Prefs.app(ctx).edit().putString(Prefs.KEY_DB_DAMAGED, DAMAGED_MESSAGE).commit()
         }
 
         /**
-         * After a damaged file was set aside, Room would quietly reopen an empty one under writers whose channel-id
-         * cache and open trip id belong to the old file (mislabelled, mis-attributed samples). So: block every further
-         * use in this process, drop the store and its cache, ask the trip service to stop, and restart the app like a
-         * restore does; the next start shows [DAMAGED_MESSAGE] and begins on a clean database. No locks are taken here
-         * (SQLite calls this from whichever thread hit the damage, possibly while holding other locks).
+         * After a damaged file was set aside (or could not be moved), Room would quietly reopen a file under writers
+         * whose channel-id cache and open trip id belong to the old one (mislabelled, mis-attributed samples), or every
+         * later call would fail with no word to the owner. So: block every further use in this process, drop the store
+         * and its cache, ask the trip service to stop, and restart the app like a restore does; the next start shows
+         * the saved message ([DAMAGED_MESSAGE] or [DAMAGED_NOT_MOVED_MESSAGE]) and begins on a clean database (when the
+         * file did not move, it first retries the move and, if that fails too, stays up without the database instead
+         * of restarting again). No locks are taken here (SQLite calls this from whichever thread hit the damage, possibly
+         * while holding other locks).
          */
         private fun afterCorruptSetAside(ctx: Context) {
             damaged = true
@@ -102,15 +184,21 @@ abstract class FitDatabase : RoomDatabase() {
 
         const val DAMAGED_MESSAGE =
             "The database was damaged. It was set aside; restore from a backup in Settings \u2192 Backups."
+        const val DAMAGED_NOT_MOVED_MESSAGE =
+            "The database was damaged and could not be moved aside. It was left in place (not deleted). " +
+                "Restore from a backup in Settings \u2192 Backups."
 
         /**
          * Opens the database, first finishing or undoing a restore swap that a previous process left (see
          * [SafetyCopies]): a swap that died with the live file moved aside puts the safety copy back; a restored
          * file is opened once to confirm it, and if it will not open it is set aside and the safety copy returns.
          * Each recovery leaves a one-time message under [Prefs.KEY_RESTORE_RECOVERY]. No I/O when no swap is pending.
+         * Before all that, a damaged file an earlier process could not move aside is moved now; if it still cannot
+         * be moved this throws and the database stays refused for the process (see [handleDamagedInPlace]).
          */
         fun open(context: Context): FitDatabase {
             val ctx = context.applicationContext
+            handleDamagedInPlace(ctx)
             val copies = safetyCopies(ctx)
             // A pending "database damaged" message means the live file was set aside on purpose (not a lost restore).
             val damagedPending = Prefs.app(ctx).getString(Prefs.KEY_DB_DAMAGED, null) != null

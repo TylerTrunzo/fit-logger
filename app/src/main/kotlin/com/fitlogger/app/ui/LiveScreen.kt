@@ -88,6 +88,7 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit) {
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        state.liveAlert?.let { Text(it, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold) }
         Text(statusText, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         state.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 

@@ -1,11 +1,14 @@
 package com.fitlogger.app.export
 
+import com.fitlogger.app.data.WeatherEntity
+import com.fitlogger.app.ui.TRIP_TAGS
 import com.fitlogger.obd.export.ChannelStats
 import com.fitlogger.obd.export.Csv
 import com.fitlogger.obd.export.ExcelDateTime
 import com.fitlogger.obd.export.OdometerReading
 import com.fitlogger.obd.export.Readme
 import com.fitlogger.obd.export.SecondBinner
+import com.fitlogger.obd.export.TripContext
 import com.fitlogger.obd.export.TripMeta
 import com.fitlogger.obd.export.WorkbookSheets
 import com.fitlogger.obd.export.XlsxWriter
@@ -15,6 +18,8 @@ import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.Sample
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripSummary
+import com.fitlogger.obd.warn.Warning
+import com.fitlogger.obd.weather.WeatherHour
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.BufferedWriter
@@ -47,6 +52,20 @@ interface ExportSource {
 
     /** Every odometer reading the owner entered, oldest first. */
     fun odometer(): List<OdometerReading>
+
+    /** The trip's weather, tags, note and warnings; empty parts where there is nothing stored. */
+    fun context(tripId: Long): TripContext
+}
+
+/** Builds a trip's [TripContext] from what is stored: weather rows (`start`/`end`), tags (shown in the fixed tag order) and note. */
+fun tripContextOf(weather: List<WeatherEntity>, tags: Set<String>, note: String?, warnings: List<Warning>): TripContext {
+    fun hour(which: String): WeatherHour? {
+        val r = weather.firstOrNull { it.which == which && it.status == "ok" } ?: return null
+        val h = r.hourUtcMs ?: return null
+        return WeatherHour(h, r.temperatureC, r.humidityPct, r.precipitationMm, r.weatherCode)
+    }
+    val provider = weather.firstOrNull { it.status == "ok" }?.provider
+    return TripContext(hour("start"), hour("end"), provider, TRIP_TAGS.filter { it in tags }, note, warnings)
 }
 
 /** "trip [trip] of [of]" within [stage]. */
@@ -61,6 +80,7 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
     private class Plan(
         val trips: List<TripMeta>,
         val summaries: Map<Long, TripSummary?>,
+        val contexts: Map<Long, TripContext>,
         val events: List<Pair<Long?, TripEvent>>,
         val odometer: List<OdometerReading>,
         val rangeText: String,
@@ -88,7 +108,7 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
             val b = metas.last()
             "${metas.size} trip(s), ${local(a.startMs, a.utcOffsetMin, DAY)} to ${local(b.startMs, b.utcOffsetMin, DAY)}"
         }
-        return Plan(metas, metas.associate { it.tripId to store.summary(it.tripId) }, events, odometer, rangeText, utcIso(clock()))
+        return Plan(metas, metas.associate { it.tripId to store.summary(it.tripId) }, metas.associate { it.tripId to store.context(it.tripId) }, events, odometer, rangeText, utcIso(clock()))
     }
 
     /** Rows the All Readings sheet will have, about one per second of driving. */
@@ -146,7 +166,7 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
         }
 
         entry(WORKBOOK_NAME) { workbook(it, plan, ctx, onProgress) }
-        csv("trips_summary.csv", WorkbookSheets.summaryHeader(), plan.trips.asSequence().map { WorkbookSheets.summaryRow(it, summaryOf(plan, it)) })
+        csv("trips_summary.csv", WorkbookSheets.summaryHeader(), plan.trips.asSequence().map { WorkbookSheets.summaryRow(it, summaryOf(plan, it), contextOf(plan, it)) })
         plan.trips.forEachIndexed { i, m ->
             ctx.ensureActive()
             onProgress(ExportProgress("Trip files", i + 1, plan.trips.size))
@@ -157,6 +177,10 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
                 yield(listOf(m.tripId, driveId(m.startMs, m.utcOffsetMin), utcIso(r.tMs), local(r.tMs, m.utcOffsetMin, MILLIS), r.kind, r.code, r.value))
             }
         })
+        csv("warnings.csv", WorkbookSheets.warningsHeader, sequence {
+            for (m in plan.trips) for (x in contextOf(plan, m).warnings) yield(WorkbookSheets.warningRow(m, x, local(x.tMs, m.utcOffsetMin, MILLIS)))
+        })
+        csv("trip_context.csv", WorkbookSheets.tripContextHeader, plan.trips.asSequence().map { WorkbookSheets.tripContextRow(it, contextOf(plan, it)) })
         csv("events.csv", listOf("trip_id", "drive_id", "time_utc", "time_local", "utc_offset_min", "type", "detail"), plan.eventRows().map { e ->
             listOf(e.tripId, e.driveId, utcIso(e.event.tMs), local(e.event.tMs, e.offsetMin, MILLIS), e.offsetMin, e.event.type, e.event.detail)
         })
@@ -175,12 +199,15 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
     private fun summaryOf(plan: Plan, m: TripMeta): TripSummary =
         plan.summaries[m.tripId] ?: TripSummary(LinkedHashMap(), LinkedHashMap())
 
+    private fun contextOf(plan: Plan, m: TripMeta): TripContext = plan.contexts[m.tripId] ?: TripContext.EMPTY
+
     private fun workbook(out: OutputStream, plan: Plan, ctx: CoroutineContext, onProgress: (ExportProgress) -> Unit) {
         val trips = plan.trips
         XlsxWriter(out).use { w ->
             w.sheet("README", listOf("Section", "Item", "Detail"), Readme.sheetRows(appVersion, plan.exportedAtUtc, plan.rangeText).asSequence())
-            w.sheet("Trip Summary", WorkbookSheets.summaryHeader(), trips.asSequence().map { WorkbookSheets.summaryRow(it, summaryOf(plan, it)) })
-            w.sheet("OBD Vehicle Health", WorkbookSheets.healthHeader, trips.asSequence().map { WorkbookSheets.healthRow(it, summaryOf(plan, it)) })
+            w.sheet("Trip Summary", WorkbookSheets.summaryHeader(), trips.asSequence().map { WorkbookSheets.summaryRow(it, summaryOf(plan, it), contextOf(plan, it)) })
+            w.sheet("OBD Vehicle Health", WorkbookSheets.healthHeader, trips.asSequence().map { WorkbookSheets.healthRow(it, summaryOf(plan, it), contextOf(plan, it)) })
+            w.sheet("Drive Context", WorkbookSheets.driveContextHeader, trips.asSequence().map { WorkbookSheets.driveContextRow(it, summaryOf(plan, it), contextOf(plan, it), appVersion) })
             // First pass over each trip's samples: per-channel stats, which also tell which channels exist.
             val keys = HashSet<String>()
             w.sheet("OBD Metrics", WorkbookSheets.metricsHeader, sequence {
@@ -211,6 +238,9 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
                 for (m in trips) for (r in store.once(m.tripId)) {
                     yield(listOf(m.tripId, driveId(m.startMs, m.utcOffsetMin), ExcelDateTime(r.tMs, m.utcOffsetMin), r.kind, r.code, r.value))
                 }
+            })
+            w.sheet("Warnings", WorkbookSheets.warningsHeader, sequence {
+                for (m in trips) for (x in contextOf(plan, m).warnings) yield(WorkbookSheets.warningRow(m, x, ExcelDateTime(x.tMs, m.utcOffsetMin)))
             })
             w.sheet("Events", listOf("trip_id", "drive_id", "time_local", "time_utc", "utc_offset_min", "type", "detail"), plan.eventRows().map { e ->
                 listOf(e.tripId, e.driveId, ExcelDateTime(e.event.tMs, e.offsetMin), utcIso(e.event.tMs), e.offsetMin, e.event.type, e.event.detail)
@@ -279,6 +309,8 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
 - **trips_summary.csv**: The Trip Summary sheet as CSV.
 - **trips/<drive_id>_<trip_id>.csv**: Every reading of one trip at full rate, not averaged: time_utc, time_local (trip's offset), source (ECU header, GPS or ADAPTER), key, label, value, unit, raw (hex, only when the value could not be decoded).
 - **codes_and_tests.csv**: The Codes & Tests sheet as CSV.
+- **warnings.csv**: The Warnings sheet as CSV.
+- **trip_context.csv**: Per trip: weather at start and end (external model data from Open-Meteo, not measured by the car), the owner's tags and note, and the warning count.
 - **events.csv**: The Events sheet as CSV.
 - **odometer.csv**: The owner's odometer readings.
 - **fit.db**: Only when chosen: a copy of the app's SQLite database.

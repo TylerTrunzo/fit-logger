@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Looper
 import com.fitlogger.app.TripService
 import com.fitlogger.app.data.RoomTripStore
+import com.fitlogger.app.scan.ScanService
 import com.fitlogger.obd.record.TripEvent
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -23,11 +24,13 @@ import java.util.concurrent.Executors
  *
  * **Connected / idle.** TripService calls [onConnected] when it has a link and [onIdle] when its session ends. Because
  * a killed process never calls [onIdle], every external trigger first checks the live [TripService.status] of this
- * process: if nothing runs there, a remembered probing / connected state is stale and is cleared.
+ * process: if nothing runs there, a remembered probing / connected state is stale and is cleared. The same holds for
+ * the `scanning` flag: [com.fitlogger.app.scan.ScanService] feeds [Trigger.ScanStarted] / [Trigger.ScanEnded], and a
+ * remembered scan with no [ScanService.isRunning] in this process is ended first.
  */
 object AutoStartState {
     const val PREFS = TripService.AUTO_PREFS
-    /** JSON: probing, connected, lastAttemptMs. */
+    /** JSON: probing, connected, lastAttemptMs, periodicNotBeforeMs, backoffStep, chargingHandled, scanning. */
     const val PREF_STATE = "policy_state"
     /** Why the last background start of TripService was refused (for the Live screen); removed after a start works. */
     const val PREF_LAST_BLOCK = "last_block"
@@ -44,8 +47,8 @@ object AutoStartState {
         apply(context, Trigger.AdapterConnected)
     }
 
-    fun onIdle(context: Context) {
-        apply(context, Trigger.RecorderIdle)
+    fun onIdle(context: Context, connected: Boolean, hadTrip: Boolean) {
+        apply(context, Trigger.RecorderIdle(connected, hadTrip))
     }
 
     /** Feeds [t] to the policy with the persisted state and saves the state it leaves. */
@@ -54,8 +57,11 @@ object AutoStartState {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val before = load(prefs)
         val policy = AutoStartPolicy(System::currentTimeMillis, before)
-        val external = t != Trigger.AdapterConnected && t != Trigger.RecorderIdle
-        if (external && (before.probing || before.connected) && TripService.isIdle()) policy.on(Trigger.RecorderIdle)
+        val external = t != Trigger.AdapterConnected && t !is Trigger.RecorderIdle
+        if (external && (before.probing || before.connected) && TripService.isIdle()) policy.on(Trigger.RecorderIdle())
+        // A killed scan never calls ScanEnded: a remembered scanning state with no scan in this process is stale.
+        val scanTrigger = t == Trigger.ScanStarted || t is Trigger.ScanEnded
+        if (!scanTrigger && before.scanning && !ScanService.isRunning()) policy.on(Trigger.ScanEnded())
         val decision = policy.on(t)
         save(ctx, prefs, before, policy.state, t)
         decision
@@ -67,6 +73,10 @@ object AutoStartState {
             probing = json.optBoolean("probing", false),
             connected = json.optBoolean("connected", false),
             lastAttemptMs = if (json.has("lastAttemptMs")) json.optLong("lastAttemptMs") else null,
+            periodicNotBeforeMs = if (json.has("periodicNotBeforeMs")) json.optLong("periodicNotBeforeMs") else null,
+            backoffStep = json.optInt("backoffStep", 0).coerceIn(0, AutoStartPolicy.BACKOFF_MS.lastIndex),
+            chargingHandled = json.optBoolean("chargingHandled", false),
+            scanning = json.optBoolean("scanning", false),
             paused = prefs.getBoolean(TripService.PREF_PAUSED, false),
             pausedAtMs = if (prefs.contains(TripService.PREF_PAUSED_AT_MS)) prefs.getLong(TripService.PREF_PAUSED_AT_MS, 0) else null,
         )
@@ -76,7 +86,11 @@ object AutoStartState {
         val json = JSONObject()
             .put("probing", after.probing)
             .put("connected", after.connected)
+            .put("backoffStep", after.backoffStep)
+            .put("chargingHandled", after.chargingHandled)
+            .put("scanning", after.scanning)
         after.lastAttemptMs?.let { json.put("lastAttemptMs", it) }
+        after.periodicNotBeforeMs?.let { json.put("periodicNotBeforeMs", it) }
         val edit = prefs.edit().putString(PREF_STATE, json.toString())
         val pauseEnded = before.paused && !after.paused
         when {

@@ -18,4 +18,11 @@ class DeleteAllTest {
         assertTrue(other.exists(), "nothing else in filesDir is touched")
         deleteTranscripts(filesDir) // nothing there: no error
     }
+
+    @Test fun scanTranscriptsAreDeleted() {
+        val dir = File(filesDir, "scans").apply { mkdirs() }
+        File(dir, "1.jsonl").writeText("""{"raw":"18DAF10E 10 14 62 F1 90 31 48 47"}""")
+        deleteTranscripts(filesDir)
+        assertFalse(dir.exists())
+    }
 }

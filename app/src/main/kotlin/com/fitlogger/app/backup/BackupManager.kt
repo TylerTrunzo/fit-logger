@@ -225,7 +225,7 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
                     Log.w(TAG, "user_version $userVersion != manifest ${m.schemaVersion}")
                     return RestorePlan.Refused(BackupVerdict.BadChecksum, DAMAGED)
                 }
-                if (m.schemaVersion == FitDatabase.SCHEMA_VERSION) {
+                if (BackupCheck.compareIdentityHash(m.schemaVersion, FitDatabase.SCHEMA_VERSION)) {
                     // Same version number but a different layout (e.g. a development build) would make Room refuse
                     // to open the restored file, so compare Room's identity hash with the current database's.
                     val backupHash = identityHash { sql -> sdb.rawQuery(sql, null) }
@@ -290,7 +290,10 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
         val dbFile = copies.dbFile
         dbFile.parentFile?.mkdirs()
         val liveExists = dbFile.exists()
-        val liveOpens = liveExists && runCatching { db().openHelper.writableDatabase }.isSuccess
+        // A damaged file left in place is never opened here: it is moved aside as unopenable, and once it is gone
+        // the next start must not try to move the restored file.
+        val wasInPlace = FitDatabase.damagedInPlaceFlag(ctx)
+        val liveOpens = liveExists && !wasInPlace && runCatching { db().openHelper.writableDatabase }.isSuccess
         val rotation = SafetyCopies.rotation(liveExists, liveOpens)
         val moved = ArrayList<Pair<File, File>>() // (from, to), to undo in reverse
 
@@ -298,12 +301,15 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
             FitDatabase.closeForSwap()
             copies.writeMarker()
             copies.moveLiveAside(rotation, System.currentTimeMillis(), moved)
+            if (wasInPlace) FitDatabase.setDamagedInPlaceFlag(ctx, false)
             rename(plan.staged, dbFile, moved)
             copies.syncDirs()
         } catch (e: Exception) {
             Log.e(TAG, "restore swap failed; rolling back", e)
             // Undo every step that happened (no short-circuit), newest first.
             val rolledBack = moved.asReversed().map { (from, to) -> to.renameTo(from) }.all { it }
+            // The damaged file is back at the live path: the next start retries moving it again.
+            if (wasInPlace && rolledBack) FitDatabase.setDamagedInPlaceFlag(ctx, true)
             restoreDir.deleteRecursively()
             return if (rolledBack) {
                 copies.clearMarker()

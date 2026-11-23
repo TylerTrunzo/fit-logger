@@ -1,0 +1,141 @@
+package com.fitlogger.obd.scan
+
+/** The three steps of the Honda scan, in run order. */
+enum class ScanStep { DISCOVER, ENGINE, MODULES }
+
+/**
+ * One request of the scan. [header] is the ATSH argument (6 hex), [ident] the identifier part of the request
+ * (DID / PID / sub-function plus parameters) and [command] the full request, upper-case hex without spaces.
+ */
+data class ScanRequest(
+    val step: ScanStep,
+    val module: String,
+    val header: String,
+    val service: Int,
+    val ident: String,
+    val command: String,
+)
+
+/** Where the runner gets its requests from; [ScanPlan] is the real one, tests inject a tiny one. */
+interface ScanPlanSource {
+    /** Step 1: `22F190` to every physical address except the tester, then the functional address. */
+    fun discovery(): List<ScanRequest>
+
+    /** Step 2 sweep of the engine ECU, in run order. */
+    fun engineBase(): List<ScanRequest>
+
+    /** Stored DTC lists (modes 03, 07, 0A) from the engine ECU; run after [engineBase], before mode 19. */
+    fun engineDtcReads(): List<ScanRequest>
+
+    /** Mode 19 reports; [dtcs] are 3-byte hex DTCs from the identification reports. */
+    fun engineMode19(dtcs: List<String>): List<ScanRequest>
+
+    /** Mode 24 for the DIDs that answered positively in mode 22. */
+    fun engineMode24(positiveDids: List<Int>): List<ScanRequest>
+
+    /** Step 3: mode 22 over the common DID ranges of another module (two hex digits, e.g. "28"). */
+    fun moduleSmart(module: String): List<ScanRequest>
+}
+
+/**
+ * The real scan plan. Large sweeps are lazy random-access lists (no 65,536 objects held at once), so the runner
+ * can resume at any index cheaply.
+ */
+object ScanPlan : ScanPlanSource {
+    const val ENGINE = "0E"
+    private const val ENGINE_HEADER = "DA0EF1"
+    private const val FUNCTIONAL_HEADER = "DB33F1"
+    private const val TESTER = 0xF1
+
+    val SMART_RANGES: List<IntRange> = listOf(
+        0x0000..0x0FFF, 0x1000..0x10FF, 0x2000..0x20FF, 0x3000..0x30FF, 0x4000..0x40FF, 0x5000..0x50FF,
+        0xF100..0xF1FF, 0xF400..0xF4FF, 0xF800..0xF8FF,
+    )
+
+    private fun hex2(v: Int) = "%02X".format(v)
+    private fun hex4(v: Int) = "%04X".format(v)
+
+    private fun lazyList(size: Int, make: (Int) -> ScanRequest): List<ScanRequest> =
+        object : AbstractList<ScanRequest>() {
+            override val size: Int = size
+            override fun get(index: Int): ScanRequest {
+                if (index !in 0 until size) throw IndexOutOfBoundsException("index $index, size $size")
+                return make(index)
+            }
+        }
+
+    private fun concat(parts: List<List<ScanRequest>>): List<ScanRequest> =
+        object : AbstractList<ScanRequest>() {
+            override val size: Int = parts.sumOf { it.size }
+            override fun get(index: Int): ScanRequest {
+                if (index !in 0 until size) throw IndexOutOfBoundsException("index $index, size $size")
+                var i = index
+                for (p in parts) {
+                    if (i < p.size) return p[i]
+                    i -= p.size
+                }
+                throw IndexOutOfBoundsException("index $index")
+            }
+        }
+
+    private fun engine(service: Int, ident: String) =
+        ScanRequest(ScanStep.ENGINE, ENGINE, ENGINE_HEADER, service, ident, hex2(service) + ident)
+
+    private fun byteSweep(service: Int): List<ScanRequest> =
+        lazyList(256) { engine(service, hex2(it)) }
+
+    override fun discovery(): List<ScanRequest> {
+        val physical = (0..0xFF).filter { it != TESTER }.map {
+            ScanRequest(ScanStep.DISCOVER, hex2(it), "DA${hex2(it)}F1", 0x22, "F190", "22F190")
+        }
+        return physical + ScanRequest(ScanStep.DISCOVER, "func", FUNCTIONAL_HEADER, 0x22, "F190", "22F190")
+    }
+
+    override fun engineBase(): List<ScanRequest> = concat(
+        listOf(
+            lazyList(0x10000) { engine(0x22, hex4(it)) },
+            byteSweep(0x21),
+            byteSweep(0x1A),
+            byteSweep(0x01),
+            lazyList(256) { engine(0x02, hex2(it) + "00") },
+            byteSweep(0x06),
+            byteSweep(0x09),
+        ),
+    )
+
+    override fun engineDtcReads(): List<ScanRequest> =
+        listOf(0x03, 0x07, 0x0A).map { engine(it, "") }
+
+    override fun engineMode19(dtcs: List<String>): List<ScanRequest> {
+        val out = ArrayList<ScanRequest>()
+        for (sub in 0x01..0x7F) {
+            val s = hex2(sub)
+            val params: List<String> = when (sub) {
+                0x01, 0x02, 0x0F, 0x11, 0x12, 0x13, 0x05, 0x16 -> listOf("FF")
+                0x07, 0x08 -> listOf("FFFF")
+                0x17 -> listOf("FF00")
+                0x04, 0x06, 0x10 -> dtcs.map { it + "FF" }
+                0x09 -> dtcs
+                0x18, 0x19 -> dtcs.map { it + "FF00" }
+                else -> listOf("")
+            }
+            params.forEach { out += engine(0x19, s + it) }
+        }
+        return out
+    }
+
+    override fun engineMode24(positiveDids: List<Int>): List<ScanRequest> =
+        positiveDids.map { engine(0x24, hex4(it)) }
+
+    override fun moduleSmart(module: String): List<ScanRequest> {
+        val header = "DA${module.uppercase()}F1"
+        val mod = module.uppercase()
+        val ranges = SMART_RANGES.map { r ->
+            lazyList(r.last - r.first + 1) {
+                val did = hex4(r.first + it)
+                ScanRequest(ScanStep.MODULES, mod, header, 0x22, did, "22$did")
+            }
+        }
+        return concat(ranges)
+    }
+}

@@ -80,4 +80,12 @@ class TripServiceLogicTest {
         const val BT = 0x10
         const val LOC = 0x08
     }
+
+    @Test
+    fun watchEndStopsOnlyWhenWaiting() {
+        assertTrue(shouldStopForWatchEnd(RecorderStatus.Waiting(0L), openTrip = false))
+        assertFalse(shouldStopForWatchEnd(RecorderStatus.Recording(0L, 0.0, emptyMap(), emptyList()), openTrip = true))
+        assertFalse(shouldStopForWatchEnd(RecorderStatus.Waiting(0L), openTrip = true))
+        assertFalse(shouldStopForWatchEnd(null, openTrip = false))
+    }
 }

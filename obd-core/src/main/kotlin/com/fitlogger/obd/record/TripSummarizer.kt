@@ -83,6 +83,11 @@ object TripSummarizer {
         "adapter_voltage_before_start" to "V; last adapter_voltage sample before the first rpm sample > 0",
         "running_voltage_min" to "V; minimum adapter_voltage while running (latest rpm > 500, ≤ 5 s old)",
         "running_samples_below_11v" to "count; adapter_voltage samples < 11 V while running; null if none while running",
+        "running_s" to "s; sum of rpm intervals (≤ 5 s) starting with rpm > 500",
+        "warm_s" to "s; sum of rpm intervals (≤ 5 s) starting while warm (coolant ≥ 70 °C and rpm > 500, both ≤ 10 s old); only intervals with a coolant_1 ≤ 10 s old " +
+            "count as evaluable, null if none",
+        "running_module_voltage_max" to "V; maximum of module_voltage samples taken while running (latest rpm > 500, ≤ 5 s old)",
+        "moving_above_80_s" to "s; sum of speed intervals (≤ 5 s) starting with speed > 80 km/h",
         "fuel_level_start" to "%; first fuel_level sample",
         "fuel_level_end" to "%; last fuel_level sample",
         "fuel_used_est_l" to "L; ESTIMATE: Σ over maf_a intervals (≤ 5 s) of maf_a / (14.7 · λ) · dt / 745 g/L, λ = latest " +
@@ -164,6 +169,7 @@ object TripSummarizer {
         var prevSpeedIdle = false
         var distanceKm: Double? = null
         var movingMs: Long? = null
+        var movingAbove80Ms: Long? = null
         var idleMs: Long? = null
         val movingSpeed = Stat()
 
@@ -175,6 +181,10 @@ object TripSummarizer {
         var longGaps = 0
         var longestGapMs: Long? = null
         var engineStarted = false
+        var prevRpmWarm = false
+        var prevRpmWarmKnown = false
+        var runningMs: Long? = null
+        var warmMs: Long? = null
 
         // coolant, fuel level
         var coolantStart: Double? = null
@@ -193,6 +203,7 @@ object TripSummarizer {
         var adapterBeforeStart: Double? = null
         val runningVoltage = Stat()
         var runningBelow11 = 0
+        var runningModuleVoltageMax: Double? = null
 
         // fuel estimate
         var prevMafT: Long? = null
@@ -248,6 +259,11 @@ object TripSummarizer {
                         if (v < 11.0) runningBelow11++
                     }
                 }
+                "module_voltage" -> {
+                    stat(s.key).add(v)
+                    val r = latest("rpm", t, FRESH_MS)
+                    if (r != null && r > 500.0) runningModuleVoltageMax = max(runningModuleVoltageMax ?: v, v)
+                }
                 "fuel_level" -> {
                     if (fuelLevelStart == null) fuelLevelStart = v
                     fuelLevelEnd = v
@@ -266,6 +282,7 @@ object TripSummarizer {
                 val dt = t - pt
                 distanceKm = (distanceKm ?: 0.0) + prevSpeedV * dt / 3_600_000.0
                 movingMs = (movingMs ?: 0L) + if (prevSpeedV > 3.0) dt else 0L
+                movingAbove80Ms = (movingAbove80Ms ?: 0L) + if (prevSpeedV > 80.0) dt else 0L
                 idleMs = (idleMs ?: 0L) + if (prevSpeedV <= 3.0 && prevSpeedIdle) dt else 0L
             }
             prevSpeedT = t
@@ -282,10 +299,16 @@ object TripSummarizer {
                 longestGapMs = max(longestGapMs ?: 0L, dt)
                 gapCount = (gapCount ?: 0) + if (dt > GAP_MS) 1 else 0
                 if (dt > LONG_GAP_MS) longGaps++
-                if (dt <= GAP_MS) engineOnMs = (engineOnMs ?: 0L) + if (prevRpmV > 0.0) dt else 0L
+                if (dt <= GAP_MS) {
+                    engineOnMs = (engineOnMs ?: 0L) + if (prevRpmV > 0.0) dt else 0L
+                    runningMs = (runningMs ?: 0L) + if (prevRpmV > 500.0) dt else 0L
+                    if (prevRpmWarmKnown) warmMs = (warmMs ?: 0L) + if (prevRpmWarm) dt else 0L
+                }
             }
             prevRpmT = t
             prevRpmV = v
+            prevRpmWarm = warm(t)
+            prevRpmWarmKnown = latest("coolant_1", t, WARM_AGE_MS) != null
         }
 
         private fun maf(t: Long, v: Double) {
@@ -406,6 +429,10 @@ object TripSummarizer {
         n["adapter_voltage_before_start"] = a.adapterBeforeStart
         n["running_voltage_min"] = a.runningVoltage.minOrNull
         n["running_samples_below_11v"] = if (a.runningVoltage.n > 0) a.runningBelow11.toDouble() else null
+        n["running_s"] = sec(a.runningMs)
+        n["warm_s"] = sec(a.warmMs)
+        n["running_module_voltage_max"] = a.runningModuleVoltageMax
+        n["moving_above_80_s"] = sec(a.movingAbove80Ms)
         n["fuel_level_start"] = a.fuelLevelStart
         n["fuel_level_end"] = a.fuelLevelEnd
         n["fuel_used_est_l"] = fuelL

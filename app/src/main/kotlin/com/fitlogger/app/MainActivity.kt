@@ -63,6 +63,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.fitlogger.app.auto.registerAll
 import com.fitlogger.app.backup.scheduleBackups
+import com.fitlogger.app.weather.scheduleWeather
 import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.ui.BackupsScreen
 import com.fitlogger.app.ui.Bonded
@@ -70,6 +71,7 @@ import com.fitlogger.app.ui.ExportScreen
 import com.fitlogger.app.ui.LiveScreen
 import com.fitlogger.app.ui.TripsScreen
 import com.fitlogger.app.ui.Prefs
+import com.fitlogger.app.ui.ScanScreen
 import com.fitlogger.app.ui.SettingsScreen
 import com.fitlogger.app.ui.SetupScreen
 import com.fitlogger.app.ui.hasPermission
@@ -90,23 +92,39 @@ private val LargeTypography = Typography(
 )
 
 /** Top-level screens shown by [MainActivity]; Live, Trips and Settings are the bottom-navigation tabs. */
-enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups }
+enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups, Scan }
 
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
+
+    /** Trip whose detail the after-trip notification asked to open; cleared once the Trips screen has opened it. */
+    private val pendingTripId = mutableStateOf<Long?>(null)
+
+    companion object {
+        /** Trip id sent by the after-trip notification's "Tag this trip" action: opens that trip's detail with its tags. */
+        const val EXTRA_TAG_TRIP_ID = "tagTripId"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerAll(this) // hands-free start triggers; idempotent
         scheduleBackups(this) // daily automatic backup; idempotent
+        scheduleWeather(this) // daily weather backfill on Wi-Fi; idempotent
         // The setup walkthrough on first run, otherwise the Live tab.
-        val start = if (Prefs.setupDone(this)) Screen.Live else Screen.Setup
+        readTagTripId(intent)
+        val start = when {
+            pendingTripId.value != null -> Screen.Trips
+            Prefs.setupDone(this) -> Screen.Live
+            else -> Screen.Setup
+        }
         setContent {
             var screen by rememberSaveable { mutableStateOf(start) }
+            // A new notification tap while the app is open: go to the Trips tab (its detail opens from pendingTripId).
+            LaunchedEffect(pendingTripId.value) { if (pendingTripId.value != null) screen = Screen.Trips }
             // Backups opens from Settings or from the empty Trips list; back returns there.
             var backupsFrom by rememberSaveable { mutableStateOf(Screen.Settings) }
             // The system back button leaves the sub-screens instead of closing the app.
-            BackHandler(enabled = screen == Screen.Diagnostic || (screen == Screen.Setup && Prefs.setupDone(this))) {
+            BackHandler(enabled = screen == Screen.Diagnostic || screen == Screen.Scan || (screen == Screen.Setup && Prefs.setupDone(this))) {
                 screen = Screen.Settings
             }
             BackHandler(enabled = screen == Screen.Export) { screen = Screen.Trips }
@@ -115,11 +133,14 @@ class MainActivity : ComponentActivity() {
             // A damaged database that was set aside is announced the same way (title, text, prefs key).
             var recovery by remember { mutableStateOf<Triple<String, String, String>?>(null) }
             LaunchedEffect(Unit) {
+                val prefs = Prefs.app(this@MainActivity)
+                val damaged = { prefs.getString(Prefs.KEY_DB_DAMAGED, null)?.let { Triple("Database damaged", it, Prefs.KEY_DB_DAMAGED) } }
+                // Read before any database access: if the database cannot be used, the owner still learns why.
+                recovery = withContext(Dispatchers.IO) { damaged() }
                 recovery = withContext(Dispatchers.IO) {
                     runCatching { FitDatabase.get(this@MainActivity).openHelper.writableDatabase }
-                    val prefs = Prefs.app(this@MainActivity)
                     prefs.getString(Prefs.KEY_RESTORE_RECOVERY, null)?.let { Triple("Restore not finished", it, Prefs.KEY_RESTORE_RECOVERY) }
-                        ?: prefs.getString(Prefs.KEY_DB_DAMAGED, null)?.let { Triple("Database damaged", it, Prefs.KEY_DB_DAMAGED) }
+                        ?: damaged()
                 }
             }
             MaterialTheme(colorScheme = darkColorScheme(), typography = LargeTypography) {
@@ -166,21 +187,37 @@ class MainActivity : ComponentActivity() {
                                 resumeTick.intValue,
                                 onExport = { screen = Screen.Export },
                                 onRestore = { backupsFrom = Screen.Trips; screen = Screen.Backups },
+                                openTripId = pendingTripId.value,
+                                onOpenTripHandled = { pendingTripId.value = null },
                             )
                             Screen.Settings -> SettingsScreen(
                                 resumeTick.intValue,
                                 onOpenSetup = { screen = Screen.Setup },
                                 onOpenDiagnostic = { screen = Screen.Diagnostic },
                                 onOpenBackups = { backupsFrom = Screen.Settings; screen = Screen.Backups },
+                                onOpenScan = { screen = Screen.Scan },
                             )
                             Screen.Backups -> BackupsScreen(resumeTick.intValue, onBack = { screen = backupsFrom })
                             Screen.Export -> ExportScreen(onBack = { screen = Screen.Trips })
                             Screen.Diagnostic -> CaptureScreen(resumeTick.intValue) { screen = Screen.Settings }
+                            Screen.Scan -> ScanScreen(resumeTick.intValue) { screen = Screen.Settings }
                         }
                     }
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readTagTripId(intent)
+    }
+
+    private fun readTagTripId(intent: Intent?) {
+        val id = intent?.getLongExtra(EXTRA_TAG_TRIP_ID, -1L) ?: -1L
+        if (id > 0) pendingTripId.value = id
+        intent?.removeExtra(EXTRA_TAG_TRIP_ID)
     }
 
     override fun onResume() {

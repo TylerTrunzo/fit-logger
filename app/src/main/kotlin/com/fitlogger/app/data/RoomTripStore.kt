@@ -2,6 +2,9 @@ package com.fitlogger.app.data
 
 import com.fitlogger.app.export.ExportSource
 import com.fitlogger.app.export.TripInfo
+import com.fitlogger.app.export.tripContextOf
+import com.fitlogger.app.ui.normalizeNote
+import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.OdometerReading
 import com.fitlogger.obd.record.OncePerTripRecord
@@ -9,6 +12,8 @@ import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripSummary
+import com.fitlogger.obd.warn.PastTrip
+import com.fitlogger.obd.warn.Warning
 
 /**
  * [TripStore] and [ExportSource] on Room. Thin by design: the logic lives in [RoomRecordSink], [TripCloser], [TripRow]
@@ -91,7 +96,63 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
         }
     }
 
+    override fun insertWarnings(tripId: Long, w: List<Warning>) {
+        if (w.isEmpty()) return
+        db.runInTransaction {
+            for (x in w) db.warnings().insert(WarningEntity(0, tripId, x.rule, x.live, x.tMs, x.value, x.threshold, x.detail))
+        }
+    }
+
+    override fun warnings(tripId: Long) =
+        db.warnings().forTrip(tripId).map { Warning(it.rule, it.live, it.tMs, it.value, it.threshold, it.detail) }
+
+    override fun history(beforeTripId: Long, limit: Int) = db.trips().closedBefore(beforeTripId, limit).mapNotNull { r ->
+        // A summary that cannot be read is skipped: it must not stop the rules working on the rest.
+        val summary = r.summaryJson?.let { runCatching { SummaryJson.decode(it) }.getOrNull() } ?: return@mapNotNull null
+        PastTrip(summary, once(r.id))
+    }
+
+    override fun lastMilOn(): Boolean? = db.samples().lastMilOn()?.let { it == 1.0 }
+
     override fun lastDistanceSinceClearKm() = db.samples().lastDistanceSinceClear()
+
+    override fun tripEndMs(tripId: Long) = db.trips().endMs(tripId)
+
+    override fun tripsNeedingWeather(limit: Int, retryErrorsBefore: Long) = db.trips().needingWeather(limit, retryErrorsBefore)
+
+    override fun firstLastFix(tripId: Long): Pair<Pair<Double, Double>, Pair<Double, Double>>? {
+        // A fix is a lat and a lon stamped with the same time; an edge reading with no partner has no fix.
+        fun fix(newest: Boolean): Pair<Double, Double>? {
+            val lat = db.samples().gpsEdge(tripId, "gps_lat", newest) ?: return null
+            val lon = db.samples().gpsValueAt(tripId, "gps_lon", lat.tMs) ?: return null
+            return lat.value to lon
+        }
+        val first = fix(false) ?: return null
+        return first to (fix(true) ?: return null)
+    }
+
+    override fun insertWeather(rows: List<WeatherEntity>) {
+        db.runInTransaction { for (r in rows) db.context().upsertWeather(r) }
+    }
+
+    override fun weather(tripId: Long) = db.context().weatherForTrip(tripId)
+
+    override fun setTags(tripId: Long, tags: Set<String>) {
+        requireKnownTags(tags)
+        db.runInTransaction {
+            db.context().deleteTags(tripId)
+            for (t in tags) db.context().insertTag(TagEntity(tripId, t))
+        }
+    }
+
+    override fun tags(tripId: Long) = db.context().tagsForTrip(tripId).map { it.tag }.toSet()
+
+    override fun setNote(tripId: Long, text: String, nowMs: Long) {
+        val note = normalizeNote(text)
+        if (note == null) db.context().deleteNote(tripId) else db.context().upsertNote(NoteEntity(tripId, note, nowMs))
+    }
+
+    override fun note(tripId: Long) = db.context().noteForTrip(tripId)?.text
 
     /** Closed trips newest first, with their stored summaries. Not on the main thread. */
     fun closedTrips(): List<ClosedTripRow> = db.trips().closedTrips()
@@ -111,6 +172,8 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
         db.events().inRange(fromMs, toMs).map { it.tripId to TripEvent(it.tMs, it.type, it.detail) }
 
     override fun summary(tripId: Long) = db.trips().summaryJson(tripId)?.let { SummaryJson.decode(it) }
+
+    override fun context(tripId: Long) = tripContextOf(weather(tripId), tags(tripId), note(tripId), warnings(tripId))
 
     override fun odometer() = db.trips().odometer().map { OdometerReading(it.tMs, it.utcOffsetMin, it.km, it.enteredUnit) }
 }

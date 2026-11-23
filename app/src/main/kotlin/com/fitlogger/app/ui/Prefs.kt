@@ -35,6 +35,15 @@ object Prefs {
     const val KEY_RESTORE_RECOVERY = "restore_recovery_message"
     /** String: a one-time message after SQLite reported the database corrupt and it was set aside (shown once). */
     const val KEY_DB_DAMAGED = "db_damaged_message"
+    /**
+     * Boolean: a damaged database could not be moved aside and is still at the live path. The next start retries the
+     * move before Room opens the file; dismissing the message does not clear it (only a successful move or a restore).
+     */
+    const val KEY_DB_DAMAGED_IN_PLACE = "db_damaged_in_place"
+
+    /** Boolean, default true: look up each trip's weather (rounded location and date go to Open-Meteo, on Wi-Fi). */
+    const val KEY_WEATHER_ON = "weather_on"
+    const val DEFAULT_WEATHER_ON = true
 
     fun adapter(c: Context): SharedPreferences = c.getSharedPreferences(ADAPTER_FILE, Context.MODE_PRIVATE)
     fun car(c: Context): SharedPreferences = c.getSharedPreferences(CAR_FILE, Context.MODE_PRIVATE)
@@ -43,6 +52,7 @@ object Prefs {
 
     fun imperial(c: Context): Boolean = display(c).getBoolean(KEY_IMPERIAL, DEFAULT_IMPERIAL)
     fun odometerUnit(c: Context): String = display(c).getString(KEY_ODOMETER_UNIT, ODOMETER_KM) ?: ODOMETER_KM
+    fun weatherOn(c: Context): Boolean = app(c).getBoolean(KEY_WEATHER_ON, DEFAULT_WEATHER_ON)
     fun setupDone(c: Context): Boolean = app(c).getBoolean(KEY_SETUP_DONE, false)
     fun lastBackupMs(c: Context): Long? = app(c).getLong(KEY_LAST_BACKUP_MS, -1).takeIf { it >= 0 }
 }

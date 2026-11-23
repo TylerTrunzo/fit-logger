@@ -65,9 +65,26 @@ internal fun appVersion(context: Context): String =
 @Composable
 fun ExportScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    // The store is refused while the database cannot be used (damaged, or a restore swap): say so, never crash.
+    val store = remember { runCatching { RoomTripStore.get(context) } }
+    store.onSuccess { ExportContent(it, onBack) }.onFailure { e ->
+        Column(
+            Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to trips") }
+            Text("Export", style = MaterialTheme.typography.headlineMedium)
+            Text("Export is not available: ${e.message ?: e.javaClass.simpleName}", color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val zone = remember { ZoneId.systemDefault() }
-    val manager = remember { ExportManager(RoomTripStore.get(context), appVersion(context)) { System.currentTimeMillis() } }
+    val manager = remember { ExportManager(store, appVersion(context)) { System.currentTimeMillis() } }
     val now = remember { System.currentTimeMillis() }
     val fixed = remember {
         listOf(ExportRange("All trips", 0L, Long.MAX_VALUE), ExportRange("Last 30 days", now - 30L * 86_400_000L, Long.MAX_VALUE))
@@ -85,7 +102,7 @@ fun ExportScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         months = runCatching {
             withContext(Dispatchers.IO) {
-                RoomTripStore.get(context).closedTrips()
+                store.closedTrips()
                     .map { YearMonth.from(Instant.ofEpochMilli(it.startMs).atZone(zone)) }
                     .distinct().sortedDescending()
                     .map { ym ->

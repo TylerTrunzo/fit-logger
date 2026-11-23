@@ -12,6 +12,8 @@ data class ServiceState(
     val probing: Boolean = false,
     val paused: Boolean = false,
     val lastError: String? = null,
+    /** Text of the live alerts raised on the current trip (shown at the top of the Live screen), or null. */
+    val liveAlert: String? = null,
 )
 
 /**
@@ -79,3 +81,7 @@ internal fun foregroundMasksToTry(current: Int?, fineLocationGranted: Boolean, b
     fineLocationGranted -> listOf(bt or location, bt)
     else -> listOf(bt)
 }
+
+/** `ACTION_STOP` with `EXTRA_ONLY_IF_WAITING`: ends the post-trip watch only, never a recording or an open trip. */
+internal fun shouldStopForWatchEnd(recorder: RecorderStatus?, openTrip: Boolean): Boolean =
+    recorder is RecorderStatus.Waiting && !openTrip

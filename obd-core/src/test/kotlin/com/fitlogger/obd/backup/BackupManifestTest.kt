@@ -24,6 +24,19 @@ class BackupManifestTest {
     }
 
     @Test
+    fun olderSchemaBackupAccepted() {
+        // A schema-1 backup into schema 2 passes validation; Room migrates it when it is opened.
+        assertEquals(BackupVerdict.Ok, BackupCheck.validate(manifest, 4096, sha, currentSchema = 2))
+    }
+
+    @Test
+    fun identityHashComparedOnlyForSameSchema() {
+        // Different layouts of the same version would make Room refuse the file; an older schema is migrated instead.
+        assertEquals(true, BackupCheck.compareIdentityHash(backupSchema = 2, currentSchema = 2))
+        assertEquals(false, BackupCheck.compareIdentityHash(backupSchema = 1, currentSchema = 2))
+    }
+
+    @Test
     fun newerSchemaRefused() {
         val m = manifest.copy(schemaVersion = 2)
         assertEquals(BackupVerdict.NewerSchema(backup = 2, current = 1), BackupCheck.validate(m, 4096, sha, currentSchema = 1))

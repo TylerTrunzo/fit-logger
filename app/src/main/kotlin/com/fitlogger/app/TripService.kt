@@ -19,11 +19,19 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.fitlogger.app.auto.AutoStartState
+import com.fitlogger.app.auto.noteNotChargingIfUnplugged
+import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.TripCloser
 import com.fitlogger.app.gps.GpsSampler
+import com.fitlogger.app.scan.ScanService
+import com.fitlogger.app.warn.LiveWarnings
+import com.fitlogger.app.warn.Notifications
+import com.fitlogger.app.warn.WarningService
+import com.fitlogger.app.weather.enqueueWeatherNow
 import com.fitlogger.obd.CaptureStatus
+import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.JsonlTranscriptSink
 import com.fitlogger.obd.TranscriptEntry
 import com.fitlogger.obd.TranscriptSink
@@ -79,6 +87,12 @@ class TripService : Service() {
         @Volatile var done = false
         /** START_NOW during probing: attempt now instead of waiting for the next interval. */
         val kick = Channel<Unit>(Channel.CONFLATED)
+        /** The session had a link to the adapter at some point (feeds the quiet hour / back-off). */
+        @Volatile var connected = false
+        /** Some connection of the session recorded a trip (a post-trip watch counts). */
+        @Volatile var hadTrip = false
+        /** A trip is open in the database (set when it starts, cleared when it ends; a link loss leaves it open). */
+        @Volatile var tripOpen = false
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -106,6 +120,7 @@ class TripService : Service() {
         super.onCreate()
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL_ID, "Trip logging", NotificationManager.IMPORTANCE_LOW))
+        Notifications.ensureChannels(this)
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         tapIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
         startNowIntent = PendingIntent.getForegroundService(
@@ -129,7 +144,10 @@ class TripService : Service() {
             ACTION_START_NOW -> if (foreground) start(MANUAL_WINDOW_MS, MANUAL_INTERVAL_MS, kick = true)
             ACTION_PAUSE -> pause()
             ACTION_RESUME -> resume()
-            ACTION_STOP -> stop(intent.getBooleanExtra(EXTRA_ONLY_IF_PROBING, false))
+            ACTION_STOP -> stop(
+                intent.getBooleanExtra(EXTRA_ONLY_IF_PROBING, false),
+                intent.getBooleanExtra(EXTRA_ONLY_IF_WAITING, false),
+            )
         }
         if (session == null) {
             if (_status.value.paused && intent?.action == ACTION_PAUSE) showFinalNotification("Paused") else removeNotification()
@@ -141,9 +159,15 @@ class TripService : Service() {
     // ---- commands (main thread) ----
 
     private fun start(windowMs: Long, intervalMs: Long, kick: Boolean = false) {
+        // A damaged database (or a restore swap) refuses every use in this process: no session, no crash, no restart.
+        FitDatabase.unusableReason()?.let { refuseUnusableDatabase(it); return }
         clearPause()
         if (CaptureService.status.value.let { it != null && it !is CaptureStatus.Ended }) {
             setError("diagnostic capture is running")
+            return
+        }
+        if (ScanService.isRunning()) {
+            setError("Honda scan is running")
             return
         }
         val now = SystemClock.elapsedRealtime()
@@ -197,9 +221,10 @@ class TripService : Service() {
         writeEvent(TripEvent(System.currentTimeMillis(), "resumed", ""))
     }
 
-    private fun stop(onlyIfProbing: Boolean) {
+    private fun stop(onlyIfProbing: Boolean, onlyIfWaiting: Boolean) {
         val s = session ?: return
         if (onlyIfProbing && s.phase != Phase.PROBING) return
+        if (onlyIfWaiting && !shouldStopForWatchEnd(_status.value.recorder, s.tripOpen)) return
         if (s.endReason == null) s.endReason = STOPPED
         s.cancelling = true
         s.job.cancel()
@@ -208,22 +233,52 @@ class TripService : Service() {
     private fun onSessionFinished(s: Session) {
         if (destroyed || session !== s) return // superseded by a newer START, or the instance is gone
         session = null
-        runCatching { AutoStartState.onIdle(applicationContext) }
+        reportIdle(s)
         if (s.endReason == PAUSED) showFinalNotification("Paused") else removeNotification()
         // Only stops when no command arrived after the last one handled; a queued START keeps the service.
         stopSelf(lastStartId)
     }
 
+    /** Tells the policy how the session went, then re-arms the charging start if the phone is not charging. */
+    private fun reportIdle(s: Session) {
+        runCatching { AutoStartState.onIdle(applicationContext, s.connected, s.hadTrip) }
+        runCatching { noteNotChargingIfUnplugged(applicationContext) }
+    }
+
     // ---- session (IO) ----
 
+    /** Records a start refused because the database may not be used (shown on the Live screen like other refusals). */
+    private fun refuseUnusableDatabase(reason: String, run: Long? = null) {
+        setError(reason, run)
+        runCatching { AutoStartState.recordBlocked(applicationContext, "database unusable: $reason") }
+    }
+
     private suspend fun runSession(s: Session, previous: Job?) {
+        // The first use in a fresh process opens the database, which can refuse (a damaged file still in place).
+        val st = try {
+            store
+        } catch (e: Exception) {
+            Log.w(TAG, "session refused: database unusable", e)
+            refuseUnusableDatabase(e.message ?: "database unusable", s.run)
+            return
+        }
         var wall = newWallClock()
-        val sink = RoomRecordSink(store, { wall.now() }, { ZoneId.systemDefault() }, appVersion())
+        val warnings = WarningService(st)
+        val sink = RoomRecordSink(st, { wall.now() }, { ZoneId.systemDefault() }, appVersion(), onTripClosed = { id, endMs ->
+            enqueueWeatherNow(applicationContext) // derived data on Wi-Fi: never affects the closed trip (fails quietly)
+            try {
+                Notifications.afterTrip(applicationContext, id, warnings.afterTrip(id, endMs))
+            } catch (e: Exception) {
+                Log.e(TAG, "after-trip warnings failed for trip $id", e)
+            }
+        })
         val recSink = ServiceSink(sink, s)
         // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
-        val gps = GpsSampler(this, { wall.now() }) { sink.gpsSamples(it) }
+        val gps = GpsSampler(this, { wall.now() }, { sink.gpsSamples(it) }) { logGpsError(sink, wall.now(), it) }
         var transport: BluetoothSppTransport? = null
         var carriedStats: List<PollStat> = emptyList()
+        // Per session, keyed by trip: a reconnect that continues a trip must not raise its alerts again.
+        val liveWarnings = LiveWarnings(st)
         var holdsWakeLock = false
         try {
             // A stopped session may still be unwinding (BluetoothSocket.connect is not cancellable); never overlap it.
@@ -239,13 +294,15 @@ class TripService : Service() {
             while (true) {
                 transport = t
                 s.phase = Phase.CONNECTED
+                s.connected = true
                 runCatching { AutoStartState.onConnected(applicationContext) }
                 wall = newWallClock()
                 acquireWakeLock() // renews the timeout for each connection
-                val ended = runConnection(s, t, recSink, sink, gps, wall)
+                val ended = runConnection(s, t, recSink, sink, gps, wall, liveWarnings)
                 t.close()
                 transport = null
                 carriedStats = ended?.stats.orEmpty()
+                if ((ended?.tripsThisConnection ?: 0) > 0) s.hadTrip = true
                 if (ended?.reason != LINK_LOST || sink.openTripStartMs() == null) break
                 val lossMs = wall.now()
                 val tripId = sink.openTripId()
@@ -284,6 +341,18 @@ class TripService : Service() {
         }
     }
 
+    /**
+     * Writes a `gps_error` event off the GPS thread (a database write may wait on the sink's lock); failures here are
+     * swallowed so a GPS problem can never take the service down. Rate-limited by [GpsSampler] (rare), so a short-lived
+     * thread per event is enough.
+     */
+    private fun logGpsError(sink: RoomRecordSink, tMs: Long, t: Throwable) {
+        val detail = "${t.javaClass.name}: ${t.message ?: ""}".trim()
+        runCatching {
+            Thread({ runCatching { sink.event(TripEvent(tMs, "gps_error", detail)) } }, "gps-error-log").start()
+        }
+    }
+
     /** Runs one recorder over [t] until its flow completes; returns its Ended status (null if it had none). */
     private suspend fun runConnection(
         s: Session,
@@ -292,6 +361,7 @@ class TripService : Service() {
         sink: RoomRecordSink,
         gps: GpsSampler,
         wall: WallClock,
+        liveWarnings: LiveWarnings,
     ): RecorderStatus.Ended? = coroutineScope {
         val ticker = launch {
             while (isActive) {
@@ -318,7 +388,8 @@ class TripService : Service() {
                     gpsOn = false
                 }
                 if (st is RecorderStatus.Ended) ended = st
-                publish(s.run) { it.copy(recorder = st, probing = false) }
+                val alertLine = if (st is RecorderStatus.Recording) liveAlertLine(liveWarnings, sink, st, wall.now()) else null
+                publish(s.run) { it.copy(recorder = st, probing = false, liveAlert = alertLine) }
             }
         } finally {
             ticker.cancel()
@@ -326,6 +397,21 @@ class TripService : Service() {
             runCatching { transcript.close() }
         }
         ended
+    }
+
+    /**
+     * Evaluates the live alerts for this reading, posts each new one and returns the text of the alerts raised on the
+     * trip so far (null when none). Failures are logged: an alert problem must never stop the recording.
+     */
+    private fun liveAlertLine(live: LiveWarnings, sink: RoomRecordSink, st: RecorderStatus.Recording, nowMs: Long): String? {
+        try {
+            val tripId = sink.openTripId() ?: return null
+            for (w in live.onRecording(tripId, st.latest, nowMs)) Notifications.liveAlert(applicationContext, tripId, w)
+            return live.active.takeIf { it.isNotEmpty() }?.joinToString(" | ") { com.fitlogger.app.warn.liveAlertText(it) }
+        } catch (e: Exception) {
+            Log.e(TAG, "live alerts failed", e)
+            return null
+        }
     }
 
     private suspend fun probe(s: Session, device: BluetoothDevice): BluetoothSppTransport? {
@@ -421,7 +507,7 @@ class TripService : Service() {
     }.getOrNull() ?: "?"
 
     private fun writeEvent(e: TripEvent) {
-        val st = store
+        val st = runCatching { store }.getOrNull() ?: return // database unusable in this process
         eventScope.launch { runCatching { st.insertEvent(null, e) } }
     }
 
@@ -540,7 +626,7 @@ class TripService : Service() {
         session?.let {
             if (it.endReason == null) it.endReason = STOPPED
             it.job.cancel()
-            runCatching { AutoStartState.onIdle(applicationContext) }
+            reportIdle(it)
         }
         session = null
         scope.cancel()
@@ -557,7 +643,14 @@ class TripService : Service() {
     private class ServiceSink(private val inner: RoomRecordSink, private val s: Session) : RecordSink by inner {
         private var pausedLogged = false
 
+        override fun tripStarted(tMs: Long, report: DiscoveryReport) {
+            s.tripOpen = true
+            s.hadTrip = true
+            inner.tripStarted(tMs, report)
+        }
+
         override fun tripEnded(tMs: Long, reason: String, stats: List<PollStat>) {
+            s.tripOpen = false
             val r = if (reason == STOPPED) s.endReason ?: reason else reason
             if (r == PAUSED) logPaused(tMs)
             inner.tripEnded(tMs, r, stats)
@@ -589,6 +682,8 @@ class TripService : Service() {
         const val EXTRA_WINDOW_MS = "windowMs"
         const val EXTRA_INTERVAL_MS = "intervalMs"
         const val EXTRA_ONLY_IF_PROBING = "onlyIfProbing"
+        /** With [ACTION_STOP]: only while the recorder waits for the engine with no trip open (ends the post-trip watch). */
+        const val EXTRA_ONLY_IF_WAITING = "onlyIfWaiting"
 
         /**
          * SharedPreferences shared with the auto-start policy: [PREF_PAUSED] and [PREF_PAUSED_AT_MS] (epoch ms) are the

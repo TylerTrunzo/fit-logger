@@ -10,7 +10,7 @@ data class Sample(val tMs: Long, val source: String, val key: String, val value:
 
 /**
  * Types: `connected`, `disconnected`, `trip_start`, `trip_end`, `ecu_timeout`, `multi_pid_fallback`, `unlogged_driving`,
- * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`.
+ * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`, `gps_error`.
  */
 data class TripEvent(val tMs: Long, val type: String, val detail: String)
 
@@ -35,6 +35,8 @@ data class RecorderConfig(
     val engineOffEndMs: Long = 30_000,
     val noResponseEndMs: Long = 30_000,
     val idleDisconnectMs: Long = 180_000,
+    /** How long to stay connected after a trip ended, to catch an engine restart (e.g. a stop-and-go errand). */
+    val afterTripWatchMs: Long = 20 * 60_000L,
     val waitPollMs: Long = 2_000,
     val adapterVoltageEveryMs: Long = 15_000,
     val maxPidsPerRequest: Int = 6,
@@ -55,5 +57,10 @@ sealed interface RecorderStatus {
     ) : RecorderStatus
 
     /** [stats]: the poll counts collected so far for the current trip (so the caller can close it after a link loss). */
-    data class Ended(val reason: String, val stats: List<PollStat> = emptyList()) : RecorderStatus
+    data class Ended(
+        val reason: String,
+        val stats: List<PollStat> = emptyList(),
+        /** Trips recorded (started or continued) on this connection. */
+        val tripsThisConnection: Int = 0,
+    ) : RecorderStatus
 }

@@ -330,6 +330,71 @@ class TripSummarizerTest {
         assertEquals(200.0, n["duration_s"])
     }
 
+    @Test fun warmAndRunningSeconds() {
+        val s = build {
+            steps(0.0, 20.0, 1.0).forEach {
+                at(it, "coolant_1", 75.0)
+                at(it, "rpm", if (it < 5.0) 0.0 else 800.0)
+            }
+        }
+        val n = summarize(s).numbers
+        assertEquals(15.0, n["running_s"]!!, 1e-9) // rpm > 500 from 5 s to 20 s
+        assertEquals(15.0, n["warm_s"]!!, 1e-9)
+    }
+
+    @Test fun warmSecondsExcludeColdIntervals() {
+        val s = build {
+            steps(0.0, 20.0, 1.0).forEach {
+                at(it, "coolant_1", if (it < 10.0) 60.0 else 75.0)
+                at(it, "rpm", 800.0)
+            }
+        }
+        val n = summarize(s).numbers
+        assertEquals(20.0, n["running_s"]!!, 1e-9)
+        assertEquals(10.0, n["warm_s"]!!, 1e-9) // warm from t = 10 s to 20 s
+    }
+
+    @Test fun runningVoltageMaxIgnoresEngineOff() {
+        val s = build {
+            at(0.0, "rpm", 0.0)
+            at(0.5, "module_voltage", 14.4)
+            at(1.0, "rpm", 800.0)
+            at(1.5, "module_voltage", 13.9)
+        }
+        val n = summarize(s).numbers
+        assertEquals(13.9, n["running_module_voltage_max"])
+        assertEquals(14.4, n["module_voltage_max"])
+    }
+
+    @Test fun movingAbove80Seconds() {
+        val s = build {
+            steps(0.0, 10.0, 1.0).forEach { at(it, "speed", 100.0) }
+            steps(11.0, 20.0, 1.0).forEach { at(it, "speed", 80.0) } // exactly 80 does not count
+            at(40.0, "speed", 120.0) // 20 s gap: not counted
+            at(41.0, "speed", 120.0)
+        }
+        // 0..10 (10 s) + the 10->11 interval starts at 100 (1 s) + 40->41 (1 s)
+        assertEquals(12.0, summarize(s).numbers["moving_above_80_s"]!!, 1e-9)
+    }
+
+    @Test fun warmSecondsNullWithoutCoolantAndRunningNullWithoutRpm() {
+        val rpmOnly = summarize(build { steps(0.0, 10.0, 1.0).forEach { at(it, "rpm", 800.0) } }).numbers
+        assertNull(rpmOnly["warm_s"])
+        assertEquals(10.0, rpmOnly["running_s"]!!, 1e-9)
+        val coolantOnly = summarize(build { steps(0.0, 10.0, 1.0).forEach { at(it, "coolant_1", 80.0) } }).numbers
+        assertNull(coolantOnly["running_s"])
+        assertNull(coolantOnly["warm_s"])
+    }
+
+    @Test fun newKeysNullWithoutInput() {
+        val s = build { steps(0.0, 10.0).forEach { at(it, "coolant_1", 80.0) } }
+        val n = summarize(s).numbers
+        for (k in listOf("warm_s", "running_s", "running_module_voltage_max", "moving_above_80_s")) {
+            assertTrue(k in n, k)
+            assertNull(n[k], k)
+        }
+    }
+
     @Test fun everyColumnDocumented() {
         val r = summarize(gpsAndEngine())
         assertEquals(TripSummarizer.columnDocs.keys.toList(), (r.numbers.keys + r.texts.keys).toList())
