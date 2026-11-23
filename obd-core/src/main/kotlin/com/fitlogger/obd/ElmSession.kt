@@ -13,6 +13,7 @@ class ElmSession(
     private val transport: Transport,
     private val sink: TranscriptSink,
     private val clock: () -> Long,
+    private val profile: GuardProfile = GuardProfile.TRIP,
 ) {
     private val start = clock()
     private val lock = Mutex()
@@ -87,8 +88,8 @@ class ElmSession(
     }
 
     private suspend fun send(cmd: String, timeoutMs: Long): ElmResponse {
+        if (!CommandGuard.allowed(cmd, profile)) throw ForbiddenCommandException(cmd)
         val normalized = cmd.replace(" ", "").uppercase()
-        requireAllowed(cmd, normalized)
 
         if (lastTimedOut) {
             lastTimedOut = false
@@ -124,15 +125,6 @@ class ElmSession(
         return classify(raw.toString(), normalized)
     }
 
-    private fun requireAllowed(cmd: String, normalized: String) {
-        // Embedded CR/LF or other unusual characters would let the adapter run a second command.
-        if (!cmd.all { it in SAFE_CHARS }) throw ForbiddenCommandException(cmd)
-        if (normalized.startsWith("AT") || normalized.startsWith("ST")) return
-        if (normalized.length < 2 || normalized.substring(0, 2) !in ALLOWED_MODES) {
-            throw ForbiddenCommandException(cmd)
-        }
-    }
-
     private fun classify(raw: String, normalizedCmd: String): ElmResponse {
         val lines = raw.replace("\u0000", "")
             .split('\r', '\n')
@@ -165,7 +157,5 @@ class ElmSession(
 
     private companion object {
         const val LATE_REPLY_WINDOW_MS = 500L
-        val SAFE_CHARS: Set<Char> = (('0'..'9') + ('A'..'Z') + ('a'..'z') + " ?<>.,=:".toList()).toSet()
-        val ALLOWED_MODES = setOf("01", "03", "06", "07", "09", "0A")
     }
 }

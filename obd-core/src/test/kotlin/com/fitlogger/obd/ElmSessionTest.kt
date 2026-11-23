@@ -33,8 +33,8 @@ class ElmSessionTest {
         assertEquals(ErrorKind.BUFFER_FULL, kind(reply("010C", "BUFFER FULL")))
         assertEquals(ErrorKind.STOPPED, kind(reply("010C", "STOPPED")))
         assertEquals(ErrorKind.OTHER, kind(reply("010C", "<DATA ERROR")))
-        // unknown command via FakeAdapter default reply
-        val unknown = ElmSession(FakeAdapter(emptyMap()), NullSink, { 0L }).command("ATFOO")
+        // unmapped command: FakeAdapter default reply is "?" (ATFOO is no longer sendable, the guard refuses it)
+        val unknown = ElmSession(FakeAdapter(emptyMap()), NullSink, { 0L }).command("ATPPS")
         assertEquals(ErrorKind.UNKNOWN_COMMAND, kind(unknown))
         // echo on: echoed command line dropped
         val echo = ElmSession(
