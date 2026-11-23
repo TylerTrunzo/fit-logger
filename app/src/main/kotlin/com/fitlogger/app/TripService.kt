@@ -96,6 +96,8 @@ class TripService : Service() {
         @Volatile var hadTrip = false
         /** A trip is open in the database (set when it starts, cleared when it ends; a link loss leaves it open). */
         @Volatile var tripOpen = false
+        /** Writes a `learning_marker` on the open trip (false when none is open); set while the session's sink lives. */
+        @Volatile var marker: ((String) -> Boolean)? = null
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -138,6 +140,13 @@ class TripService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
+        // Sent with startService from the open app (never startForegroundService): no foreground promise to keep, and
+        // the notification is left as it is.
+        if (intent?.action == ACTION_MARK) {
+            mark(intent.getStringExtra(EXTRA_MARK_DETAIL))
+            if (session == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         // startForegroundService promised a startForeground call: make it before anything can return early.
         val foreground = enterForeground()
         when (intent?.action) {
@@ -225,6 +234,29 @@ class TripService : Service() {
         writeEvent(TripEvent(System.currentTimeMillis(), "resumed", ""))
     }
 
+    /**
+     * Guided test marker: written as a `learning_marker` event on the open trip, in the order the marks arrive. Refused
+     * (counted in [ServiceState.markRefusals], nothing written) when no trip is open.
+     */
+    private fun mark(detail: String?) {
+        if (detail.isNullOrBlank()) return
+        val writer = session?.marker ?: return refuseMark(detail)
+        scope.launch(markDispatcher) {
+            val written = try {
+                writer(detail)
+            } catch (e: Exception) {
+                Log.e(TAG, "learning marker not written", e)
+                false
+            }
+            if (!written) refuseMark(detail)
+        }
+    }
+
+    private fun refuseMark(detail: String) {
+        Log.w(TAG, "learning marker refused (no open trip): $detail")
+        _status.update { it.copy(markRefusals = it.markRefusals + 1) }
+    }
+
     private fun stop(onlyIfProbing: Boolean, onlyIfWaiting: Boolean) {
         val s = session ?: return
         if (onlyIfProbing && s.phase != Phase.PROBING) return
@@ -277,6 +309,8 @@ class TripService : Service() {
             }
         })
         val recSink = ServiceSink(sink, s)
+        // Stamped on the current connection's wall clock, like the recorder's own events.
+        s.marker = { detail -> sink.eventOnOpenTrip(TripEvent(wall.now(), LEARNING_MARKER, detail)) }
         // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
         val gps = GpsSampler(this, { wall.now() }, { sink.gpsSamples(it) }) { logGpsError(sink, wall.now(), it) }
         var transport: BluetoothSppTransport? = null
@@ -326,6 +360,7 @@ class TripService : Service() {
             setError("error: ${e.message ?: e.javaClass.simpleName}", s.run)
         } finally {
             s.done = true
+            s.marker = null
             withContext(NonCancellable) {
                 runCatching { gps.stop() }
                 runCatching { transport?.close() }
@@ -723,6 +758,12 @@ class TripService : Service() {
         const val ACTION_RESUME = "com.fitlogger.app.action.RESUME"
         /** Ends the session (an open trip ends as `stopped`). With [EXTRA_ONLY_IF_PROBING] true, only while not connected. */
         const val ACTION_STOP = "com.fitlogger.app.action.STOP"
+        /**
+         * Guided test: writes a `learning_marker` event with detail [EXTRA_MARK_DETAIL] on the open trip; refused (and
+         * counted in [ServiceState.markRefusals]) with no trip open. Send with startService, never startForegroundService.
+         */
+        const val ACTION_MARK = "com.fitlogger.app.action.MARK"
+        const val EXTRA_MARK_DETAIL = "markDetail"
         const val EXTRA_WINDOW_MS = "windowMs"
         const val EXTRA_INTERVAL_MS = "intervalMs"
         const val EXTRA_ONLY_IF_PROBING = "onlyIfProbing"
@@ -746,6 +787,7 @@ class TripService : Service() {
         private const val PAUSED = "paused"
         private const val STOPPED = "stopped"
         private const val LINK_LOST = "link_lost"
+        private const val LEARNING_MARKER = "learning_marker"
         private const val MANUAL_WINDOW_MS = 10 * 60_000L
         private const val MANUAL_INTERVAL_MS = 20_000L
         private const val DEFAULT_INTERVAL_MS = 20_000L
@@ -764,6 +806,8 @@ class TripService : Service() {
         private val interruptedClosed = AtomicBoolean(false)
         /** Fire-and-forget event writes that must outlive the service instance (pause / resume with no session). */
         private val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        /** One marker write at a time, in arrival order (start / end pairs must not swap). */
+        private val markDispatcher = Dispatchers.IO.limitedParallelism(1)
 
         private val _status = MutableStateFlow(ServiceState())
         val status: StateFlow<ServiceState> = _status.asStateFlow()

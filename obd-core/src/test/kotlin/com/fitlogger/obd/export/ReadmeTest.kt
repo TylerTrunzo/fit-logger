@@ -43,5 +43,6 @@ class ReadmeTest {
         assertTrue("18DAF128" in md && "stability control" in md)
         assertTrue("honda_learning" in md && "honda_id" in md && "poll_stat" in md && "0x220000" in md)
         assertTrue("honda_block_reads" in md)
+        assertTrue("learning_marker" in md && "aborted:moving" in md && "rpm=" in md && "learning_test" in md)
     }
 }

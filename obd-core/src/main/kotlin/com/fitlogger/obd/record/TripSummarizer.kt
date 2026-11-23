@@ -28,6 +28,8 @@ object TripSummarizer {
     private const val PETROL_G_PER_L = 745.0
     private const val GPS_MAX_ACCURACY_M = 30.0
     private const val EARTH_RADIUS_M = 6_371_000.0
+    /** Marker of the guided test's last step (`final_idle`, see the app's step list) ending normally. */
+    private const val LAST_GUIDED_STEP_END = "final_idle:end"
 
     private val numberDocs: List<Pair<String, String>> = listOf(
         "duration_s" to "s; trip end minus trip start",
@@ -115,6 +117,9 @@ object TripSummarizer {
             "stopped, paused, link lost or interrupted)",
         "readiness" to "text; raw Mode 01 PID 01 reply data bytes (hex) read at trip start",
         "honda_learning" to "text; on or off, from the trip's honda_learning event (whether this trip read Honda blocks); null if the trip has none",
+        "learning_test" to "text; the guided parked test (learning_marker events): complete when its last step final_idle " +
+            "ended, partial when the trip has markers but not that one (stopped, skipped or the car moved); null when the test " +
+            "was not run in this trip",
         "flags" to "text; factual, \"; \"-separated: interrupted, short trip (engine_on_s < 60), N gaps > 30 s, " +
             "unlogged driving X km before this trip, GPS: no fix; null when none",
     )
@@ -471,8 +476,19 @@ object TripSummarizer {
         tx["readiness"] = once.filter { it.kind == "readiness" && base(it.code) == "raw" }
             .joinToString("; ") { prefixOf(it.code) + it.value }.ifEmpty { null }
         tx["honda_learning"] = learning
+        tx["learning_test"] = learningTest(events)
         tx["flags"] = flags.joinToString("; ").ifEmpty { null }
         return TripSummary(n, tx)
+    }
+
+    /** `complete` once the guided test's last step ended in this trip, `partial` for any other marker, null for none. */
+    private fun learningTest(events: List<TripEvent>): String? {
+        val markers = events.filter { it.type == "learning_marker" }
+        return when {
+            markers.isEmpty() -> null
+            markers.any { it.detail == LAST_GUIDED_STEP_END } -> "complete"
+            else -> "partial"
+        }
     }
 
     private class DtcSummary(val codes: String?, val status: String, val count: Int?)

@@ -90,6 +90,13 @@ class RoomRecordSink(
         flushIfDue()
     }
 
+    /** Writes [e] on the open trip and returns true; with no trip open nothing is written and it returns false. */
+    @Synchronized fun eventOnOpenTrip(e: TripEvent): Boolean {
+        if (tripId == null) return false
+        event(e)
+        return true
+    }
+
     /** Dropped when no trip is open (the recorder only reads these inside a trip). */
     @Synchronized override fun oncePerTrip(r: OncePerTripRecord) {
         tripId?.let { store.insertOnce(it, r) }

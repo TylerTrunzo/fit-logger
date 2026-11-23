@@ -67,6 +67,7 @@ fun SettingsScreen(
     onOpenDiagnostic: () -> Unit,
     onOpenBackups: () -> Unit,
     onOpenScan: () -> Unit,
+    onOpenLearningTest: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -165,6 +166,8 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodyMedium,
         )
         Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(onClick = onOpenLearningTest, modifier = Modifier.fillMaxWidth()) { Text("Learning test") }
+        Text("A guided 15-minute test while parked, so the decoder has exact moments to match.", style = MaterialTheme.typography.bodyMedium)
 
         Text("Odometer entry unit", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -56,7 +56,7 @@ private fun batteryOk(c: Context) =
     c.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(c.packageName) == true
 
 @Composable
-fun LiveScreen(resumeTick: Int, onFix: () -> Unit) {
+fun LiveScreen(resumeTick: Int, onFix: () -> Unit, onOpenLearningTest: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by TripService.status.collectAsState()
@@ -119,6 +119,8 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit) {
 
         val dtcs = (recorder as? RecorderStatus.Recording)?.dtcs.orEmpty()
         Text(if (dtcs.isEmpty()) "No trouble codes" else "Trouble codes: " + dtcs.joinToString(", "), fontSize = 22.sp)
+
+        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onOpenLearningTest) { Text("Learning test") }
 
         // Odometer: owner-entered, never guessed.
         val unit = remember(resumeTick) { Prefs.odometerUnit(context) }

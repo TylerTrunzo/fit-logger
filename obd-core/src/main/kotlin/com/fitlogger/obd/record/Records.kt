@@ -14,7 +14,9 @@ data class Sample(val tMs: Long, val source: String, val key: String, val value:
 /**
  * Types: `connected`, `disconnected`, `trip_start`, `trip_end`, `ecu_timeout`, `multi_pid_fallback`, `unlogged_driving`,
  * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`, `gps_error`,
- * `honda_learning` (detail `on` / `off`, right after `trip_start`: whether this trip reads Honda blocks).
+ * `honda_learning` (detail `on` / `off`, right after `trip_start`: whether this trip reads Honda blocks),
+ * `learning_marker` (the guided parked test: detail `<step>:start`, `<step>:end`, rev steps `<step>:end rpm=<average>`,
+ * `<step>:skipped`, or `aborted:moving` when the car moved).
  */
 data class TripEvent(val tMs: Long, val type: String, val detail: String)
 

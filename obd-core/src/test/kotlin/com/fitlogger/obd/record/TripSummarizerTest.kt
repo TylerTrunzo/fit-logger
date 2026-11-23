@@ -52,6 +52,19 @@ class TripSummarizerTest {
         assertEquals(null, r.numbers["honda_block_reads"], "learning off: unknown, never 0")
     }
 
+    @Test fun learningTestSummary() {
+        val rpm = build { at(1.0, "rpm", 800.0) }
+        fun marker(t: Long, d: String) = TripEvent(t, "learning_marker", d)
+        assertNull(summarize(rpm).texts["learning_test"])
+        assertTrue("learning_test" in summarize(rpm).texts && "learning_test" in TripSummarizer.textKeys)
+        val partial = listOf(marker(1, "baseline:start"), marker(2, "baseline:end"), marker(3, "ac_on:start"), marker(4, "aborted:moving"))
+        assertEquals("partial", summarize(rpm, events = partial).texts["learning_test"])
+        assertEquals("partial", summarize(rpm, events = listOf(marker(1, "final_idle:start"), marker(2, "final_idle:skipped"))).texts["learning_test"])
+        val complete = partial + listOf(marker(5, "baseline:start"), marker(6, "final_idle:start"), marker(7, "final_idle:end"))
+        assertEquals("complete", summarize(rpm, events = complete).texts["learning_test"])
+        assertNull(summarize(rpm, events = listOf(TripEvent(1, "note", "final_idle:end"))).texts["learning_test"], "only markers count")
+    }
+
     @Test fun noLearningEventGivesNulls() {
         val r = summarize(build { at(1.0, "rpm", 800.0); at(2.0, "did_1234", null) })
         assertEquals(null, r.texts["honda_learning"])

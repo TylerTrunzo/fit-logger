@@ -20,6 +20,8 @@ data class ServiceState(
     val attempt: Int = 0,
     /** Short plain reason the last attempt of this window failed (e.g. "adapter not answering"), or null. */
     val attemptError: String? = null,
+    /** `ACTION_MARK` requests refused because no trip was open (counts up; the guided test stops when it rises). */
+    val markRefusals: Int = 0,
 )
 
 /** Length of the fast phase at the start of a probe window (and again after a manual Start). */
