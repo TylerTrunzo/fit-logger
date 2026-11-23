@@ -119,6 +119,9 @@ object TripSummarizer {
             "unlogged driving X km before this trip, GPS: no fix; null when none",
     )
 
+    /** Summary keys that hold text (the rest are numbers): the single source of truth for exporters and the failed summary. */
+    val textKeys: Set<String> = textDocs.map { it.first }.toSet()
+
     /** Column key → unit and how it is computed (README text). Number columns first, then text columns. */
     val columnDocs: LinkedHashMap<String, String> = LinkedHashMap<String, String>().apply { (numberDocs + textDocs).forEach { put(it.first, it.second) } }
 

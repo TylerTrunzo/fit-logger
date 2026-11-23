@@ -87,6 +87,19 @@ class WorkbookSheetsTest {
     }
 
     @Test
+    fun textSummaryKeysAreTextColumnsInTheWorkbookRow() {
+        val texts = LinkedHashMap<String, String?>()
+        for (k in TripSummarizer.textKeys) texts[k] = "v_$k"
+        val numbers = LinkedHashMap<String, Double?>()
+        for (k in TripSummarizer.columnDocs.keys - TripSummarizer.textKeys) numbers[k] = 1.0
+        val row = WorkbookSheets.summaryRow(meta(), TripSummary(numbers, texts), TripContext.EMPTY)
+        val header = WorkbookSheets.summaryHeader()
+        assertTrue("honda_learning" in TripSummarizer.textKeys)
+        for (k in TripSummarizer.textKeys) assertEquals("v_$k", row[header.indexOf(k)], k)
+        for (k in numbers.keys) assertEquals(1.0, row[header.indexOf(k)], k)
+    }
+
+    @Test
     fun metricsAndSummarySheets() {
         assertEquals(15, WorkbookSheets.metricsHeader.size)
         val rows = WorkbookSheets.metricsRows(meta(), listOf(ChannelStat("rpm", 3, 1.0, 2.0, 3.0, 1.0, 3.0, 0.5, 2.0)))
