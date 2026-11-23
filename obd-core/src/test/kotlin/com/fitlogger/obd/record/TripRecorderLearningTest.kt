@@ -1,5 +1,7 @@
 package com.fitlogger.obd.record
 
+import com.fitlogger.obd.DiscoveryReport
+import com.fitlogger.obd.EcuInfo
 import com.fitlogger.obd.FakeAdapter
 import com.fitlogger.obd.RecordingSink
 import com.fitlogger.obd.honda.BlockClass
@@ -11,6 +13,7 @@ import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -23,6 +26,8 @@ private val LONG_BLOCK = (0 until 54).joinToString("") { "%02X".format(it) }
  * Mode 01 is answered by the engine only (never while the VSA header is selected). Mode 22: the engine answers any
  * identifier outside 40xx, the VSA answers 40xx and F1xx; anything else is refused with `7F2231`. Block 2611 is
  * the constant [LONG_BLOCK] (multi-frame), 4000 a constant short one; every other block changes with time.
+ * Every command takes 50 ms; a [slow] block 120 ms; a [silent] block gets NO DATA after the adapter's reply timeout
+ * (`ATST` × 4 ms, default `32` = 200 ms).
  */
 private class LearningCar(
     private val now: () -> Long,
@@ -30,8 +35,11 @@ private class LearningCar(
     val speedKmh: Int = 50,
     /** Mode 22 command → payload hex (service byte first) or "NO DATA"; null = normal reply. */
     val override: (String) -> String? = { null },
+    val slow: (Int) -> Boolean = { false },
+    val silent: Set<Int> = emptySet(),
 ) {
     private var protocol = "6"
+    private var adapterTimeout = 0x32
     var header = ""
         private set
     /** Every command with the virtual time it was answered and the header selected when it was sent. */
@@ -88,6 +96,7 @@ private class LearningCar(
         log += Triple(t, header, cmd)
         if (cmd.startsWith("ATSH")) header = cmd.removePrefix("ATSH")
         if (cmd.startsWith("ATSP")) protocol = cmd.removePrefix("ATSP")
+        if (cmd.startsWith("ATST")) adapterTimeout = cmd.removePrefix("ATST").toInt(16)
         return when {
             cmd == "ATZ" -> ok("ELM327 v1.4")
             cmd == "ATI" -> ok("ELM327 v1.4b")
@@ -96,7 +105,8 @@ private class LearningCar(
             cmd.startsWith("AT") -> ok("OK")
             cmd.startsWith("22") && cmd.length == 6 -> {
                 val module = when (header) { "DA0EF1" -> "0E"; "DA28F1" -> "28"; else -> return ok("NO DATA") }
-                val payload = override(cmd) ?: block(module, cmd.drop(2).toInt(16), t)
+                val did = cmd.drop(2).toInt(16)
+                val payload = override(cmd) ?: if (did in silent) "NO DATA" else block(module, did, t)
                 if (payload == "NO DATA") ok(payload) else ok(*frames("18DAF1$module", payload))
             }
             header == "DA28F1" -> ok("NO DATA") // the VSA module does not answer OBD services
@@ -116,7 +126,18 @@ private class LearningCar(
         }
     }
 
-    val adapter = FakeAdapter(emptyMap(), replyDelayMs = 50, replyOverride = ::reply)
+    /** Time beyond the 50 ms every command takes. */
+    private fun extraDelay(cmd: String): Long {
+        if (!cmd.startsWith("22") || cmd.length != 6) return 0
+        val did = cmd.drop(2).toInt(16)
+        return when {
+            did in silent -> adapterTimeout * 4L - 50
+            slow(did) -> 70
+            else -> 0
+        }
+    }
+
+    val adapter = FakeAdapter(emptyMap(), replyDelayMs = 50, replyOverride = ::reply, extraDelayMs = ::extraDelay)
 
     /** Log entries after the once-per-trip DTC reads at trip start (the last `0A`). */
     fun afterTripStart() = log.drop(log.indexOfFirst { it.third == "0A" } + 1)
@@ -147,8 +168,13 @@ class TripRecorderLearningTest {
 
     private fun TestScope.clock(): () -> Long = { testScheduler.currentTime }
 
-    private fun TestScope.car(rpm: (Long) -> Int = { 800 }, speedKmh: Int = 50, override: (String) -> String? = { null }) =
-        LearningCar(clock(), rpm, speedKmh, override)
+    private fun TestScope.car(
+        rpm: (Long) -> Int = { 800 },
+        speedKmh: Int = 50,
+        override: (String) -> String? = { null },
+        slow: (Int) -> Boolean = { false },
+        silent: Set<Int> = emptySet(),
+    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent)
 
     private suspend fun TestScope.record(
         car: LearningCar,
@@ -289,6 +315,42 @@ class TripRecorderLearningTest {
         )
         // The remembered class is used from the start: a steady block is read once, not three times.
         assertEquals(1, car.mode22().count { it.third == "224000" })
+    }
+
+    /**
+     * Full catalog, every third block takes 120 ms, three blocks (one VSA) never answer (200 ms adapter timeout): the
+     * fast tier is still read at least once per second, and VSA blocks are not starved by the header-switch reserve.
+     */
+    private suspend fun TestScope.largestRpmGap(speedKmh: Int) {
+        val sink = FakeRecordSink()
+        val silent = setOf(0x2620, 0x2630, 0x4005)
+        val car = car(speedKmh = speedKmh, slow = { it % 3 == 0 }, silent = silent)
+        record(car, sink, blocks = HondaBlocks.data, identification = HondaBlocks.identification, untilMs = 70_000)
+        val start = sink.starts.single()
+        val rpm = sink.samples.filter { it.key == "rpm" && it.tMs >= start }.map { it.tMs }
+        val gap = rpm.zipWithNext { a, b -> b - a }.max()
+        assertTrue(gap <= 1_000, "largest rpm gap $gap ms")
+        assertTrue(rpm.size >= 60, "rpm samples ${rpm.size}")
+        val silentCmds = silent.map { "22%04X".format(it) }
+        assertEquals(silentCmds.toSet(), car.mode22().map { it.third }.filter { it in silentCmds }.toSet(), "silent blocks read")
+        assertTrue(car.log.any { it.third == "ATST32" }, "block reads use the 200 ms adapter reply timeout")
+        assertTrue(car.mode22().count { it.third.startsWith("2240") } > 20, "VSA blocks read")
+        assertTrue(sink.samples.count { it.key.startsWith("did_") } > 300)
+    }
+
+    @Test fun largestRpmGapUnderOneSecondWhileMoving() = runTest { largestRpmGap(speedKmh = 50) }
+
+    @Test fun largestRpmGapUnderOneSecondWhileStopped() = runTest { largestRpmGap(speedKmh = 0) }
+
+    @Test fun noLearningAfterSlowTimingFallback() {
+        val engine = EcuInfo(HondaBlocks.ENGINE_RESPONSE, setOf(0x0C), emptySet(), emptySet())
+        val normal = DiscoveryReport(emptyMap(), listOf(engine), null, true, 40.0)
+        assertTrue(learningApplies(on, normal))
+        assertFalse(learningApplies(RecorderConfig(), normal))
+        // Discovery needed ATSTFF (about 1 s): a silent block would stall a round, and a shorter reply timeout
+        // would break the standard readings, so no learning on this connection.
+        assertFalse(learningApplies(on, normal.copy(adapterInfo = mapOf("SLOW_TIMING" to "replied: 18DAF10E"))))
+        assertFalse(learningApplies(on, normal.copy(ecus = listOf(engine.copy(responseHeader = 0x7E8)))))
     }
 
     @Test fun stoppedCarGetsMoreBlockReads() = runTest {

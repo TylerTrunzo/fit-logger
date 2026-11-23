@@ -21,6 +21,10 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
         const val BUDGET = 0.5
         const val STOPPED_BUDGET = 0.9
         const val FAST_TIER_FLOOR_MS = 1_000L
+        /** Kept free below the floor for what estimates miss: slow replies, header switches, a silent block. */
+        const val FAST_TIER_MARGIN_MS = 200L
+        /** What a standard round plus its learning is planned to take at most. */
+        const val FAST_TIER_TARGET_MS = FAST_TIER_FLOOR_MS - FAST_TIER_MARGIN_MS
         const val NULL_BACKOFF_MS = 300_000L
         private const val NULL_BACKOFF_AFTER = 3
     }
@@ -98,9 +102,12 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
     }
 }
 
-/** Time the learning scheduler may use after a standard round that took [standardMs]. */
+/**
+ * Time the learning scheduler may use after a standard round that took [standardMs]: its share, but never more than
+ * leaves the round within [BlockScheduler.FAST_TIER_TARGET_MS].
+ */
 fun learningBudgetMs(standardMs: Long, stopped: Boolean): Long {
     val share = if (stopped) BlockScheduler.STOPPED_BUDGET else BlockScheduler.BUDGET
     val byShare = (standardMs * share / (1 - share)).toLong()
-    return minOf(byShare, (BlockScheduler.FAST_TIER_FLOOR_MS - standardMs).coerceAtLeast(0))
+    return minOf(byShare, (BlockScheduler.FAST_TIER_TARGET_MS - standardMs).coerceAtLeast(0))
 }

@@ -99,7 +99,9 @@ internal class Recorder(
     private val gate = GatedTranscript(transcript)
     private val session = ElmSession(transport, gate, clock)
 
-    private var lastHeader: Int? = null
+    /** The response header requests are addressed to now (null = unknown). */
+    internal var lastHeader: Int? = null
+        private set
     /** Learned data length per PID per ECU (response header); PIDs missing here are polled singly. */
     private val lengths = HashMap<Int, Map<Int, Int>>()
     private val multiFails = HashMap<Int, Int>()
@@ -204,7 +206,7 @@ internal class Recorder(
     }
 
     /** Addresses requests to the module answering with [responseHeader], sending ATSH only when it changes. */
-    private suspend fun select(responseHeader: Int) {
+    internal suspend fun select(responseHeader: Int) {
         if (lastHeader != responseHeader) {
             session.command(requestHeaderCommand(responseHeader))
             lastHeader = responseHeader
@@ -288,6 +290,7 @@ internal class Recorder(
         }
         learner = if (learn) BlockScheduler(blocks, blockStore?.load().orEmpty()) else null
         val reason = try {
+            if (learn) session.command(BLOCK_REPLY_TIMEOUT)
             val dtcs = if (open == null) onceReads(report) else emptyList()
             if (open == null && learn) hondaIdReads(identification)
             pollUntilEnd(out, report, startedMs, dtcs)

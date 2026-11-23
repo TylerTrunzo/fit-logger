@@ -104,11 +104,12 @@ class BlockSchedulerTest {
 
     @Test
     fun learningBudgetRespectsFloor() {
+        // The floor term plans each round to FAST_TIER_TARGET_MS (800), leaving 200 ms of the 1 s floor as margin.
         assertEquals(300, learningBudgetMs(300, stopped = false))
-        assertEquals(300, learningBudgetMs(700, stopped = false))
+        assertEquals(100, learningBudgetMs(700, stopped = false))
         assertEquals(0, learningBudgetMs(1_200, stopped = false))
         assertEquals(450, learningBudgetMs(50, stopped = true))
-        assertEquals(700, learningBudgetMs(300, stopped = true))
+        assertEquals(500, learningBudgetMs(300, stopped = true))
     }
 
     @Test

@@ -15,9 +15,20 @@ internal const val BLOCK_STAT_BASE = 0x220000
 /** A speed reading older than this does not count as standing still. */
 internal const val STOPPED_MAX_AGE_MS = 5_000L
 
-/** Whether this trip reads Honda blocks: learning is on and the Honda engine ECU (29-bit CAN) was found. */
+/**
+ * The adapter's reply timeout on learning trips: 200 ms (0x32 × 4 ms, the adapter's default), so a silent block
+ * cannot stall a round. Adaptive timing stays on and may shorten it.
+ */
+internal const val BLOCK_REPLY_TIMEOUT = "ATST32"
+
+/**
+ * Whether this trip reads Honda blocks: learning is on, the Honda engine ECU (29-bit CAN) was found, and discovery did
+ * not need the slow reply timeout (`SLOW_TIMING`, ATSTFF): there a silent block would cost about 1 s, and
+ * [BLOCK_REPLY_TIMEOUT] would break the standard readings.
+ */
 internal fun learningApplies(cfg: RecorderConfig, report: DiscoveryReport): Boolean =
-    cfg.learning && report.ecus.any { it.responseHeader == HondaBlocks.ENGINE_RESPONSE }
+    cfg.learning && "SLOW_TIMING" !in report.adapterInfo &&
+        report.ecus.any { it.responseHeader == HondaBlocks.ENGINE_RESPONSE }
 
 /**
  * Reads [id] from its module. Returns the data bytes after `62 DD DD`, or null when the module refused, stayed
@@ -33,18 +44,24 @@ internal suspend fun Recorder.readBlock(id: BlockId): ByteArray? {
 }
 
 /**
- * One learning turn after a standard round that took [standardMs]: reads the blocks [scheduler] picks within the
- * budget (90 % share when [isStopped], else 50 %). The time actually spent, header switches and slow or multi-frame
- * replies included, is checked before each read: a read starts only if one more [BlockScheduler.EST_READ_MS] fits.
- * (The switch itself is not estimated up front, or a VSA block could never fit a small budget and would starve.)
+ * One learning turn after a standard round that took [standardMs]: reads the blocks [scheduler] picks, then addresses
+ * the engine again. Before each read, with the time actually spent so far (slow replies and switches included):
+ * - share: one more [BlockScheduler.EST_READ_MS] must fit the budget (90 % share when [isStopped], else 50 %);
+ * - floor: the standard round, plus that read, plus one estimate per header switch it needs (to its module and back
+ *   to the engine), must fit [BlockScheduler.FAST_TIER_TARGET_MS].
+ * Switches are reserved against the floor only: against a small moving share a VSA block would never fit and starve.
  * Each answer is stored as a raw `did_xxxx` sample; every read is counted in `poll_stat`.
  */
 internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, standardMs: Long) {
     val start = clock()
     val budget = learningBudgetMs(standardMs, isStopped(start))
+    val est = BlockScheduler.EST_READ_MS
     for (id in scheduler.next(start, budget)) {
-        if (clock() - start + BlockScheduler.EST_READ_MS > budget) break
         val h = HondaBlocks.responseHeader(id.module)
+        val spent = clock() - start
+        if (spent + est > budget) break
+        val switches = (if (lastHeader != h) 1 else 0) + (if (h != HondaBlocks.ENGINE_RESPONSE) 1 else 0)
+        if (standardMs + spent + est * (1 + switches) > BlockScheduler.FAST_TIER_TARGET_MS) break
         val s = stat(h, BLOCK_STAT_BASE or id.did)
         s.requests++
         val data = readBlock(id)
@@ -55,6 +72,8 @@ internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, standardMs: 
             addRaw(t, headerName(h), "did_%04x".format(id.did), data)
         }
     }
+    // Switch back here so the switch counts as learning time, not as the next standard round's.
+    select(HondaBlocks.ENGINE_RESPONSE)
 }
 
 /** Standing still: the latest speed reading is 0 and at most [STOPPED_MAX_AGE_MS] old. */
