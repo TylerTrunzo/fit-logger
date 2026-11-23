@@ -94,6 +94,8 @@ internal class Recorder(
     private var valuesSinceEmit = 0
     private var lastAnswerAt = 0L
     private var rpmOffSince: Long? = null
+    /** When RPM above 0 was last read this trip; tells key-off (the ECU went silent while running) from a lost ECU. */
+    private var lastRunningRpmAt: Long? = null
     private var rpmSeenThisRound = false
     private var checkDistance = false
     /**
@@ -233,6 +235,7 @@ internal class Recorder(
         latest.clear()
         lastAnswerAt = now
         rpmOffSince = null
+        lastRunningRpmAt = null
         checkDistance = open == null
         if (open == null) {
             sink.tripStarted(now, report)
@@ -283,7 +286,11 @@ internal class Recorder(
             }
             val now = clock()
             if (!rpmSeenThisRound) rpmOffSince = rpmOffSince ?: now
-            if (now - lastAnswerAt >= cfg.noResponseEndMs) return "no_response"
+            if (now - lastAnswerAt >= cfg.noResponseEndMs) {
+                // An ECU that goes quiet right after a running-RPM reading is the key being turned off.
+                val rpmAt = lastRunningRpmAt
+                return if (rpmAt != null && lastAnswerAt - rpmAt <= KEY_OFF_RPM_WINDOW_MS) "engine_off" else "no_response"
+            }
             if (rpmOffSince.let { it != null && now - it >= cfg.engineOffEndMs }) return "engine_off"
             if (now - lastEmit >= STATUS_EVERY_MS) {
                 out.emit(RecorderStatus.Recording(startedMs, valuesSinceEmit * 1000.0 / (now - lastEmit), latest.toMap(), dtcs))
@@ -313,6 +320,11 @@ internal class Recorder(
                 any = true
                 continue
             }
+            // Retry this chunk's PIDs one by one right away.
+            var singleAnswered = false
+            chunk.forEach { if (pollSingle(ecu, it)) singleAnswered = true }
+            if (!singleAnswered) continue // a silent ECU (key-off) is not evidence against multi-PID requests
+            any = true
             val fails = (multiFails[h] ?: 0) + 1
             if (fails >= MULTI_FAILS_TO_FALLBACK) {
                 multiFails[h] = 0
@@ -321,8 +333,6 @@ internal class Recorder(
             } else {
                 multiFails[h] = fails
             }
-            // Retry this chunk's PIDs one by one right away.
-            chunk.forEach { if (pollSingle(ecu, it)) any = true }
         }
         single.forEach { if (pollSingle(ecu, it)) any = true }
         return any
@@ -390,6 +400,7 @@ internal class Recorder(
         if (key == "rpm") {
             rpmSeenThisRound = true
             rpmOffSince = if (v > 0) null else rpmOffSince ?: t
+            if (v > 0) lastRunningRpmAt = t
         }
         if (key == "distance_since_clear") {
             if (checkDistance) {
@@ -406,6 +417,8 @@ internal class Recorder(
         const val STATUS_EVERY_MS = 1_000L
         const val ERROR_BACKOFF_MS = 200L
         const val MULTI_FAILS_TO_FALLBACK = 3
+        /** No-response closes as `engine_off` when the last running-RPM reading is at most this old at the last answer. */
+        const val KEY_OFF_RPM_WINDOW_MS = 5_000L
         /** PID 31 has 1 km resolution and a SLOW reading can be up to 15 s old: smaller differences are not driving. */
         const val UNLOGGED_MIN_KM = 2.0
         val VOLTS = Regex("(\\d+(?:\\.\\d+)?)\\s*V", RegexOption.IGNORE_CASE)
