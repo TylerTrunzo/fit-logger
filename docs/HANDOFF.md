@@ -10,7 +10,8 @@ will later be merged with the owner's ChatGPT master spreadsheet (maintenance, f
 into one dataset. No AI inside the app. iPhone is out of scope.
 
 ## Read next
-0. `docs/superpowers/v0.2.1-backlog.md` — agreed items for the next small update (planned, not started).
+0. `docs/superpowers/specs/2026-11-23-v030-decisions.md` — **current work**: v0.3.0 design in progress (decisions so far + the one open question).
+0b. `docs/superpowers/v0.2.1-backlog.md` — agreed items for the next small update (planned, not started).
 1. `docs/superpowers/specs/2026-11-21-fit-obd-logger-design.md` — the approved design (goals,
    anti-goals, data model, phases, agreed follow-ons).
 2. `docs/superpowers/phase0-findings.md` — what the real car does (29-bit CAN, ECU `18DAF10E`,
