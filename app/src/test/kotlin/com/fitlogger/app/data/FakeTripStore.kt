@@ -9,6 +9,8 @@ import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripSummary
+import com.fitlogger.obd.warn.PastTrip
+import com.fitlogger.obd.warn.Warning
 
 /** In-memory [TripStore] and [ExportSource] for JVM tests. */
 class FakeTripStore : TripStore, ExportSource {
@@ -28,6 +30,7 @@ class FakeTripStore : TripStore, ExportSource {
         val samples = mutableListOf<Sample>()
         val events = mutableListOf<TripEvent>()
         val once = mutableListOf<OncePerTripRecord>()
+        val warnings = mutableListOf<Warning>()
     }
 
     val trips = linkedMapOf<Long, Trip>()
@@ -78,6 +81,22 @@ class FakeTripStore : TripStore, ExportSource {
         t.stats = stats
         t.shortTrip = shortTrip
     }
+
+    override fun insertWarnings(tripId: Long, w: List<Warning>) {
+        trips.getValue(tripId).warnings += w
+    }
+
+    override fun warnings(tripId: Long) = trips.getValue(tripId).warnings.sortedBy { it.tMs }
+
+    override fun history(beforeTripId: Long, limit: Int) = trips.values
+        .filter { it.id < beforeTripId && it.endMs != null && it.summary != null }
+        .sortedByDescending { it.id }
+        .take(limit)
+        .map { PastTrip(it.summary!!, it.once.toList()) }
+
+    override fun lastMilOn(): Boolean? =
+        trips.values.filter { it.endMs != null }.maxByOrNull { it.id }
+            ?.samples?.filter { it.key == "mil_on" && it.value != null }?.maxByOrNull { it.tMs }?.value?.let { it == 1.0 }
 
     override fun lastDistanceSinceClearKm() =
         trips.values.flatMap { it.samples }.filter { it.key == "distance_since_clear" && it.value != null }

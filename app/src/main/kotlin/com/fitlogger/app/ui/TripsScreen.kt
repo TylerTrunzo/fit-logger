@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -34,6 +35,7 @@ import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.SummaryJson
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.record.TripSummary
+import com.fitlogger.obd.warn.Warning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -126,6 +128,10 @@ private fun TripRowCard(item: TripItem, imperial: Boolean, onClick: () -> Unit) 
 @Composable
 private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) {
     var doc by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val context = LocalContext.current
+    val warnings by produceState<List<Warning>?>(null, item.row.id) {
+        value = withContext(Dispatchers.IO) { runCatching { RoomTripStore.get(context).warnings(item.row.id) }.getOrNull() }
+    }
     doc?.let { (key, text) ->
         AlertDialog(
             onDismissRequest = { doc = null },
@@ -140,6 +146,14 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
     ) {
         Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to trips") }
         Text(tripLocalTime(item.row.startMs, item.row.utcOffsetMin), style = MaterialTheme.typography.titleMedium)
+        Text("Warnings", style = MaterialTheme.typography.titleSmall)
+        when {
+            warnings == null -> Text("Could not load warnings.", fontSize = 15.sp)
+            warnings.orEmpty().isEmpty() -> Text("No warnings", fontSize = 15.sp)
+            else -> warnings.orEmpty().forEach { w ->
+                Text((if (w.live) "Live: " else "") + w.detail, fontSize = 15.sp, color = MaterialTheme.colorScheme.error)
+            }
+        }
         Text("Press and hold a row to see how it is computed.", fontSize = 14.sp)
         val s = item.summary
         if (s == null) {

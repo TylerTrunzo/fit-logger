@@ -55,6 +55,15 @@ interface TripDao {
     )
     fun closedTripsStarting(fromMs: Long, toMs: Long): List<ExportTripRow>
 
+    /** Closed trips with a stored summary and id below [beforeId], newest first. */
+    @Query(
+        "SELECT t.id AS id, t.startMs AS startMs, t.endMs AS endMs, t.utcOffsetMin AS utcOffsetMin, " +
+            "t.closeReason AS closeReason, t.shortTrip AS shortTrip, s.json AS summaryJson " +
+            "FROM trip t JOIN trip_summary s ON s.tripId = t.id WHERE t.endMs IS NOT NULL AND t.id < :beforeId " +
+            "ORDER BY t.id DESC LIMIT :limit",
+    )
+    fun closedBefore(beforeId: Long, limit: Int): List<ClosedTripRow>
+
     @Query("SELECT MAX(endMs) FROM trip WHERE endMs IS NOT NULL")
     fun lastEndMs(): Long?
 
@@ -98,6 +107,13 @@ interface SampleDao {
             "AND value IS NOT NULL ORDER BY tripId DESC, tMs DESC LIMIT 1",
     )
     fun lastDistanceSinceClear(): Double?
+
+    /** Latest `mil_on` reading of the most recently closed trip, or null when it has none. */
+    @Query(
+        "SELECT value FROM sample WHERE tripId = (SELECT id FROM trip WHERE endMs IS NOT NULL ORDER BY id DESC LIMIT 1) " +
+            "AND channelId IN (SELECT id FROM channel WHERE `key` = 'mil_on') AND value IS NOT NULL ORDER BY tMs DESC LIMIT 1",
+    )
+    fun lastMilOn(): Double?
 }
 
 @Dao

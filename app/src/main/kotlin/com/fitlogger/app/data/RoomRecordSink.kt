@@ -26,6 +26,8 @@ class RoomRecordSink(
     private val zone: () -> ZoneId,
     private val appVersion: String,
     private val flushEveryMs: Long = 2000,
+    /** Called with the trip id and end time once the trip is closed. A failure is logged by the caller's hook, never thrown. */
+    private val onTripClosed: (tripId: Long, endMs: Long) -> Unit = { _, _ -> },
 ) : RecordSink, AutoCloseable {
     private var tripId: Long? = null
     private var tripStartMs: Long? = null
@@ -105,6 +107,12 @@ class RoomRecordSink(
         store.closeTrip(id, endMs, reason, summary, stats, isShortTrip(summary))
         tripId = null
         tripStartMs = null
+        // Warnings are derived data: a failure here must never undo or hide the closed trip.
+        try {
+            onTripClosed(id, endMs)
+        } catch (e: Exception) {
+            // The trip is already closed; the hook reports its own failures.
+        }
     }
 
     @Synchronized override fun close() = flush()

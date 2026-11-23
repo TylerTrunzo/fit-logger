@@ -12,6 +12,8 @@ data class ServiceState(
     val probing: Boolean = false,
     val paused: Boolean = false,
     val lastError: String? = null,
+    /** Text of the live alerts raised on the current trip (shown at the top of the Live screen), or null. */
+    val liveAlert: String? = null,
 )
 
 /**

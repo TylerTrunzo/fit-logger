@@ -40,6 +40,12 @@ object TripCloser {
                     store.closeTrip(id, endMs, REASON, failedSummary(startMs, endMs), emptyList(), shortTrip = false)
                 }
                 closed++
+                // After-trip warnings for the interrupted trip (no notification). Never stops the closing.
+                try {
+                    com.fitlogger.app.warn.WarningService(store).afterTrip(id, endMs)
+                } catch (e: Exception) {
+                    onError(id, e)
+                }
             } catch (e: Exception) {
                 onError(id, e)
             }

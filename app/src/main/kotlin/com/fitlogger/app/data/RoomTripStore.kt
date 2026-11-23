@@ -9,6 +9,8 @@ import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripSummary
+import com.fitlogger.obd.warn.PastTrip
+import com.fitlogger.obd.warn.Warning
 
 /**
  * [TripStore] and [ExportSource] on Room. Thin by design: the logic lives in [RoomRecordSink], [TripCloser], [TripRow]
@@ -90,6 +92,24 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
             db.trips().insertSummary(SummaryEntity(tripId, SummaryJson.encode(summary)))
         }
     }
+
+    override fun insertWarnings(tripId: Long, w: List<Warning>) {
+        if (w.isEmpty()) return
+        db.runInTransaction {
+            for (x in w) db.warnings().insert(WarningEntity(0, tripId, x.rule, x.live, x.tMs, x.value, x.threshold, x.detail))
+        }
+    }
+
+    override fun warnings(tripId: Long) =
+        db.warnings().forTrip(tripId).map { Warning(it.rule, it.live, it.tMs, it.value, it.threshold, it.detail) }
+
+    override fun history(beforeTripId: Long, limit: Int) = db.trips().closedBefore(beforeTripId, limit).mapNotNull { r ->
+        // A summary that cannot be read is skipped: it must not stop the rules working on the rest.
+        val summary = r.summaryJson?.let { runCatching { SummaryJson.decode(it) }.getOrNull() } ?: return@mapNotNull null
+        PastTrip(summary, once(r.id))
+    }
+
+    override fun lastMilOn(): Boolean? = db.samples().lastMilOn()?.let { it == 1.0 }
 
     override fun lastDistanceSinceClearKm() = db.samples().lastDistanceSinceClear()
 

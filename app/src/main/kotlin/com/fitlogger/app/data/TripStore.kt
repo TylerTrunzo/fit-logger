@@ -6,6 +6,8 @@ import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripSummary
+import com.fitlogger.obd.warn.PastTrip
+import com.fitlogger.obd.warn.Warning
 
 /**
  * Trip storage. Every method blocks (database I/O): call it from a background dispatcher, never the main thread.
@@ -32,6 +34,20 @@ interface TripStore {
     fun lastSampleMs(tripId: Long): Long?
 
     fun closeTrip(tripId: Long, endMs: Long, reason: String, summary: TripSummary, stats: List<PollStat>, shortTrip: Boolean)
+
+    /** The stored summary of a trip, or null when there is none. */
+    fun summary(tripId: Long): TripSummary?
+
+    fun insertWarnings(tripId: Long, w: List<Warning>)
+
+    /** The trip's warnings in time order. */
+    fun warnings(tripId: Long): List<Warning>
+
+    /** Up to [limit] closed trips with a summary and an id below [beforeTripId], newest first. */
+    fun history(beforeTripId: Long, limit: Int): List<PastTrip>
+
+    /** Latest `mil_on` reading of the most recently closed trip, or null when it has none. */
+    fun lastMilOn(): Boolean?
 
     /** Latest stored `distance_since_clear` reading across all trips, or null. */
     fun lastDistanceSinceClearKm(): Double?

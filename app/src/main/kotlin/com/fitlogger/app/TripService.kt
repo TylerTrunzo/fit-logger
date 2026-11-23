@@ -25,6 +25,9 @@ import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.TripCloser
 import com.fitlogger.app.gps.GpsSampler
+import com.fitlogger.app.warn.LiveWarnings
+import com.fitlogger.app.warn.Notifications
+import com.fitlogger.app.warn.WarningService
 import com.fitlogger.obd.CaptureStatus
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.JsonlTranscriptSink
@@ -115,6 +118,7 @@ class TripService : Service() {
         super.onCreate()
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL_ID, "Trip logging", NotificationManager.IMPORTANCE_LOW))
+        Notifications.ensureChannels(this)
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         tapIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
         startNowIntent = PendingIntent.getForegroundService(
@@ -253,7 +257,14 @@ class TripService : Service() {
             return
         }
         var wall = newWallClock()
-        val sink = RoomRecordSink(st, { wall.now() }, { ZoneId.systemDefault() }, appVersion())
+        val warnings = WarningService(st)
+        val sink = RoomRecordSink(st, { wall.now() }, { ZoneId.systemDefault() }, appVersion(), onTripClosed = { id, endMs ->
+            try {
+                Notifications.afterTrip(applicationContext, id, warnings.afterTrip(id, endMs))
+            } catch (e: Exception) {
+                Log.e(TAG, "after-trip warnings failed for trip $id", e)
+            }
+        })
         val recSink = ServiceSink(sink, s)
         // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
         val gps = GpsSampler(this, { wall.now() }, { sink.gpsSamples(it) }) { logGpsError(sink, wall.now(), it) }
@@ -351,6 +362,7 @@ class TripService : Service() {
         val transcript = openTranscript(wall) ?: NoTranscript
         var ended: RecorderStatus.Ended? = null
         var gpsOn = false
+        val liveWarnings = LiveWarnings(store)
         try {
             TripRecorder.run(t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm()).collect { st ->
                 if (st is RecorderStatus.Recording) {
@@ -367,7 +379,8 @@ class TripService : Service() {
                     gpsOn = false
                 }
                 if (st is RecorderStatus.Ended) ended = st
-                publish(s.run) { it.copy(recorder = st, probing = false) }
+                val alertLine = if (st is RecorderStatus.Recording) liveAlertLine(liveWarnings, sink, st, wall.now()) else null
+                publish(s.run) { it.copy(recorder = st, probing = false, liveAlert = alertLine) }
             }
         } finally {
             ticker.cancel()
@@ -375,6 +388,21 @@ class TripService : Service() {
             runCatching { transcript.close() }
         }
         ended
+    }
+
+    /**
+     * Evaluates the live alerts for this reading, posts each new one and returns the text of the alerts raised on the
+     * trip so far (null when none). Failures are logged: an alert problem must never stop the recording.
+     */
+    private fun liveAlertLine(live: LiveWarnings, sink: RoomRecordSink, st: RecorderStatus.Recording, nowMs: Long): String? {
+        try {
+            val tripId = sink.openTripId() ?: return null
+            for (w in live.onRecording(st.startedMs, tripId, st.latest, nowMs)) Notifications.liveAlert(applicationContext, w)
+            return live.active.takeIf { it.isNotEmpty() }?.joinToString(" | ") { com.fitlogger.app.warn.liveAlertText(it) }
+        } catch (e: Exception) {
+            Log.e(TAG, "live alerts failed", e)
+            return null
+        }
     }
 
     private suspend fun probe(s: Session, device: BluetoothDevice): BluetoothSppTransport? {

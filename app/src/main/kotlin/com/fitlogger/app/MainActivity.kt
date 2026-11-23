@@ -95,6 +95,11 @@ enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups }
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
 
+    companion object {
+        /** Trip id sent by the after-trip notification's "Tag this trip" action (the tag sheet opens from it later). */
+        const val EXTRA_TAG_TRIP_ID = "tagTripId"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerAll(this) // hands-free start triggers; idempotent
