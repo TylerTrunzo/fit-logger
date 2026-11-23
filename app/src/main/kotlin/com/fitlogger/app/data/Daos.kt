@@ -67,12 +67,13 @@ interface TripDao {
     @Query("SELECT endMs FROM trip WHERE id = :tripId")
     fun endMs(tripId: Long): Long?
 
-    /** Closed trips with no `trip_weather` row, newest first. */
+    /** Closed trips with no `trip_weather` row, or only `error` rows fetched before [cutoffMs], newest first. */
     @Query(
-        "SELECT id FROM trip WHERE endMs IS NOT NULL AND id NOT IN (SELECT tripId FROM trip_weather) " +
+        "SELECT id FROM trip WHERE endMs IS NOT NULL AND id NOT IN " +
+            "(SELECT tripId FROM trip_weather WHERE status != 'error' OR fetchedMs >= :cutoffMs) " +
             "ORDER BY id DESC LIMIT :limit",
     )
-    fun needingWeather(limit: Int): List<Long>
+    fun needingWeather(limit: Int, cutoffMs: Long): List<Long>
 
     @Query("SELECT MAX(endMs) FROM trip WHERE endMs IS NOT NULL")
     fun lastEndMs(): Long?

@@ -109,8 +109,8 @@ class FakeTripStore : TripStore, ExportSource {
 
     override fun tripEndMs(tripId: Long) = trips[tripId]?.endMs
 
-    override fun tripsNeedingWeather(limit: Int) = trips.values
-        .filter { it.endMs != null && weather.none { w -> w.tripId == it.id } }
+    override fun tripsNeedingWeather(limit: Int, retryErrorsBefore: Long) = trips.values
+        .filter { it.endMs != null && weather.none { w -> w.tripId == it.id && (w.status != "error" || w.fetchedMs >= retryErrorsBefore) } }
         .sortedByDescending { it.id }.take(limit).map { it.id }
 
     override fun firstLastFix(tripId: Long): Pair<Pair<Double, Double>, Pair<Double, Double>>? {

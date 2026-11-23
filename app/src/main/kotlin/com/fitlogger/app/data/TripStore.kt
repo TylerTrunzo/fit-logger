@@ -58,8 +58,11 @@ interface TripStore {
     /** End time of a closed trip, or null when the trip is open or missing. */
     fun tripEndMs(tripId: Long): Long?
 
-    /** Up to [limit] closed trips with no weather row yet (newest first). */
-    fun tripsNeedingWeather(limit: Int): List<Long>
+    /**
+     * Up to [limit] closed trips that need weather, newest first: those with no weather row, and those whose rows are
+     * all `error` fetched before [retryErrorsBefore]. `ok` and `no_location` rows are final.
+     */
+    fun tripsNeedingWeather(limit: Int, retryErrorsBefore: Long): List<Long>
 
     /** ((lat, lon) of the first GPS fix, (lat, lon) of the last), or null when the trip has no complete fix. */
     fun firstLastFix(tripId: Long): Pair<Pair<Double, Double>, Pair<Double, Double>>?

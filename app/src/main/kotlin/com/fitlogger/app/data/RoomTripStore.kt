@@ -115,7 +115,7 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
 
     override fun tripEndMs(tripId: Long) = db.trips().endMs(tripId)
 
-    override fun tripsNeedingWeather(limit: Int) = db.trips().needingWeather(limit)
+    override fun tripsNeedingWeather(limit: Int, retryErrorsBefore: Long) = db.trips().needingWeather(limit, retryErrorsBefore)
 
     override fun firstLastFix(tripId: Long): Pair<Pair<Double, Double>, Pair<Double, Double>>? {
         // A fix is a lat and a lon stamped with the same time; an edge reading with no partner has no fix.

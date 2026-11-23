@@ -40,7 +40,7 @@ fun enqueueWeatherNow(context: Context) {
     runCatching {
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
             AFTER_TRIP_WORK,
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<WeatherWorker>()
                 .setConstraints(wifiOnly()).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES).build(),
         )

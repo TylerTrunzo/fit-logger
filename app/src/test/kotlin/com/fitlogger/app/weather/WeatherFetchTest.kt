@@ -1,6 +1,7 @@
 package com.fitlogger.app.weather
 
 import com.fitlogger.app.data.FakeTripStore
+import com.fitlogger.app.data.WeatherEntity
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.record.Sample
 import com.fitlogger.obd.record.TripSummary
@@ -25,10 +26,10 @@ class WeatherFetchTest {
 
     private val store = FakeTripStore()
     private val urls = mutableListOf<String>()
-    private var failHttp = false
+    private var failure: IOException? = null
     private val http: (String) -> String = {
         urls += it
-        if (failHttp) throw IOException("HTTP 500")
+        failure?.let { throw it }
         body
     }
 
@@ -86,21 +87,81 @@ class WeatherFetchTest {
 
     @Test fun httpErrorStoresNothing() {
         closedTrip()
-        failHttp = true
+        failure = WeatherHttpException(500)
         val f = fetch()
         assertEquals(0, f.runOnce())
         assertTrue(store.weather.isEmpty())
         assertEquals(1, f.failed)
         // Retried on the next run.
-        failHttp = false
+        failure = null
         assertEquals(1, fetch().runOnce())
         assertEquals(2, store.weather.size)
+    }
+
+    @Test fun noDataForHourStoresError() {
+        val id = closedTrip()
+        val other: (String) -> String = { urls += it; body.replace("2026-01-15", "2026-01-14") }
+        val f = WeatherFetch(store, other, { nowMs })
+        assertEquals(0, f.runOnce())
+        assertEquals(0, f.failed)
+        val rows = store.weather.filter { it.tripId == id }
+        assertEquals(listOf("end", "start"), rows.map { it.which }.sorted())
+        assertTrue(rows.all { it.status == "error" && it.temperatureC == null && it.fetchedMs == nowMs })
+        assertEquals(45.5, rows.single { it.which == "start" }.lat)
+        // Not asked again straight away.
+        urls.clear()
+        assertEquals(0, fetch().runOnce())
+        assertTrue(urls.isEmpty())
+    }
+
+    @Test fun http4xxStoresError() {
+        val id = closedTrip()
+        failure = WeatherHttpException(400)
+        val f = fetch()
+        f.runOnce()
+        assertEquals(0, f.failed)
+        assertEquals(listOf("error", "error"), store.weather.filter { it.tripId == id }.map { it.status })
+    }
+
+    @Test fun http5xxStoresNothingAndSignalsRetry() {
+        closedTrip()
+        failure = WeatherHttpException(503)
+        val f = fetch()
+        f.runOnce()
+        assertEquals(1, f.failed)
+        assertTrue(store.weather.isEmpty())
+    }
+
+    @Test fun ioErrorSignalsRetry() {
+        closedTrip()
+        failure = java.net.SocketTimeoutException("timeout")
+        val f = fetch()
+        f.runOnce()
+        assertEquals(1, f.failed)
+        assertTrue(store.weather.isEmpty())
+    }
+
+    @Test fun errorRowsOlderThanSevenDaysAreFetchedAgain() {
+        val old = closedTrip()
+        val fresh = closedTrip()
+        val day = 86_400_000L
+        fun err(id: Long, fetched: Long) = listOf("start", "end").map {
+            WeatherEntity(tripId = id, which = it, provider = "Open-Meteo", api = "forecast", lat = null, lon = null,
+                hourUtcMs = null, temperatureC = null, humidityPct = null, precipitationMm = null, weatherCode = null,
+                fetchedMs = fetched, status = "error")
+        }
+        store.insertWeather(err(old, nowMs - 8 * day) + err(fresh, nowMs - 6 * day))
+        assertEquals(listOf(old), store.tripsNeedingWeather(10, nowMs - 7 * day))
+        assertEquals(1, fetch().runOnce())
+        // The new fetch replaced the old error rows.
+        assertEquals(listOf("ok", "ok"), store.weather.filter { it.tripId == old }.map { it.status })
+        assertEquals(listOf("error", "error"), store.weather.filter { it.tripId == fresh }.map { it.status })
     }
 
     @Test fun oneFailingTripDoesNotStopTheOthers() {
         val bad = closedTrip()
         val good = closedTrip()
-        val failing: (String) -> String = { if (urls.isEmpty()) { urls += it; throw IOException("boom") } else { urls += it; body } }
+        val failing: (String) -> String = { if (urls.isEmpty()) { urls += it; throw WeatherHttpException(500) } else { urls += it; body } }
         // First request belongs to the newest trip; whichever fails, the other still completes.
         assertEquals(1, WeatherFetch(store, failing, { nowMs }).runOnce())
         assertEquals(1, store.weather.map { it.tripId }.distinct().size)
@@ -147,7 +208,7 @@ class WeatherFetchTest {
         val a = closedTrip()
         val b = closedTrip()
         fetch().runOnce()
-        assertEquals(emptyList<Long>(), store.tripsNeedingWeather(10))
+        assertEquals(emptyList<Long>(), store.tripsNeedingWeather(10, 0))
         assertNull(store.firstLastFix(999))
         assertTrue(a != b)
     }
