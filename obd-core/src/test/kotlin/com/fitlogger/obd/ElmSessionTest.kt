@@ -111,10 +111,10 @@ class ElmSessionTest {
         assertEquals(listOf("18DAF10E0662F19041"), (r as ElmResponse.Lines).lines)
         assertEquals(listOf("22F190\r"), scanFake.written)
 
-        val tripFake = FakeAdapter(mapOf("22F190" to listOf("18DAF10E0662F19041\r\r>")))
+        val tripFake = FakeAdapter(mapOf("2101" to listOf("18DAF10E0661010041\r\r>")))
         val trip = ElmSession(tripFake, NullSink, { 0L }, GuardProfile.TRIP)
-        assertThrows<ForbiddenCommandException> { runBlocking { trip.command("22F190") } }
-        assertThrows<ForbiddenCommandException> { runBlocking { ElmSession(tripFake, NullSink, { 0L }).command("22F190") } }
+        assertThrows<ForbiddenCommandException> { runBlocking { trip.command("2101") } }
+        assertThrows<ForbiddenCommandException> { runBlocking { ElmSession(tripFake, NullSink, { 0L }).command("2101") } }
         assertEquals(emptyList<String>(), tripFake.written)
     }
 

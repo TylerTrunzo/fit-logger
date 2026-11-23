@@ -1,0 +1,49 @@
+package com.fitlogger.obd.honda
+
+/** One Mode 22 data identifier on one module ([module] is the ECU's low address byte as hex, `0E` or `28`). */
+data class BlockId(val module: String, val did: Int)
+
+/**
+ * The committed catalog of Honda data blocks the learning reader may request: only identifiers that answered
+ * positively in the owner's scan. Anything not listed here (including the [locked] ones) is never requested.
+ */
+object HondaBlocks {
+    const val ENGINE = "0E"
+    const val VSA = "28"
+    val ENGINE_RESPONSE = 0x18DAF10E
+    val VSA_RESPONSE = 0x18DAF128
+
+    private val ENGINE_DATA = (
+        "2300 2301 2311 2320 2321 2322 2323 2330 2331 2332 2333 2340 2341 2342 23E0 23E1 23E2 23E3 23E4 2600 2601 " +
+            "2610 2611 2612 2613 2615 2620 2621 2622 2623 2625 2630 2660 2661 2662 2663 2664 2665 2668 266A 266C " +
+            "266D 266F 2673 2676 2678 2679 267A 267B 267C 267E 267F 2680 2681 2683 2684 2685 2686 2688 268E 2693 " +
+            "3000 3001 3004 3008 300C E411 E412 E413 E414 E415 E41F E500 E501 E50A E50B E50C E50D E50E E50F E5FF " +
+            "E600 E602"
+        ).dids(ENGINE)
+
+    private val VSA_DATA: List<BlockId> =
+        ((0x4000..0x4008) + (0x4030..0x4039) + (0x4070..0x4073)).map { BlockId(VSA, it) }
+
+    /** 83 engine data blocks followed by 23 VSA data blocks. */
+    val data: List<BlockId> = ENGINE_DATA + VSA_DATA
+
+    /** Identification blocks, read once per trip. */
+    val identification: List<BlockId> =
+        "F190 F100 F110 F112 F181 F806 E800 E801 E80E".dids(ENGINE) + "F100 F110 F112 F181".dids(VSA)
+
+    /** Identifiers that answered NRC 0x33 (security locked): never read. */
+    val locked: Set<BlockId> = "2682 E402 E40E E813".dids(ENGINE).toSet()
+
+    /** The CAN response header (29-bit) a module answers with. */
+    fun responseHeader(module: String): Int = when (module) {
+        ENGINE -> ENGINE_RESPONSE
+        VSA -> VSA_RESPONSE
+        else -> throw IllegalArgumentException("unknown module $module")
+    }
+
+    /** The Mode 22 request for [id], e.g. `222610`. */
+    fun command(id: BlockId): String = "22%04X".format(id.did)
+
+    private fun String.dids(module: String): List<BlockId> =
+        split(" ").map { BlockId(module, it.toInt(16)) }
+}

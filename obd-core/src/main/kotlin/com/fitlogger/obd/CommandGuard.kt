@@ -18,7 +18,7 @@ object CommandGuard {
         "ATCRA(?:[0-9A-F]{3}|[0-9A-F]{8})?",
     ).map { Regex(it) }
 
-    private val TRIP_SERVICES = setOf(0x01, 0x03, 0x06, 0x07, 0x09, 0x0A)
+    private val TRIP_SERVICES = setOf(0x01, 0x03, 0x06, 0x07, 0x09, 0x0A, 0x22)
     private val SCAN_SERVICES = TRIP_SERVICES + setOf(0x02, 0x19, 0x1A, 0x21, 0x22, 0x24)
 
     fun allowed(cmd: String, profile: GuardProfile): Boolean {
