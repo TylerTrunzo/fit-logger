@@ -10,7 +10,7 @@ data class Sample(val tMs: Long, val source: String, val key: String, val value:
 
 /**
  * Types: `connected`, `disconnected`, `trip_start`, `trip_end`, `ecu_timeout`, `multi_pid_fallback`, `unlogged_driving`,
- * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`.
+ * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`, `gps_error`.
  */
 data class TripEvent(val tMs: Long, val type: String, val detail: String)
 

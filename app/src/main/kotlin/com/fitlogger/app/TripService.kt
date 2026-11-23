@@ -239,7 +239,7 @@ class TripService : Service() {
         val sink = RoomRecordSink(store, { wall.now() }, { ZoneId.systemDefault() }, appVersion())
         val recSink = ServiceSink(sink, s)
         // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
-        val gps = GpsSampler(this, { wall.now() }) { sink.gpsSamples(it) }
+        val gps = GpsSampler(this, { wall.now() }, { sink.gpsSamples(it) }) { logGpsError(sink, wall.now(), it) }
         var transport: BluetoothSppTransport? = null
         var carriedStats: List<PollStat> = emptyList()
         var holdsWakeLock = false
@@ -301,6 +301,18 @@ class TripService : Service() {
                     it.copy(probing = false, recorder = if (r == null || r is RecorderStatus.Ended) r else RecorderStatus.Ended(reason))
                 }
             }
+        }
+    }
+
+    /**
+     * Writes a `gps_error` event off the GPS thread (a database write may wait on the sink's lock); failures here are
+     * swallowed so a GPS problem can never take the service down. Rate-limited by [GpsSampler] (rare), so a short-lived
+     * thread per event is enough.
+     */
+    private fun logGpsError(sink: RoomRecordSink, tMs: Long, t: Throwable) {
+        val detail = "${t.javaClass.name}: ${t.message ?: ""}".trim()
+        runCatching {
+            Thread({ runCatching { sink.event(TripEvent(tMs, "gps_error", detail)) } }, "gps-error-log").start()
         }
     }
 

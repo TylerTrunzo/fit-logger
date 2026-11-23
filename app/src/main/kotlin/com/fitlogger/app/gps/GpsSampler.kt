@@ -104,25 +104,46 @@ class AndroidLocationSource(private val context: Context) : LocationSource {
     }
 }
 
-/** [wallNow] is the trip's wall clock (epoch ms) and [elapsedNanos] the monotonic clock the fixes are timed on. */
+/** Minimum gap between two logged GPS errors within one trip. */
+const val GPS_ERROR_MIN_GAP_MS = 3_600_000L
+
+/** Whether a GPS listener error is written as an event: the first of a trip, then at most one an hour. */
+fun shouldLogGpsError(lastLoggedMs: Long?, nowMs: Long, firstThisTrip: Boolean): Boolean =
+    firstThisTrip || lastLoggedMs == null || nowMs - lastLoggedMs >= GPS_ERROR_MIN_GAP_MS
+
+/**
+ * [wallNow] is the trip's wall clock (epoch ms) and [elapsedNanos] the monotonic clock the fixes are timed on.
+ * Nothing thrown while handling a fix (including by [onSamples], which writes to the database) escapes the listener:
+ * it is passed to [onError] (first per [start], then at most one an hour) and GPS keeps running. [onError] runs on the
+ * GPS thread and must not block; anything it throws is swallowed.
+ */
 class GpsSampler(
     private val source: LocationSource,
     private val wallNow: () -> Long,
     private val elapsedNanos: () -> Long,
     private val onSamples: (List<Sample>) -> Unit,
+    private val onError: (Throwable) -> Unit,
 ) {
-    constructor(context: Context, wallNow: () -> Long, onSamples: (List<Sample>) -> Unit) :
-        this(AndroidLocationSource(context.applicationContext), wallNow, SystemClock::elapsedRealtimeNanos, onSamples)
+    constructor(context: Context, wallNow: () -> Long, onSamples: (List<Sample>) -> Unit, onError: (Throwable) -> Unit) :
+        this(AndroidLocationSource(context.applicationContext), wallNow, SystemClock::elapsedRealtimeNanos, onSamples, onError)
 
     private var started = false
+    private var lastErrorLoggedMs: Long? = null
+    private var errorLoggedThisTrip = false
 
     @Synchronized
     fun start() {
         if (started) return
         started = true
+        lastErrorLoggedMs = null
+        errorLoggedThisTrip = false
         source.start { f ->
-            val tMs = fixWallMs(wallNow(), elapsedNanos(), f.elapsedRealtimeNanos)
-            onSamples(locationToSamples(tMs, f.lat, f.lon, f.altM, f.speedMps, f.bearingDeg, f.accuracyM))
+            try {
+                val tMs = fixWallMs(wallNow(), elapsedNanos(), f.elapsedRealtimeNanos)
+                onSamples(locationToSamples(tMs, f.lat, f.lon, f.altM, f.speedMps, f.bearingDeg, f.accuracyM))
+            } catch (t: Throwable) {
+                reportError(t)
+            }
         }
     }
 
@@ -131,5 +152,22 @@ class GpsSampler(
         if (!started) return
         started = false
         source.stop()
+    }
+
+    private fun reportError(t: Throwable) {
+        try {
+            val nowMs = elapsedNanos() / 1_000_000L
+            val log = synchronized(this) {
+                shouldLogGpsError(lastErrorLoggedMs, nowMs, !errorLoggedThisTrip).also {
+                    if (it) {
+                        lastErrorLoggedMs = nowMs
+                        errorLoggedThisTrip = true
+                    }
+                }
+            }
+            if (log) onError(t)
+        } catch (_: Throwable) {
+            // The listener must never throw back into the platform.
+        }
     }
 }
