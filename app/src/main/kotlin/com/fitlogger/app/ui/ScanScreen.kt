@@ -22,18 +22,26 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.fitlogger.app.data.FitDatabase
+import com.fitlogger.app.export.ExportFiles
+import com.fitlogger.app.scan.RoomScanExportSource
+import com.fitlogger.app.scan.ScanExport
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.app.scan.ScanService
 import com.fitlogger.app.scan.ScanServiceLogic
 import com.fitlogger.obd.scan.ScanStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.ZoneId
 
 /** The latest scan run and how many replies it has stored. */
 private data class RunInfo(val run: ScanRunEntity, val replies: Int)
@@ -48,6 +56,10 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
     var info by remember { mutableStateOf<RunInfo?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var btMissing by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var saveResult by remember { mutableStateOf<String?>(null) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     // Database reads off the main thread; reloaded when the scan starts or ends and after each progress step.
     LaunchedEffect(running, status, resumeTick) {
@@ -119,7 +131,35 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
             }
         }
 
-        OutlinedButton(enabled = false, onClick = {}, modifier = Modifier.fillMaxWidth()) { Text("Save scan file") }
+        OutlinedButton(
+            enabled = run != null && !saving && (info?.replies ?: 0) > 0,
+            onClick = {
+                val target = run ?: return@OutlinedButton
+                saving = true
+                saveResult = null
+                saveError = null
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) { runCatching { saveScanFile(context, target) } }
+                    saving = false
+                    val failure = saved.exceptionOrNull()
+                    if (failure is CancellationException) throw failure
+                    if (failure != null) {
+                        saveError = "Could not save the scan file: ${failure.message ?: failure.javaClass.simpleName}"
+                    } else {
+                        val (uri, name) = saved.getOrThrow()
+                        saveResult = "Saved $name to ${ExportFiles.SCANS_DIR}"
+                        runCatching { ExportFiles.share(context, listOf(uri), ExportFiles.MIME_ZIP) }
+                            .onFailure { saveError = "Saved, but could not open the share sheet: ${it.message ?: it.javaClass.simpleName}" }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (saving) "Saving scan file..." else "Save scan file") }
+        if (run != null && run.status != ScanServiceLogic.DONE) {
+            Text("The scan is not finished: the file will say how far it got.")
+        }
+        saveResult?.let { Text(it) }
+        saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to Settings") }
     }
 }
@@ -136,3 +176,16 @@ private fun stateText(running: Boolean, status: ScanStatus?, run: ScanRunEntity?
 /** The reason of the last pause: this process's last status, else the run's stored reason. */
 private fun pauseReason(status: ScanStatus?, run: ScanRunEntity?): String? =
     (status as? ScanStatus.Paused)?.reason ?: run?.pauseReason
+
+/** Writes the run's zip to Download/FitLogger/scans/ (off the main thread), fills the run's VIN if it was unknown; returns the file and its name. */
+private suspend fun saveScanFile(context: android.content.Context, run: ScanRunEntity): Pair<android.net.Uri, String> {
+    val dao = FitDatabase.get(context).scans()
+    val name = ScanExport.fileName(run.startedMs, ZoneId.systemDefault(), ExportFiles.existingNames(context, ExportFiles.SCANS_DIR))
+    val transcript = File(context.filesDir, "scans/${run.id}.jsonl")
+    var vin: String? = null
+    val uri = ExportFiles.save(context, name, ExportFiles.MIME_ZIP, ExportFiles.SCANS_DIR) { out ->
+        vin = ScanExport(RoomScanExportSource(dao)).writeZip(out, run.id, transcript).vin
+    }
+    vin?.let { v -> if (run.vin == null) runCatching { dao.setVin(run.id, v) } }
+    return uri to name
+}

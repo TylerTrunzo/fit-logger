@@ -211,6 +211,14 @@ interface ScanDao {
     @Query("SELECT * FROM scan_reply WHERE runId = :runId ORDER BY tMs, id")
     fun repliesForRun(runId: Long): List<ScanReplyEntity>
 
+    /** One page of [runId]'s replies after [afterId], in insertion order, so an export streams them. */
+    @Query("SELECT * FROM scan_reply WHERE runId = :runId AND id > :afterId ORDER BY id LIMIT :limit")
+    fun repliesAfter(runId: Long, afterId: Long, limit: Int): List<ScanReplyEntity>
+
+    /** Fills the VIN decoded from the stored engine reply. */
+    @Query("UPDATE scan_run SET vin = :vin WHERE id = :runId")
+    fun setVin(runId: Long, vin: String)
+
     /** The newest run, or null. */
     @Query("SELECT * FROM scan_run ORDER BY startedMs DESC, id DESC LIMIT 1")
     fun latestRun(): ScanRunEntity?

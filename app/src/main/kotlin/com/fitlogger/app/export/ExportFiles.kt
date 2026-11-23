@@ -16,6 +16,7 @@ import java.io.OutputStream
 object ExportFiles {
     const val RELATIVE_DIR = "Download/FitLogger/exports/"
     const val BACKUP_DIR = "Download/FitLogger/backups/"
+    const val SCANS_DIR = "Download/FitLogger/scans/"
     const val MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     const val MIME_ZIP = "application/zip"
 
@@ -48,6 +49,19 @@ object ExportFiles {
             runCatching { resolver.delete(uri, null, null) }
             throw t
         }
+    }
+
+    /** Names of the files this app has already saved in [relativeDir], so a new file can take a free name. */
+    fun existingNames(context: Context, relativeDir: String): Set<String> {
+        val names = HashSet<String>()
+        context.contentResolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+            "${MediaStore.Downloads.RELATIVE_PATH} = ?",
+            arrayOf(relativeDir),
+            null,
+        )?.use { c -> while (c.moveToNext()) names += c.getString(0) }
+        return names
     }
 
     /** Opens the share sheet for [uris] (one or several files of type [mime]) with read permission granted. */
