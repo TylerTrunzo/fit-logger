@@ -110,4 +110,41 @@ class BlockSchedulerTest {
         assertEquals(450, learningBudgetMs(50, stopped = true))
         assertEquals(700, learningBudgetMs(300, stopped = true))
     }
+
+    @Test
+    fun refusingUnknownBlockBacksOff() {
+        val s = BlockScheduler(listOf(e(1), e(2)))
+        s.onRead(e(1), 0, null)
+        assertEquals(listOf(e(2)), s.next(1_000, 1_000))
+        assertEquals(listOf(e(2)), s.next(29_999, 1_000))
+        assertEquals(listOf(e(2), e(1)), s.next(30_000, 1_000).sortedBy { if (it == e(2)) 0 else 1 })
+    }
+
+    @Test
+    fun threeNullsBackOffFiveMinutes() {
+        val s = BlockScheduler(listOf(e(1)))
+        s.onRead(e(1), 0, null); s.onRead(e(1), 30_000, null); s.onRead(e(1), 60_000, null)
+        assertEquals(emptyList<BlockId>(), s.next(60_000 + 299_999, 1_000))
+        assertEquals(listOf(e(1)), s.next(60_000 + 300_000, 1_000))
+    }
+
+    @Test
+    fun successResetsNullBackoff() {
+        val s = BlockScheduler(listOf(e(1)))
+        s.onRead(e(1), 0, null); s.onRead(e(1), 30_000, null); s.onRead(e(1), 60_000, null)
+        s.onRead(e(1), 400_000, bytes(1))
+        assertEquals(listOf(e(1)), s.next(400_001, 1_000))
+        s.onRead(e(1), 400_001, null)
+        assertEquals(emptyList<BlockId>(), s.next(400_002 + 100, 1_000)) // one null: 30 s, not 5 min
+        assertEquals(listOf(e(1)), s.next(400_001 + 30_000, 1_000))
+    }
+
+    @Test
+    fun unknownFinishesClassifyingQuickly() {
+        val s = BlockScheduler(listOf(e(1)))
+        repeat(3) { s.onRead(e(1), it * 1_000L, bytes(7)) }
+        assertEquals(BlockClass.UNKNOWN, s.classOf(e(1)))
+        assertEquals(emptyList<BlockId>(), s.next(2_500, 1_000))
+        assertEquals(listOf(e(1)), s.next(3_000, 1_000))
+    }
 }
