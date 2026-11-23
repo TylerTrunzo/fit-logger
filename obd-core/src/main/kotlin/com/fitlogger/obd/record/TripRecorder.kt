@@ -355,7 +355,11 @@ internal class Recorder(
             }
             if (rpmOffSince.let { it != null && now - it >= cfg.engineOffEndMs }) return "engine_off"
             if (now - lastEmit >= STATUS_EVERY_MS) {
-                out.emit(RecorderStatus.Recording(startedMs, valuesSinceEmit * 1000.0 / (now - lastEmit), latest.toMap(), dtcs))
+                out.emit(
+                    RecorderStatus.Recording(
+                        startedMs, valuesSinceEmit * 1000.0 / (now - lastEmit), latest.toMap(), dtcs, learning = learner != null,
+                    ),
+                )
                 lastEmit = now
                 valuesSinceEmit = 0
             }

@@ -28,8 +28,6 @@ object TripSummarizer {
     private const val PETROL_G_PER_L = 745.0
     private const val GPS_MAX_ACCURACY_M = 30.0
     private const val EARTH_RADIUS_M = 6_371_000.0
-    /** Marker of the guided test's last step (`final_idle`, see the app's step list) ending normally. */
-    private const val LAST_GUIDED_STEP_END = "final_idle:end"
 
     private val numberDocs: List<Pair<String, String>> = listOf(
         "duration_s" to "s; trip end minus trip start",
@@ -123,6 +121,12 @@ object TripSummarizer {
         "flags" to "text; factual, \"; \"-separated: interrupted, short trip (engine_on_s < 60), N gaps > 30 s, " +
             "unlogged driving X km before this trip, GPS: no fix; null when none",
     )
+
+    /**
+     * The `learning_marker` detail that makes `learning_test` complete: the guided test's last step (`final_idle`, the
+     * app's step list checks it against this) ended normally.
+     */
+    const val LEARNING_TEST_COMPLETE_MARKER = "final_idle:end"
 
     /** Summary keys that hold text (the rest are numbers): the single source of truth for exporters and the failed summary. */
     val textKeys: Set<String> = textDocs.map { it.first }.toSet()
@@ -486,7 +490,7 @@ object TripSummarizer {
         val markers = events.filter { it.type == "learning_marker" }
         return when {
             markers.isEmpty() -> null
-            markers.any { it.detail == LAST_GUIDED_STEP_END } -> "complete"
+            markers.any { it.detail == LEARNING_TEST_COMPLETE_MARKER } -> "complete"
             else -> "partial"
         }
     }

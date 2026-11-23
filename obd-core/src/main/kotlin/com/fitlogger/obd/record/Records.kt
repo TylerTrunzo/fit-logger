@@ -68,12 +68,16 @@ sealed interface RecorderStatus {
 
     data class Waiting(val sinceMs: Long) : RecorderStatus
 
-    /** [latest]: channel key → (value, tMs). */
+    /**
+     * [latest]: channel key → (value, tMs). [learning]: this trip really reads Honda blocks (the switch was on when the
+     * connection started and discovery allowed it), the same decision as the trip's `honda_learning` event.
+     */
     data class Recording(
         val startedMs: Long,
         val valuesPerSec: Double,
         val latest: Map<String, Pair<Double, Long>>,
         val dtcs: List<String>,
+        val learning: Boolean = false,
     ) : RecorderStatus
 
     /** [stats]: the poll counts collected so far for the current trip (so the caller can close it after a link loss). */

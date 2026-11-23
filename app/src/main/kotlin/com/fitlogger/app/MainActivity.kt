@@ -65,6 +65,7 @@ import com.fitlogger.app.auto.registerAll
 import com.fitlogger.app.backup.scheduleBackups
 import com.fitlogger.app.weather.scheduleWeather
 import com.fitlogger.app.data.FitDatabase
+import com.fitlogger.app.honda.GuidedTests
 import com.fitlogger.app.ui.BackupsScreen
 import com.fitlogger.app.ui.Bonded
 import com.fitlogger.app.ui.ExportScreen
@@ -132,7 +133,9 @@ class MainActivity : ComponentActivity() {
             }
             BackHandler(enabled = screen == Screen.Export) { screen = Screen.Trips }
             BackHandler(enabled = screen == Screen.Backups) { screen = backupsFrom }
-            BackHandler(enabled = screen == Screen.LearningTest) { screen = learningFrom }
+            // While the learning test runs, its screen asks before stopping it.
+            val guided by GuidedTests.controller.view.collectAsState()
+            BackHandler(enabled = screen == Screen.LearningTest && !guided.running) { screen = learningFrom }
             // Opening the database first finishes or undoes an interrupted restore; say so once if it had to.
             // A damaged database that was set aside is announced the same way (title, text, prefs key).
             var recovery by remember { mutableStateOf<Triple<String, String, String>?>(null) }

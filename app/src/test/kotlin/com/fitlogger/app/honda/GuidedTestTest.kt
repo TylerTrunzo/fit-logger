@@ -1,5 +1,6 @@
 package com.fitlogger.app.honda
 
+import com.fitlogger.obd.record.TripSummarizer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -65,15 +66,55 @@ class GuidedTestTest {
     }
 
     @Test fun precheckReasons() {
-        assertEquals(Precheck.Refused("Tap Start logging now first"), precheck(recording = false, learningOn = true, speedKmh = 0.0, rpm = 750.0))
-        assertEquals(Precheck.Refused("Turn on Honda learning in Settings first"), precheck(true, false, 0.0, 750.0))
-        assertEquals(Precheck.Refused("The car must be standing still"), precheck(true, true, 3.0, 750.0))
-        assertEquals(Precheck.Refused("The car must be standing still"), precheck(true, true, null, 750.0), "unknown speed is not standing still")
-        assertEquals(Precheck.Refused("Start the engine first"), precheck(true, true, 0.0, 0.0))
-        assertEquals(Precheck.Refused("Start the engine first"), precheck(true, true, 0.0, null))
-        assertEquals(Precheck.Ok, precheck(true, true, 0.0, 750.0))
+        assertEquals(
+            Precheck.Refused("Tap Start logging now first"),
+            precheck(recording = false, learningOn = true, tripLearning = false, speedKmh = 0.0, rpm = 750.0),
+        )
+        assertEquals(Precheck.Refused("Turn on Honda learning in Settings first"), precheck(true, false, false, 0.0, 750.0))
+        assertEquals(Precheck.Refused("Turn on Honda learning in Settings first"), precheck(true, false, true, 0.0, 750.0), "switch off wins")
+        assertEquals(Precheck.Refused("The car must be standing still"), precheck(true, true, true, 3.0, 750.0))
+        assertEquals(Precheck.Refused("The car must be standing still"), precheck(true, true, true, null, 750.0), "unknown speed is not standing still")
+        assertEquals(Precheck.Refused("Start the engine first"), precheck(true, true, true, 0.0, 0.0))
+        assertEquals(Precheck.Refused("Start the engine first"), precheck(true, true, true, 0.0, null))
+        assertEquals(Precheck.Ok, precheck(true, true, true, 0.0, 750.0))
         // The first failing check is the reason.
-        assertEquals(Precheck.Refused("Tap Start logging now first"), precheck(false, false, 20.0, null))
+        assertEquals(Precheck.Refused("Tap Start logging now first"), precheck(false, false, false, 20.0, null))
+    }
+
+    @Test fun precheckUsesTheTripsLearningFlag() {
+        // Switch on, but this trip reads no blocks (switch turned on mid-connection, or discovery ruled it out).
+        assertEquals(
+            Precheck.Refused("Learning starts from the next connection: stop and start logging, then try again"),
+            precheck(recording = true, learningOn = true, tripLearning = false, speedKmh = 0.0, rpm = 750.0),
+        )
+        assertEquals(Precheck.Ok, precheck(recording = true, learningOn = true, tripLearning = true, speedKmh = 0.0, rpm = 750.0))
+    }
+
+    @Test fun stopWritesEndMarker() {
+        val r = run(listOf(GuidedStep("a", "A", 60), GuidedStep("b", "B", 10)))
+        r.start()
+        r.tick(0, 0.0, 750.0)
+        r.stop()
+        assertEquals(listOf("a:start", "a:end stopped"), marks)
+        assertTrue(r.finished)
+        assertFalse(r.completed)
+        r.tick(100_000, 0.0, 750.0)
+        r.stop()
+        assertEquals(2, marks.size, "nothing after the stop")
+    }
+
+    @Test fun completedOnlyWhenLastStepEnds() {
+        val ended = run(listOf(GuidedStep("a", "A", 10), GuidedStep("final_idle", "F", 10)))
+        ended.start(); ended.done(); ended.done()
+        assertTrue(ended.finished && ended.completed)
+        val skipped = run(listOf(GuidedStep("a", "A", 10), GuidedStep("final_idle", "F", 10)))
+        skipped.start(); skipped.done(); skipped.skip()
+        assertTrue(skipped.finished)
+        assertFalse(skipped.completed)
+    }
+
+    @Test fun summaryRuleMatchesLastStep() {
+        assertEquals(TripSummarizer.LEARNING_TEST_COMPLETE_MARKER, GUIDED_STEPS.last().id + ":end")
     }
 
     @Test fun timedStepEndsItself() {

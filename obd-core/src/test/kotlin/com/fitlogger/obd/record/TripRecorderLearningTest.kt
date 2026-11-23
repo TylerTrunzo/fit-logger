@@ -283,6 +283,14 @@ class TripRecorderLearningTest {
         assertTrue(sink.samples.count { it.key.startsWith("did_") } > 500)
     }
 
+    @Test fun recordingStatusSaysWhetherTheTripLearns() = runTest {
+        val on = record(car(), FakeRecordSink(), untilMs = 10_000).filterIsInstance<RecorderStatus.Recording>()
+        assertTrue(on.isNotEmpty() && on.all { it.learning }, "$on")
+        val off = record(car(), FakeRecordSink(), config = RecorderConfig(), untilMs = testScheduler.currentTime + 10_000)
+            .filterIsInstance<RecorderStatus.Recording>()
+        assertTrue(off.isNotEmpty() && off.none { it.learning }, "$off")
+    }
+
     @Test fun learningEventAndIdReads() = runTest {
         val sink = FakeRecordSink()
         record(car(), sink, identification = HondaBlocks.identification, untilMs = 10_000)

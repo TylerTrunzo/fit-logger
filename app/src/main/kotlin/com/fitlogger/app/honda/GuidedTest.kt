@@ -72,12 +72,14 @@ sealed interface Precheck {
 }
 
 /**
- * Checks before the test starts, first failure wins: a trip is recording, Honda learning is on, the car stands still
- * (speed known and 0) and the engine runs (rpm known and > 0).
+ * Checks before the test starts, first failure wins: a trip is recording, the Honda learning switch is on
+ * ([learningOn]), the open trip really reads blocks ([tripLearning], from the recording status; the switch applies from
+ * the next connection), the car stands still (speed known and 0) and the engine runs (rpm known and > 0).
  */
-fun precheck(recording: Boolean, learningOn: Boolean, speedKmh: Double?, rpm: Double?): Precheck = when {
+fun precheck(recording: Boolean, learningOn: Boolean, tripLearning: Boolean, speedKmh: Double?, rpm: Double?): Precheck = when {
     !recording -> Precheck.Refused("Tap Start logging now first")
     !learningOn -> Precheck.Refused("Turn on Honda learning in Settings first")
+    !tripLearning -> Precheck.Refused("Learning starts from the next connection: stop and start logging, then try again")
     speedKmh == null || speedKmh > 0.0 -> Precheck.Refused("The car must be standing still")
     rpm == null || rpm <= 0.0 -> Precheck.Refused("Start the engine first")
     else -> Precheck.Ok
@@ -99,7 +101,7 @@ fun revHint(rpm: Double?): String? = if (rpm != null && rpm > EASE_OFF_RPM) "Eas
 /**
  * One run of the guided test. Writes markers through [mark]: `<id>:start` when a step starts, `<id>:end` when it ends
  * (rev steps: `<id>:end rpm=<average>`, plain when no rpm was read), `<id>:skipped`, and `aborted:moving` when the
- * speed goes above 0 at any time (the run is then finished). A step with [GuidedStep.askInPark] first waits for
+ * speed goes above 0 at any time (the run is then finished), and on [stop] `<id>:end stopped`. A step with [GuidedStep.askInPark] first waits for
  * [confirmPark] (or [skip]); its start marker is written on Yes. A timed step's countdown starts at the first [tick]
  * after it started and the step ends by itself once [GuidedStep.seconds] have passed. Not thread-safe: one caller
  * (the screen's main thread).
@@ -115,6 +117,10 @@ class GuidedTestRun(private val steps: List<GuidedStep>, private val mark: (Stri
 
     /** True once the last step ended or the test was aborted. */
     var finished = false
+        private set
+
+    /** True when the last step ended normally (not skipped, stopped or aborted): the summary's `complete`. */
+    var completed = false
         private set
 
     /** True when the run stopped because the car moved. */
@@ -152,6 +158,14 @@ class GuidedTestRun(private val steps: List<GuidedStep>, private val mark: (Stri
         begin(step)
     }
 
+    /** The owner stopped the test: `<id>:end stopped` for the current step, then finished. */
+    fun stop() {
+        val step = current ?: return
+        mark("${step.id}:end stopped")
+        finished = true
+        askingPark = false
+    }
+
     /** About once a second with the latest speed and rpm (null when unknown). */
     fun tick(nowMs: Long, speedKmh: Double?, rpm: Double?) {
         val step = current ?: return
@@ -184,6 +198,7 @@ class GuidedTestRun(private val steps: List<GuidedStep>, private val mark: (Stri
     private fun end(step: GuidedStep) {
         val rpm = if (step.revTarget != null && rpmCount > 0) " rpm=${(rpmSum / rpmCount).roundToInt()}" else ""
         mark("${step.id}:end$rpm")
+        if (index == steps.lastIndex) completed = true
         enter(index + 1)
     }
 
