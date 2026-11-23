@@ -143,7 +143,7 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
                 if (s.chargingHandled) {
                     s to Decision.Ignore
                 } else if (t.onWifi) {
-                    s.copy(chargingHandled = true) to Decision.Ignore
+                    s to Decision.Ignore // home: not a plug-in in the car, so a later off-Wi-Fi firing may still probe
                 } else {
                     s.copy(chargingHandled = true, probing = true, lastAttemptMs = now) to
                         Decision.Probe(PROBE_WINDOW_MS, PROBE_INTERVAL_MS)

@@ -190,6 +190,15 @@ class AutoStartPolicyTest {
     fun chargingOnWifiIgnored() {
         assertEquals(Decision.Ignore, policy.on(Trigger.ChargingStarted(onWifi = true)))
         assertFalse(policy.state.probing)
+        assertFalse(policy.state.chargingHandled)
+    }
+
+    @Test
+    fun wifiThenCarPlugInProbes() {
+        assertEquals(Decision.Ignore, policy.on(Trigger.ChargingStarted(onWifi = true)))
+        now += minutes(15)
+        assertEquals(Decision.Probe(minutes(15), 20_000), policy.on(Trigger.ChargingStarted(onWifi = false)))
+        assertTrue(policy.state.chargingHandled)
     }
 
     @Test
