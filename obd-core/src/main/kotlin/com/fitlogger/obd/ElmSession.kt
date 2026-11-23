@@ -98,6 +98,23 @@ class ElmSession(
         note(Dir.TX, cmd)
         transport.write((cmd + "\r").toByteArray(Charsets.ISO_8859_1))
 
+        val (raw, gotPrompt) = readToPrompt(timeoutMs, "reply to '$cmd'")
+        if (!gotPrompt) return ElmResponse.Timeout(raw)
+        return classify(raw, normalized)
+    }
+
+    /**
+     * Sends nothing and reads whatever the adapter still sends, up to the `>` prompt or [timeoutMs]. For a module
+     * that answered NRC 0x78 (response pending): the final reply can come after the adapter's own reply window.
+     * Returns the raw text read (empty if nothing came).
+     */
+    suspend fun awaitMore(timeoutMs: Long): String = lock.withLock {
+        lastTimedOut = false // the bytes still to come are exactly what the caller wants, not a stale reply
+        readToPrompt(timeoutMs, "more of a pending reply").first
+    }
+
+    /** Reads up to the prompt or [timeoutMs]; returns the text and whether the prompt came. Marks a timeout. */
+    private suspend fun readToPrompt(timeoutMs: Long, what: String): Pair<String, Boolean> {
         val raw = StringBuilder()
         val buf = ByteArray(256)
         var closed = false
@@ -115,14 +132,14 @@ class ElmSession(
         }
         if (closed) {
             note(Dir.NOTE, "transport closed")
-            throw IOException("Transport closed while waiting for reply to '$cmd'")
+            throw IOException("Transport closed while waiting for $what")
         }
         if (done == null) {
             note(Dir.NOTE, "timeout after ${timeoutMs}ms")
             lastTimedOut = true
-            return ElmResponse.Timeout(raw.toString())
+            return raw.toString() to false
         }
-        return classify(raw.toString(), normalized)
+        return raw.toString() to true
     }
 
     private fun classify(raw: String, normalizedCmd: String): ElmResponse {

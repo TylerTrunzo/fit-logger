@@ -104,4 +104,28 @@ class ElmSessionTest {
         assertTrue("1A0 8 00 11" in heard && "3B4 8 22 33" in heard && "STOPPED" in heard, heard)
         assertEquals(3000L, testScheduler.currentTime)
     }
+
+    @Test fun guardProfileIsWiredThrough() = runTest {
+        val scanFake = FakeAdapter(mapOf("22F190" to listOf("18DAF10E0662F19041\r\r>")))
+        val r = ElmSession(scanFake, NullSink, { 0L }, GuardProfile.SCAN).command("22F190")
+        assertEquals(listOf("18DAF10E0662F19041"), (r as ElmResponse.Lines).lines)
+        assertEquals(listOf("22F190\r"), scanFake.written)
+
+        val tripFake = FakeAdapter(mapOf("22F190" to listOf("18DAF10E0662F19041\r\r>")))
+        val trip = ElmSession(tripFake, NullSink, { 0L }, GuardProfile.TRIP)
+        assertThrows<ForbiddenCommandException> { runBlocking { trip.command("22F190") } }
+        assertThrows<ForbiddenCommandException> { runBlocking { ElmSession(tripFake, NullSink, { 0L }).command("22F190") } }
+        assertEquals(emptyList<String>(), tripFake.written)
+    }
+
+    @Test fun awaitMoreReadsWithoutSending() = runTest {
+        val fake = FakeAdapter(mapOf("220005" to listOf("18DAF10E037F2278\r")))
+        val session = ElmSession(fake, NullSink, { testScheduler.currentTime }, GuardProfile.SCAN)
+        assertEquals(ElmResponse.Timeout("18DAF10E037F2278\r"), session.command("220005", 1000))
+        fake.inject("18DAF10E0462000511\r\r>")
+        assertEquals("18DAF10E0462000511\r\r>", session.awaitMore(5000))
+        assertEquals(listOf("220005\r"), fake.written)
+        // nothing more: waits the full time, returns empty
+        assertEquals("", session.awaitMore(500))
+    }
 }
