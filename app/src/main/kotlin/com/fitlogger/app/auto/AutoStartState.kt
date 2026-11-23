@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Looper
 import com.fitlogger.app.TripService
 import com.fitlogger.app.data.RoomTripStore
+import com.fitlogger.app.scan.ScanService
 import com.fitlogger.obd.record.TripEvent
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -23,7 +24,9 @@ import java.util.concurrent.Executors
  *
  * **Connected / idle.** TripService calls [onConnected] when it has a link and [onIdle] when its session ends. Because
  * a killed process never calls [onIdle], every external trigger first checks the live [TripService.status] of this
- * process: if nothing runs there, a remembered probing / connected state is stale and is cleared.
+ * process: if nothing runs there, a remembered probing / connected state is stale and is cleared. The same holds for
+ * the `scanning` flag: [com.fitlogger.app.scan.ScanService] feeds [Trigger.ScanStarted] / [Trigger.ScanEnded], and a
+ * remembered scan with no [ScanService.isRunning] in this process is ended first.
  */
 object AutoStartState {
     const val PREFS = TripService.AUTO_PREFS
@@ -56,6 +59,9 @@ object AutoStartState {
         val policy = AutoStartPolicy(System::currentTimeMillis, before)
         val external = t != Trigger.AdapterConnected && t !is Trigger.RecorderIdle
         if (external && (before.probing || before.connected) && TripService.isIdle()) policy.on(Trigger.RecorderIdle())
+        // A killed scan never calls ScanEnded: a remembered scanning state with no scan in this process is stale.
+        val scanTrigger = t == Trigger.ScanStarted || t == Trigger.ScanEnded
+        if (!scanTrigger && before.scanning && !ScanService.isRunning()) policy.on(Trigger.ScanEnded)
         val decision = policy.on(t)
         save(ctx, prefs, before, policy.state, t)
         decision

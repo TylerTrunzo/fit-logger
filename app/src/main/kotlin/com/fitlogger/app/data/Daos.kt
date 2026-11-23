@@ -210,7 +210,40 @@ interface ScanDao {
 
     @Query("SELECT * FROM scan_reply WHERE runId = :runId ORDER BY tMs, id")
     fun repliesForRun(runId: Long): List<ScanReplyEntity>
+
+    /** The newest run, or null. */
+    @Query("SELECT * FROM scan_run ORDER BY startedMs DESC, id DESC LIMIT 1")
+    fun latestRun(): ScanRunEntity?
+
+    /** Changes a run's status in place (unlike [updateRun], which replaces the row). */
+    @Query("UPDATE scan_run SET status = :status, pauseReason = :pauseReason, finishedMs = :finishedMs WHERE id = :runId")
+    fun setRunStatus(runId: Long, status: String, pauseReason: String?, finishedMs: Long?)
+
+    /** (module, request) of every stored reply of [runId]: where a resumed run continues. */
+    @Query("SELECT module, request FROM scan_reply WHERE runId = :runId")
+    fun doneRequests(runId: Long): List<ScanDone>
+
+    /** Raw replies of [runId] to [request] (e.g. discovery's `22F190`). */
+    @Query("SELECT response FROM scan_reply WHERE runId = :runId AND request = :request")
+    fun responsesTo(runId: Long, request: String): List<String>
+
+    /** Identifiers of [module]'s [outcome] replies to [service]. */
+    @Query("SELECT ident FROM scan_reply WHERE runId = :runId AND module = :module AND service = :service AND outcome = :outcome")
+    fun idents(runId: Long, module: String, service: Int, outcome: String): List<String>
+
+    /** Raw positive replies of [module] to the given services. */
+    @Query(
+        "SELECT response FROM scan_reply WHERE runId = :runId AND module = :module AND service IN (:services) " +
+            "AND outcome = 'positive'",
+    )
+    fun positiveResponses(runId: Long, module: String, services: List<Int>): List<String>
+
+    @Query("SELECT COUNT(*) FROM scan_reply WHERE runId = :runId")
+    fun replyCount(runId: Long): Int
 }
+
+/** One stored (module, request) pair of a scan. */
+data class ScanDone(val module: String, val request: String)
 
 /** One GPS reading: [tMs] and its non-null [value]. */
 data class GpsReading(val tMs: Long, val value: Double)

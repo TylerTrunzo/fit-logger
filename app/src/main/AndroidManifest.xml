@@ -45,6 +45,10 @@
             android:name=".TripService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location" />
+        <service
+            android:name=".scan.ScanService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
         <!-- Hands-free start (auto/Triggers.kt). -->
         <receiver
             android:name=".auto.ActivityTransitionReceiver"

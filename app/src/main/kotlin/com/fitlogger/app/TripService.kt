@@ -25,6 +25,7 @@ import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.TripCloser
 import com.fitlogger.app.gps.GpsSampler
+import com.fitlogger.app.scan.ScanService
 import com.fitlogger.app.warn.LiveWarnings
 import com.fitlogger.app.warn.Notifications
 import com.fitlogger.app.warn.WarningService
@@ -163,6 +164,10 @@ class TripService : Service() {
         clearPause()
         if (CaptureService.status.value.let { it != null && it !is CaptureStatus.Ended }) {
             setError("diagnostic capture is running")
+            return
+        }
+        if (ScanService.isRunning()) {
+            setError("Honda scan is running")
             return
         }
         val now = SystemClock.elapsedRealtime()

@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
+import com.fitlogger.app.scan.ScanService
 import com.fitlogger.obd.Capture
 import com.fitlogger.obd.CaptureStatus
 import com.fitlogger.obd.Dir
@@ -56,6 +57,8 @@ class CaptureService : Service() {
                 if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
                     return failStart(startId, "Bluetooth permission not granted")
                 }
+                // The scan owns the adapter while it runs (design §6: exclusive with the capture).
+                if (ScanService.isRunning()) return failStart(startId, "Honda scan is running")
                 try {
                     startForeground(
                         NOTIFICATION_ID,

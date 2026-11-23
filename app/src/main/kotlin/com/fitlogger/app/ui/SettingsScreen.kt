@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.fitlogger.app.CaptureService
 import com.fitlogger.app.TripService
+import com.fitlogger.app.scan.ScanService
 import com.fitlogger.app.weather.enqueueWeatherNow
 import com.fitlogger.app.backup.BackupManager
 import com.fitlogger.app.data.RoomTripStore
@@ -48,20 +49,32 @@ internal const val DELETE_WORD = "DELETE"
 /** True when typed text confirms deletion (exact, case-sensitive, surrounding spaces ignored). */
 internal fun deleteConfirmed(typed: String) = typed.trim() == DELETE_WORD
 
-/** Delete all data: removes `trips/transcripts/` under [filesDir] (connection transcripts, VIN included). */
+/**
+ * Delete all data: removes `trips/transcripts/` (connection transcripts) and `scans/` (Honda scan transcripts) under
+ * [filesDir]; both hold the VIN.
+ */
 internal fun deleteTranscripts(filesDir: File) {
     val dir = File(filesDir, "trips/transcripts")
     if (dir.exists() && !dir.deleteRecursively()) throw java.io.IOException("could not delete the connection transcripts")
+    val scans = File(filesDir, "scans")
+    if (scans.exists() && !scans.deleteRecursively()) throw java.io.IOException("could not delete the scan transcripts")
 }
 
 @Composable
-fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: () -> Unit, onOpenBackups: () -> Unit) {
+fun SettingsScreen(
+    resumeTick: Int,
+    onOpenSetup: () -> Unit,
+    onOpenDiagnostic: () -> Unit,
+    onOpenBackups: () -> Unit,
+    onOpenScan: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tripStatus by TripService.status.collectAsState()
     val capture by CaptureService.status.collectAsState()
+    val scanning by ScanService.running.collectAsState()
     // tripStatus is read so this recomposes when the service changes state.
-    val busy = tripStatus.let { !TripService.isIdle() } ||
+    val busy = tripStatus.let { !TripService.isIdle() } || scanning ||
         capture is CaptureStatus.Initializing || capture is CaptureStatus.Discovered || capture is CaptureStatus.Polling
 
     val btGranted = remember(resumeTick) { hasPermission(context, Manifest.permission.BLUETOOTH_CONNECT) }
@@ -97,7 +110,7 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
                     enabled = !busy,
                     onSelect = { adapter = it; Prefs.adapter(context).edit().putString(Prefs.KEY_ADAPTER, it).apply() },
                 )
-                if (busy) Text("Stop logging before changing the adapter.", style = MaterialTheme.typography.bodyMedium)
+                if (busy) Text("Stop logging or the Honda scan before changing the adapter.", style = MaterialTheme.typography.bodyMedium)
             }
         }
 
@@ -150,6 +163,7 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
         HorizontalDivider()
         Button(onClick = onOpenBackups, modifier = Modifier.fillMaxWidth()) { Text("Backups") }
         Button(onClick = onOpenSetup, modifier = Modifier.fillMaxWidth()) { Text("Setup and permissions") }
+        OutlinedButton(onClick = onOpenScan, modifier = Modifier.fillMaxWidth()) { Text("Honda scan") }
         OutlinedButton(onClick = onOpenDiagnostic, modifier = Modifier.fillMaxWidth()) { Text("Diagnostic capture") }
 
         HorizontalDivider()
@@ -175,7 +189,7 @@ fun SettingsScreen(resumeTick: Int, onOpenSetup: () -> Unit, onOpenDiagnostic: (
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 if (busy) {
-                    message = "Stop logging first"
+                    message = "Stop logging or the Honda scan first"
                     return@Button
                 }
                 deleting = true
