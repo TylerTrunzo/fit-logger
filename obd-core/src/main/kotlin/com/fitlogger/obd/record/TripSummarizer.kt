@@ -84,7 +84,8 @@ object TripSummarizer {
         "running_voltage_min" to "V; minimum adapter_voltage while running (latest rpm > 500, ≤ 5 s old)",
         "running_samples_below_11v" to "count; adapter_voltage samples < 11 V while running; null if none while running",
         "running_s" to "s; sum of rpm intervals (≤ 5 s) starting with rpm > 500",
-        "warm_s" to "s; sum of rpm intervals (≤ 5 s) starting while warm (coolant ≥ 70 °C and rpm > 500, both ≤ 10 s old)",
+        "warm_s" to "s; sum of rpm intervals (≤ 5 s) starting while warm (coolant ≥ 70 °C and rpm > 500, both ≤ 10 s old); only intervals with a coolant_1 ≤ 10 s old " +
+            "count as evaluable, null if none",
         "running_module_voltage_max" to "V; maximum of module_voltage samples taken while running (latest rpm > 500, ≤ 5 s old)",
         "moving_above_80_s" to "s; sum of speed intervals (≤ 5 s) starting with speed > 80 km/h",
         "fuel_level_start" to "%; first fuel_level sample",
@@ -181,6 +182,7 @@ object TripSummarizer {
         var longestGapMs: Long? = null
         var engineStarted = false
         var prevRpmWarm = false
+        var prevRpmWarmKnown = false
         var runningMs: Long? = null
         var warmMs: Long? = null
 
@@ -300,12 +302,13 @@ object TripSummarizer {
                 if (dt <= GAP_MS) {
                     engineOnMs = (engineOnMs ?: 0L) + if (prevRpmV > 0.0) dt else 0L
                     runningMs = (runningMs ?: 0L) + if (prevRpmV > 500.0) dt else 0L
-                    warmMs = (warmMs ?: 0L) + if (prevRpmWarm) dt else 0L
+                    if (prevRpmWarmKnown) warmMs = (warmMs ?: 0L) + if (prevRpmWarm) dt else 0L
                 }
             }
             prevRpmT = t
             prevRpmV = v
             prevRpmWarm = warm(t)
+            prevRpmWarmKnown = latest("coolant_1", t, WARM_AGE_MS) != null
         }
 
         private fun maf(t: Long, v: Double) {

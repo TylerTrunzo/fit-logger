@@ -377,6 +377,15 @@ class TripSummarizerTest {
         assertEquals(12.0, summarize(s).numbers["moving_above_80_s"]!!, 1e-9)
     }
 
+    @Test fun warmSecondsNullWithoutCoolantAndRunningNullWithoutRpm() {
+        val rpmOnly = summarize(build { steps(0.0, 10.0, 1.0).forEach { at(it, "rpm", 800.0) } }).numbers
+        assertNull(rpmOnly["warm_s"])
+        assertEquals(10.0, rpmOnly["running_s"]!!, 1e-9)
+        val coolantOnly = summarize(build { steps(0.0, 10.0, 1.0).forEach { at(it, "coolant_1", 80.0) } }).numbers
+        assertNull(coolantOnly["running_s"])
+        assertNull(coolantOnly["warm_s"])
+    }
+
     @Test fun newKeysNullWithoutInput() {
         val s = build { steps(0.0, 10.0).forEach { at(it, "coolant_1", 80.0) } }
         val n = summarize(s).numbers
