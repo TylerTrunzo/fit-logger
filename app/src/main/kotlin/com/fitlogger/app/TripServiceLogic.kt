@@ -79,3 +79,7 @@ internal fun foregroundMasksToTry(current: Int?, fineLocationGranted: Boolean, b
     fineLocationGranted -> listOf(bt or location, bt)
     else -> listOf(bt)
 }
+
+/** `ACTION_STOP` with `EXTRA_ONLY_IF_WAITING`: ends the post-trip watch only, never a recording or an open trip. */
+internal fun shouldStopForWatchEnd(recorder: RecorderStatus?, openTrip: Boolean): Boolean =
+    recorder is RecorderStatus.Waiting && !openTrip
