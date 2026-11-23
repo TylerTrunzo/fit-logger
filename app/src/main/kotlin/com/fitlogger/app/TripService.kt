@@ -144,7 +144,7 @@ class TripService : Service() {
             ACTION_PROBE -> if (foreground) {
                 start(intent.getLongExtra(EXTRA_WINDOW_MS, 0), intent.getLongExtra(EXTRA_INTERVAL_MS, DEFAULT_INTERVAL_MS))
             }
-            ACTION_START_NOW -> if (foreground) start(MANUAL_WINDOW_MS, MANUAL_INTERVAL_MS, kick = true)
+            ACTION_START_NOW -> if (foreground) start(MANUAL_WINDOW_MS, MANUAL_INTERVAL_MS, manual = true)
             ACTION_PAUSE -> pause()
             ACTION_RESUME -> resume()
             ACTION_STOP -> stop(
@@ -161,7 +161,8 @@ class TripService : Service() {
 
     // ---- commands (main thread) ----
 
-    private fun start(windowMs: Long, intervalMs: Long, kick: Boolean = false) {
+    /** [manual]: a manual Start, which attempts at once and begins a fresh fast phase in a running probe window. */
+    private fun start(windowMs: Long, intervalMs: Long, manual: Boolean = false) {
         // A damaged database (or a restore swap) refuses every use in this process: no session, no crash, no restart.
         FitDatabase.unusableReason()?.let { refuseUnusableDatabase(it); return }
         clearPause()
@@ -177,8 +178,8 @@ class TripService : Service() {
         val current = session
         if (current != null && !current.cancelling && !current.done) {
             when (current.phase) {
-                Phase.PROBING -> if (current.window.extend(now, windowMs, intervalMs)) {
-                    if (kick) current.kick.trySend(Unit)
+                Phase.PROBING -> if (current.window.extend(now, windowMs, intervalMs, restartFastPhase = manual)) {
+                    if (manual) current.kick.trySend(Unit)
                     return
                 }
                 // Connected (or reconnecting): already doing what a start asks for.
@@ -189,7 +190,7 @@ class TripService : Service() {
         val run = currentRun.incrementAndGet()
         val s = Session(run, ProbeWindow(now, windowMs, intervalMs))
         session = s
-        _status.update { it.copy(recorder = null, probing = true, lastError = null) }
+        _status.update { it.copy(recorder = null, probing = true, lastError = null, attempt = 0, attemptError = null) }
         notifyState()
         val previous = lastJob
         s.job = scope.launch { runSession(s, previous) }
@@ -312,7 +313,7 @@ class TripService : Service() {
                 sink.event(TripEvent(lossMs, LINK_LOST, "retrying for ${RECONNECT_WINDOW_MS / 1000} s"))
                 s.phase = Phase.RECONNECTING
                 publish(s.run) { it.copy(probing = true) }
-                t = reconnect(device) ?: run {
+                t = reconnect(s, device) ?: run {
                     val endMs = tripId?.let { store.lastSampleMs(it) } ?: lossMs
                     sink.tripEnded(endMs, LINK_LOST, carriedStats)
                     null
@@ -421,45 +422,78 @@ class TripService : Service() {
         }
     }
 
-    private suspend fun probe(s: Session, device: BluetoothDevice): BluetoothSppTransport? {
-        var lastStart: Long? = null
+    /** Looks for the adapter within the session's probe window (a manual Start kicks an attempt at once). */
+    private suspend fun probe(s: Session, device: BluetoothDevice): BluetoothSppTransport? =
+        attempts(s, device, s.window, firstNow = true, kick = s.kick)
+
+    /** After a link loss: an attempt 1 s after the previous one ended, for 30 s. */
+    private suspend fun reconnect(s: Session, device: BluetoothDevice): BluetoothSppTransport? {
+        val window = ProbeWindow(SystemClock.elapsedRealtime(), RECONNECT_WINDOW_MS, RECONNECT_INTERVAL_MS)
+        return attempts(s, device, window, firstNow = false, kick = null)
+    }
+
+    /**
+     * Connection attempts as [window] schedules them, one at a time (an attempt can take seconds: the next one waits
+     * for it to end), until one connects (returned) or the window closes (null). Publishes the attempt count of this
+     * window and the reason the last one failed. [firstNow]: the first attempt starts at once, else after one gap.
+     */
+    private suspend fun attempts(
+        s: Session,
+        device: BluetoothDevice,
+        window: ProbeWindow,
+        firstNow: Boolean,
+        kick: Channel<Unit>?,
+    ): BluetoothSppTransport? {
+        publish(s.run) { it.copy(attempt = 0, attemptError = null) }
+        var lastEnd: Long? = if (firstNow) null else SystemClock.elapsedRealtime()
+        var n = 0
         while (true) {
-            if (lastStart != null) {
-                val wait = s.window.nextDelay(SystemClock.elapsedRealtime(), lastStart) ?: return null
-                if (wait > 0) withTimeoutOrNull(wait) { s.kick.receive() }
+            if (lastEnd != null) {
+                val wait = window.nextDelay(SystemClock.elapsedRealtime(), lastEnd) ?: return null
+                if (wait > 0) {
+                    if (kick != null) withTimeoutOrNull(wait) { kick.receive() } else delay(wait)
+                }
             }
-            lastStart = SystemClock.elapsedRealtime()
-            tryConnect(device)?.let { return it }
+            n++
+            publish(s.run) { it.copy(attempt = n) }
+            val result = tryConnect(device)
+            lastEnd = SystemClock.elapsedRealtime()
+            publish(s.run) { it.copy(attemptError = result.exceptionOrNull()?.let(::attemptFailureReason)) }
+            result.getOrNull()?.let { return it }
         }
     }
 
-    /** After a link loss: an attempt every 5 s for 30 s. */
-    private suspend fun reconnect(device: BluetoothDevice): BluetoothSppTransport? {
-        val start = SystemClock.elapsedRealtime()
-        val window = ProbeWindow(start, RECONNECT_WINDOW_MS, RECONNECT_INTERVAL_MS)
-        var lastStart = start
-        while (true) {
-            val wait = window.nextDelay(SystemClock.elapsedRealtime(), lastStart) ?: return null
-            delay(wait)
-            lastStart = SystemClock.elapsedRealtime()
-            tryConnect(device)?.let { return it }
-        }
-    }
-
-    private suspend fun tryConnect(device: BluetoothDevice): BluetoothSppTransport? {
+    /**
+     * One attempt: a single round over the socket methods, the one that last connected first. Remembers the method
+     * that connected. Failure carries the IOException / SecurityException; cancellation is rethrown.
+     */
+    private suspend fun tryConnect(device: BluetoothDevice): Result<BluetoothSppTransport> {
         val t = BluetoothSppTransport(device, applicationContext)
         return try {
-            t.connect(rounds = 1)
-            t
+            t.connect(rounds = 1, preferred = lastSocketMethod())
+            t.connectedMethod?.let { rememberSocketMethod(it) }
+            Result.success(t)
         } catch (e: CancellationException) {
             t.close()
             throw e
         } catch (e: IOException) {
             t.close()
-            null
+            Result.failure(e)
         } catch (e: SecurityException) {
             t.close()
-            null
+            Result.failure(e)
+        }
+    }
+
+    private fun lastSocketMethod(): SocketMethod? {
+        val name = Prefs.adapter(this).getString(Prefs.KEY_LAST_SOCKET_METHOD, null) ?: return null
+        return SocketMethod.entries.firstOrNull { it.name == name }
+    }
+
+    private fun rememberSocketMethod(m: SocketMethod) {
+        val prefs = Prefs.adapter(this)
+        if (prefs.getString(Prefs.KEY_LAST_SOCKET_METHOD, null) != m.name) {
+            prefs.edit().putString(Prefs.KEY_LAST_SOCKET_METHOD, m.name).apply()
         }
     }
 
@@ -678,9 +712,12 @@ class TripService : Service() {
     }
 
     companion object {
-        /** Extras [EXTRA_WINDOW_MS], [EXTRA_INTERVAL_MS]: attempt every interval until connected or the window passes. */
+        /**
+         * Extras [EXTRA_WINDOW_MS], [EXTRA_INTERVAL_MS]: attempt until connected or the window passes, 1 s after the
+         * previous attempt for the window's first 3 min ([FAST_PHASE_MS]), then at the interval. Window 0 = one attempt.
+         */
         const val ACTION_PROBE = "com.fitlogger.app.action.PROBE"
-        /** Manual start: connect now, probing for 10 min at 20 s. */
+        /** Manual start: connect now, probing for 10 min (every 1 s for the first 3 min, then at 20 s). */
         const val ACTION_START_NOW = "com.fitlogger.app.action.START_NOW"
         const val ACTION_PAUSE = "com.fitlogger.app.action.PAUSE"
         const val ACTION_RESUME = "com.fitlogger.app.action.RESUME"
@@ -713,7 +750,7 @@ class TripService : Service() {
         private const val MANUAL_INTERVAL_MS = 20_000L
         private const val DEFAULT_INTERVAL_MS = 20_000L
         private const val RECONNECT_WINDOW_MS = 30_000L
-        private const val RECONNECT_INTERVAL_MS = 5_000L
+        private const val RECONNECT_INTERVAL_MS = 1_000L
         private const val FLUSH_TICK_MS = 500L
         private const val NOTIFY_MIN_GAP_MS = 5_000L
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 60 * 1000L

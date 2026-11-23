@@ -10,6 +10,11 @@ object Prefs {
     /** Adapter choice: the same file and key the Phase 0 screen and [TripService] already use. */
     const val ADAPTER_FILE = TripService.ADAPTER_PREFS
     const val KEY_ADAPTER = TripService.PREF_DEVICE
+    /**
+     * String, in [ADAPTER_FILE]: name of the [com.fitlogger.app.SocketMethod] that last connected (tried first; only
+     * the order changes, so a stale value after choosing another adapter costs at most one extra socket).
+     */
+    const val KEY_LAST_SOCKET_METHOD = "last_socket_method"
 
     /** Car Bluetooth device: written here, read by the auto-start receivers. Empty or missing = off. */
     const val CAR_FILE = AutoStartState.PREFS
