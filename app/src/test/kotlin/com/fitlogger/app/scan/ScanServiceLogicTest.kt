@@ -44,24 +44,30 @@ class ScanServiceLogicTest {
     }
 
     @Test
-    fun captureOrConnectedLoggingRefusesTheScan() {
+    fun captureRunningRefusesScan() {
         assertTrue(ScanServiceLogic.tripConflict(ServiceState(), captureRunning = true) is TripConflict.Refuse)
+        assertTrue(
+            ScanServiceLogic.tripConflict(ServiceState(probing = true), captureRunning = true) is TripConflict.Refuse,
+            "the capture refuses even when trip logging would be stopped",
+        )
+    }
+
+    @Test
+    fun tripRecordingIsStoppedBeforeScan() {
         listOf(
-            RecorderStatus.Connecting,
-            RecorderStatus.Waiting(0),
-            RecorderStatus.Recording(0, 1.0, emptyMap(), emptyList()),
+            ServiceState(recorder = RecorderStatus.Recording(0, 1.0, emptyMap(), emptyList())),
+            ServiceState(recorder = RecorderStatus.Waiting(0)),
+            ServiceState(recorder = RecorderStatus.Connecting),
+            ServiceState(probing = true),
+            // Reconnecting after a link loss: probing again with the last connection ended.
+            ServiceState(probing = true, recorder = RecorderStatus.Ended("link_lost")),
         ).forEach {
-            assertTrue(ScanServiceLogic.tripConflict(ServiceState(recorder = it), captureRunning = false) is TripConflict.Refuse, "$it")
+            assertEquals(TripConflict.StopTrip, ScanServiceLogic.tripConflict(it, captureRunning = false), "$it")
         }
     }
 
     @Test
-    fun probingIsStoppedFirstAndIdleIsFree() {
-        assertEquals(TripConflict.StopProbe, ScanServiceLogic.tripConflict(ServiceState(probing = true), captureRunning = false))
-        assertEquals(
-            TripConflict.StopProbe,
-            ScanServiceLogic.tripConflict(ServiceState(probing = true, recorder = RecorderStatus.Ended("stopped")), captureRunning = false),
-        )
+    fun idleTripLoggingIsFree() {
         assertEquals(TripConflict.Free, ScanServiceLogic.tripConflict(ServiceState(), captureRunning = false))
         assertEquals(TripConflict.Free, ScanServiceLogic.tripConflict(ServiceState(recorder = RecorderStatus.Ended("stopped")), captureRunning = false))
     }

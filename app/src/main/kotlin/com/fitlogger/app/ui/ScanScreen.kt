@@ -76,8 +76,8 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
                 "and resume it later, also after the phone restarts.",
         )
         Text(
-            "Trip logging is paused while the scan runs. If the car moves the scan pauses and trip logging starts; " +
-                "if the engine stops the scan pauses too.",
+            "Trip logging is paused while the scan runs: starting the scan ends any trip being recorded. If the car " +
+                "moves the scan pauses and trip logging starts; if the engine stops the scan pauses too.",
         )
 
         val run = info?.run

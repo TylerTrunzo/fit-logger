@@ -54,8 +54,8 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Foreground service that runs the Honda scan ([ScanRunner]) against the chosen adapter and stores it through
  * [RoomScanSink]. It owns the Bluetooth link while it runs and is exclusive with trip logging and the diagnostic
- * capture: it refuses to start while either has the adapter (a TripService that is only probing is stopped first),
- * and while it runs [isRunning] makes TripService refuse to start and the auto-start policy is told [Trigger.ScanStarted].
+ * capture: a running capture refuses it, and a TripService session (probing, waiting or recording) is stopped first;
+ * while it runs [isRunning] makes TripService refuse to start and the auto-start policy is told [Trigger.ScanStarted].
  *
  * Every end (finished, paused, stopped, failed) writes `scan_stopped`, sets the run's status, tells the policy
  * [Trigger.ScanEnded] and releases the link and the wake lock. A pause because the car moved also starts TripService,
@@ -214,21 +214,18 @@ class ScanService : Service() {
         }
     }
 
-    /** Null when the adapter is free (a TripService probe is stopped first), otherwise why the scan cannot start. */
+    /** Null when the adapter is free (a TripService session is stopped first), otherwise why the scan cannot start. */
     private suspend fun checkAdapterFree(): String? {
         FitDatabase.unusableReason()?.let { return "The database cannot be used: $it" }
         val capture = CaptureService.status.value.let { it != null && it !is CaptureStatus.Ended }
         return when (val c = ScanServiceLogic.tripConflict(TripService.status.value, capture)) {
             is TripConflict.Refuse -> c.reason
             TripConflict.Free -> null
-            TripConflict.StopProbe -> {
-                startService(
-                    Intent(this, TripService::class.java)
-                        .setAction(TripService.ACTION_STOP)
-                        .putExtra(TripService.EXTRA_ONLY_IF_PROBING, true),
-                )
+            TripConflict.StopTrip -> {
+                // Ends the whole session; an open trip closes as `stopped`. It cannot restart: isRunning is set.
+                startService(Intent(this, TripService::class.java).setAction(TripService.ACTION_STOP))
                 var waited = 0L
-                while (!TripService.isIdle() && waited < PROBE_STOP_WAIT_MS) {
+                while (!TripService.isIdle() && waited < TRIP_STOP_WAIT_MS) {
                     delay(POLL_MS)
                     waited += POLL_MS
                 }
@@ -388,7 +385,7 @@ class ScanService : Service() {
         private const val CHANNEL_ID = "scan"
         private const val NOTIFICATION_ID = 3
         private const val WAKE_LOCK_TIMEOUT_MS = 3 * 60 * 60 * 1000L
-        private const val PROBE_STOP_WAIT_MS = 20_000L
+        private const val TRIP_STOP_WAIT_MS = 30_000L
         private const val POLL_MS = 250L
 
         private val nextRun = AtomicLong(0)

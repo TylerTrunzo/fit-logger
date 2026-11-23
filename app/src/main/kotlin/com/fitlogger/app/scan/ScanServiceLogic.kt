@@ -24,8 +24,8 @@ data class RunEnd(val status: String, val pauseReason: String?, val eventDetail:
 sealed interface TripConflict {
     data object Free : TripConflict
 
-    /** TripService is only looking for the adapter: stop that probe, then scan. */
-    data object StopProbe : TripConflict
+    /** TripService has a session (probing, waiting for the engine or recording): stop it, then scan. */
+    data object StopTrip : TripConflict
 
     data class Refuse(val reason: String) : TripConflict
 }
@@ -55,14 +55,13 @@ object ScanServiceLogic {
     }
 
     /**
-     * A diagnostic capture, or TripService with a link to the adapter (connecting, waiting for the engine, recording),
-     * refuses the scan; TripService that is only probing is stopped first.
+     * Only a diagnostic capture refuses the scan. A TripService session of any kind (probing, waiting for the engine,
+     * recording) is stopped first: the scan pauses trip logging while it runs (design §6), an open trip closes as
+     * `stopped` and the `scan_started` event explains the gap.
      */
     fun tripConflict(trip: ServiceState, captureRunning: Boolean): TripConflict = when {
         captureRunning -> TripConflict.Refuse("Diagnostic capture is running. Stop it first.")
-        trip.recorder.let { it != null && it !is RecorderStatus.Ended } ->
-            TripConflict.Refuse("Trip logging is connected to the adapter. Pause logging first (Live screen or notification).")
-        trip.probing -> TripConflict.StopProbe
+        trip.probing || trip.recorder.let { it != null && it !is RecorderStatus.Ended } -> TripConflict.StopTrip
         else -> TripConflict.Free
     }
 
