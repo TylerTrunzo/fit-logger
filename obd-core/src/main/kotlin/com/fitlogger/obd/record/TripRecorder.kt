@@ -48,7 +48,7 @@ object TripRecorder {
             flow { r.run(this) }.catch { e ->
                 if (e !is IOException) throw e
                 r.flushSamples()
-                emit(RecorderStatus.Ended("link_lost", r.stats()))
+                emit(RecorderStatus.Ended("link_lost", r.stats(), r.tripsThisConnection))
             },
         )
     }
@@ -87,6 +87,10 @@ internal class Recorder(
     private val buffer = ArrayList<Sample>()
     private var lastFlushAt = start
     private var lastVoltageAt: Long? = null
+
+    /** Trips recorded (started or continued) on this connection; once above 0 the engine watch runs [RecorderConfig.afterTripWatchMs]. */
+    var tripsThisConnection = 0
+        private set
 
     // Per-trip state.
     private val stats = LinkedHashMap<Pair<Int, Int>, Stat>()
@@ -145,14 +149,15 @@ internal class Recorder(
         var idleSince = connectedAt
         while (true) {
             out.emit(RecorderStatus.Waiting(idleSince))
-            if (!waitForEngine(engineEcu, idleSince)) {
+            val idleLimitMs = if (tripsThisConnection > 0) cfg.afterTripWatchMs else cfg.idleDisconnectMs
+            if (!waitForEngine(engineEcu, idleSince, idleLimitMs)) {
                 if (sink.openTripStartMs() != null) {
                     // A trip continued after a link loss whose engine never came back; nothing was logged in this connection.
                     endTrip(report, connectedAt, "engine_off")
                 }
                 event("idle_disconnect", "engine off for ${(clock() - idleSince) / 1000} s")
                 flushSamples()
-                out.emit(RecorderStatus.Ended("idle_disconnect"))
+                out.emit(RecorderStatus.Ended("idle_disconnect", tripsThisConnection = tripsThisConnection))
                 return
             }
             recordTrip(out, report)
@@ -210,10 +215,10 @@ internal class Recorder(
         if (v != null) addValue(clock(), "ADAPTER", "adapter_voltage", v)
     }
 
-    /** Polls RPM until it is above 0 (true) or the engine has been off for the idle limit since [idleSince] (false). */
-    private suspend fun waitForEngine(ecu: EcuInfo, idleSince: Long): Boolean {
+    /** Polls RPM until it is above 0 (true) or the engine has been off for [idleLimitMs] since [idleSince] (false). */
+    private suspend fun waitForEngine(ecu: EcuInfo, idleSince: Long, idleLimitMs: Long): Boolean {
         while (true) {
-            if (clock() - idleSince >= cfg.idleDisconnectMs) return false
+            if (clock() - idleSince >= idleLimitMs) return false
             maybeVoltage()
             flushSamples()
             val p = request(ecu, "010C")
@@ -228,6 +233,7 @@ internal class Recorder(
     }
 
     private suspend fun recordTrip(out: FlowCollector<RecorderStatus>, report: DiscoveryReport) {
+        tripsThisConnection++
         val now = clock()
         val open = sink.openTripStartMs()
         val startedMs = open ?: now

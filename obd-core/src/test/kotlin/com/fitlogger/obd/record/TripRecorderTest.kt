@@ -221,16 +221,55 @@ class TripRecorderTest {
         assertTrue(end.tMs < 50_000, "ended at ${end.tMs}")
     }
 
-    @Test fun disconnectsAfter3MinEngineOff() = runTest {
+    @Test fun afterTripWaitsTwentyMinutes() = runTest {
         val sink = FakeRecordSink()
         val statuses = record(car(rpm = { t -> if (t < 10_000) 800 else 0 }), sink)
-        assertEquals(RecorderStatus.Ended("idle_disconnect"), statuses.last())
+        val ended = statuses.last() as RecorderStatus.Ended
+        assertEquals("idle_disconnect", ended.reason)
+        assertEquals(1, ended.tripsThisConnection)
         val end = sink.ends.single()
         assertEquals("engine_off", end.reason)
         val idle = sink.events.single { it.type == "idle_disconnect" }
-        assertTrue(idle.tMs >= end.tMs + 180_000, "idle at ${idle.tMs}, end at ${end.tMs}")
-        assertTrue(testScheduler.currentTime >= end.tMs + 180_000)
-        assertTrue(testScheduler.currentTime < end.tMs + 190_000)
+        val watchMs = 20 * 60_000L
+        assertTrue(idle.tMs >= end.tMs + watchMs, "idle at ${idle.tMs}, end at ${end.tMs}")
+        assertTrue(idle.tMs <= end.tMs + watchMs + 2 * RecorderConfig().waitPollMs, "idle at ${idle.tMs}, end at ${end.tMs}")
+    }
+
+    @Test fun restartWithinWatchStartsNewTrip() = runTest {
+        val sink = FakeRecordSink()
+        // Trip 1 until 10 s, off; engine back at 12 min after the first trip ended; second trip runs 60 s then off.
+        val restartAt = 12 * 60_000L
+        val statuses = record(
+            car(rpm = { t -> if (t < 10_000 || t in restartAt..(restartAt + 60_000)) 800 else 0 }),
+            sink,
+        )
+        assertEquals(2, sink.starts.size, "two trips: ${sink.starts}")
+        assertTrue(sink.starts[1] >= restartAt)
+        assertEquals(2, sink.events.count { it.type == "trip_start" })
+        val ended = statuses.last() as RecorderStatus.Ended
+        assertEquals("idle_disconnect", ended.reason)
+        assertEquals(2, ended.tripsThisConnection)
+    }
+
+    @Test fun noTripKeepsThreeMinutes() = runTest {
+        val sink = FakeRecordSink()
+        val statuses = record(car(rpm = { 0 }), sink)
+        val ended = statuses.last() as RecorderStatus.Ended
+        assertEquals("idle_disconnect", ended.reason)
+        assertEquals(0, ended.tripsThisConnection)
+        assertTrue(testScheduler.currentTime >= 180_000)
+        assertTrue(testScheduler.currentTime < 190_000)
+    }
+
+    @Test fun reconnectedOpenTripWithoutEngineKeepsThreeMinutes() = runTest {
+        val sink = FakeRecordSink(open = 0L)
+        val statuses = record(car(rpm = { 0 }), sink)
+        val ended = statuses.last() as RecorderStatus.Ended
+        assertEquals("idle_disconnect", ended.reason)
+        assertEquals(0, ended.tripsThisConnection)
+        assertEquals("engine_off", sink.ends.single().reason)
+        assertTrue(testScheduler.currentTime >= 180_000)
+        assertTrue(testScheduler.currentTime < 190_000)
     }
 
     @Test fun engineNeverStartsDisconnects() = runTest {
