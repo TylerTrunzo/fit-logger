@@ -65,7 +65,8 @@ import java.util.concurrent.atomic.AtomicLong
  * Every end (finished, paused, stopped, failed) writes `scan_stopped`, sets the run's status, tells the policy
  * [Trigger.ScanEnded] and releases the link and the wake lock. A pause because the car moved also starts TripService,
  * so the drive is recorded; any other end but `engine_off` asks TripService for a normal probe
- * ([ScanServiceLogic.afterEnd]), so a running engine is logged. A refused start is recorded like other refused starts.
+ * ([ScanServiceLogic.afterEnd]), so a running engine is logged. A refused start is recorded like other refused starts;
+ * one refused after it had already stopped trip logging asks for that probe too, so logging does not stay stopped.
  * Commands arrive on the main thread; all database and Bluetooth work runs on [Dispatchers.IO].
  */
 class ScanService : Service() {
@@ -158,11 +159,12 @@ class ScanService : Service() {
         var transport: BluetoothSppTransport? = null
         var transcript: JsonlTranscriptSink? = null
         var started = false
+        var stoppedTrip = false
         try {
             // A stopped run may still be unwinding (BluetoothSocket.connect is not cancellable); never overlap it.
             previous?.join()
             publish(run, null, kind)
-            checkAdapterFree()?.let { setError(run, it); return }
+            checkAdapterFree { stoppedTrip = true }?.let { setError(run, it); return }
             val (address, why) = adapterAddressOrRefusal()
             if (address == null) {
                 setError(run, why ?: "No adapter selected.")
@@ -194,18 +196,20 @@ class ScanService : Service() {
             transcript?.let { note(it, "error: $error") }
             setError(run, "Scan ended: $error")
         } finally {
-            withContext(NonCancellable) { finish(run, kind, started, dao, runId, last, error, transport, transcript) }
+            withContext(NonCancellable) { finish(run, kind, started, stoppedTrip, dao, runId, last, error, transport, transcript) }
         }
     }
 
     /**
      * Records how the run ended, releases everything and hands the car back to trip logging: a start for a moving car,
-     * a probe for any other end but `engine_off`. [started] is true once the policy was told [Trigger.ScanStarted].
+     * a probe for any other end but `engine_off`. [started] is true once the policy was told [Trigger.ScanStarted];
+     * [stoppedTrip] once this run stopped trip logging (a refusal after that probes too, so logging resumes).
      */
     private fun finish(
         run: Long,
         kind: ScanKind,
         started: Boolean,
+        stoppedTrip: Boolean,
         dao: ScanDao?,
         runId: Long?,
         last: ScanStatus?,
@@ -227,7 +231,7 @@ class ScanService : Service() {
         releaseWakeLock()
         if (current) _running.value = false
         // Clears the scanning flag, the quiet hour and the back-off; for a probe it starts TripService (or records why not).
-        runCatching { handleTrigger(applicationContext, ScanServiceLogic.scanEndedTrigger(started, current, last)) }
+        runCatching { handleTrigger(applicationContext, ScanServiceLogic.scanEndedTrigger(started, current, last, stoppedTrip)) }
             .onFailure { Log.w(TAG, "could not hand the end of the scan to the auto-start policy", it) }
         if (current && ScanServiceLogic.afterEnd(last) == ScanAction.ReleaseAndStartTrip) startTrip()
         if (current) {
@@ -236,8 +240,11 @@ class ScanService : Service() {
         }
     }
 
-    /** Null when the adapter is free (a TripService session is stopped first), otherwise why the scan cannot start. */
-    private suspend fun checkAdapterFree(): String? {
+    /**
+     * Null when the adapter is free (a TripService session is stopped first, after calling [onStoppingTrip]),
+     * otherwise why the scan cannot start.
+     */
+    private suspend fun checkAdapterFree(onStoppingTrip: () -> Unit): String? {
         FitDatabase.unusableReason()?.let { return "The database cannot be used: $it" }
         val capture = CaptureService.status.value.let { it != null && it !is CaptureStatus.Ended }
         return when (val c = ScanServiceLogic.tripConflict(TripService.status.value, capture)) {
@@ -245,6 +252,7 @@ class ScanService : Service() {
             TripConflict.Free -> null
             TripConflict.StopTrip -> {
                 // Ends the whole session; an open trip closes as `stopped`. It cannot restart: isRunning is set.
+                onStoppingTrip()
                 startService(Intent(this, TripService::class.java).setAction(TripService.ACTION_STOP))
                 var waited = 0L
                 while (!TripService.isIdle() && waited < TRIP_STOP_WAIT_MS) {

@@ -63,11 +63,14 @@ object ScanServiceLogic {
         last?.let(::onStatus)?.takeUnless { it == ScanAction.Continue } ?: ScanAction.ReleaseAndProbe
 
     /**
-     * The policy trigger for the end of a run. It asks for a probe only when the scan really ran ([started]: it had
-     * told the policy [Trigger.ScanStarted]), this run is still the [current] one, and [afterEnd] says probe.
+     * The policy trigger for the end of a run, which must still be the [current] one to ask for a probe. A scan that
+     * really ran ([started]: it had told the policy [Trigger.ScanStarted]) probes when [afterEnd] says so; a scan
+     * refused before it ran probes only when it had already stopped trip logging ([stoppedTrip]), so logging resumes.
      */
-    fun scanEndedTrigger(started: Boolean, current: Boolean, last: ScanStatus?): Trigger =
-        Trigger.ScanEnded(probe = started && current && afterEnd(last) == ScanAction.ReleaseAndProbe)
+    fun scanEndedTrigger(started: Boolean, current: Boolean, last: ScanStatus?, stoppedTrip: Boolean = false): Trigger =
+        Trigger.ScanEnded(
+            probe = current && if (started) afterEnd(last) == ScanAction.ReleaseAndProbe else stoppedTrip,
+        )
 
     /** Why a run paused, as the scan screen and the notification show it. */
     fun pauseText(reason: String): String = when (reason) {

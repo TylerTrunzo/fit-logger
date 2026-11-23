@@ -98,6 +98,8 @@ class TripService : Service() {
         @Volatile var tripOpen = false
         /** Writes a `learning_marker` on the open trip (false when none is open); set while the session's sink lives. */
         @Volatile var marker: ((String) -> Boolean)? = null
+        /** The post-trip-watch stop and a trip start: whichever comes first wins (never a trip opened and closed at once). */
+        val watchEnd = WatchEndGate()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -261,7 +263,8 @@ class TripService : Service() {
     private fun stop(onlyIfProbing: Boolean, onlyIfWaiting: Boolean) {
         val s = session ?: return
         if (onlyIfProbing && s.phase != Phase.PROBING) return
-        if (onlyIfWaiting && !shouldStopForWatchEnd(_status.value.recorder, s.tripOpen)) return
+        // The recorder (on IO) may be opening a trip right now: the gate lets only one of the two happen.
+        if (onlyIfWaiting && !(shouldStopForWatchEnd(_status.value.recorder, s.tripOpen) && s.watchEnd.tryEndWatch())) return
         if (s.endReason == null) s.endReason = STOPPED
         s.cancelling = true
         s.job.cancel()
@@ -715,12 +718,14 @@ class TripService : Service() {
 
     /**
      * The recorder ends a trip as `stopped` when it is cancelled; for a pause that becomes `paused`, preceded by the
-     * `paused` event (so the event belongs to the trip).
+     * `paused` event (so the event belongs to the trip). A trip start that lost to the watch-end stop
+     * ([WatchEndGate]) opens nothing: it cancels the recorder, and the session ends as the watch-end asked.
      */
     private class ServiceSink(private val inner: RoomRecordSink, private val s: Session) : RecordSink by inner {
         private var pausedLogged = false
 
         override fun tripStarted(tMs: Long, report: DiscoveryReport) {
+            if (!s.watchEnd.tryStartTrip()) throw CancellationException("post-trip watch ended before the trip started")
             s.tripOpen = true
             s.hadTrip = true
             inner.tripStarted(tMs, report)
@@ -730,7 +735,11 @@ class TripService : Service() {
             s.tripOpen = false
             val r = if (reason == STOPPED) s.endReason ?: reason else reason
             if (r == PAUSED) logPaused(tMs)
-            inner.tripEnded(tMs, r, stats)
+            try {
+                inner.tripEnded(tMs, r, stats)
+            } finally {
+                s.watchEnd.tripEnded() // closed: the watch that follows may be ended again
+            }
         }
 
         @Synchronized

@@ -120,6 +120,39 @@ internal fun foregroundMasksToTry(current: Int?, fineLocationGranted: Boolean, b
 internal fun shouldStopForWatchEnd(recorder: RecorderStatus?, openTrip: Boolean): Boolean =
     recorder is RecorderStatus.Waiting && !openTrip
 
+/**
+ * Makes the post-trip-watch stop (main thread) and a trip start (the recorder, on IO) mutually exclusive within one
+ * session, whichever comes first wins. After [tryEndWatch] returned true the session is ending: [tryStartTrip] is
+ * false from then on and the sink refuses to open the trip. After [tryStartTrip] returned true, [tryEndWatch] is false
+ * until [tripEnded], so the trip records; the watch that follows a trip can be ended again. One gate per session.
+ */
+internal class WatchEndGate {
+    private var watchEnded = false
+    private var tripStarted = false
+
+    /** True when the watch-end stop may cancel the session (no trip started since the last one ended). */
+    @Synchronized
+    fun tryEndWatch(): Boolean {
+        if (tripStarted) return false
+        watchEnded = true
+        return true
+    }
+
+    /** True when a trip may open (the watch was not ended first). */
+    @Synchronized
+    fun tryStartTrip(): Boolean {
+        if (watchEnded) return false
+        tripStarted = true
+        return true
+    }
+
+    /** The trip closed: the watch that follows may be ended again. */
+    @Synchronized
+    fun tripEnded() {
+        tripStarted = false
+    }
+}
+
 /** What the Live screen shows: which of the two separate controls appear, and the big status line. */
 data class LiveControls(val showStart: Boolean, val showPause: Boolean, val status: String)
 

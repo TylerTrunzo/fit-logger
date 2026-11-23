@@ -157,6 +157,33 @@ class TripServiceLogicTest {
     }
 
     @Test
+    fun watchEndBeforeTripStartWins() {
+        val gate = WatchEndGate()
+        assertTrue(gate.tryEndWatch())
+        // The recorder saw the engine just after the watch-end: the sink must not open the trip.
+        assertFalse(gate.tryStartTrip())
+        assertFalse(gate.tryStartTrip())
+    }
+
+    @Test
+    fun tripStartBeforeWatchEndWins() {
+        val gate = WatchEndGate()
+        assertTrue(gate.tryStartTrip())
+        // The watch-end arrived as the trip opened: it is ignored and the trip records.
+        assertFalse(gate.tryEndWatch())
+    }
+
+    @Test
+    fun watchEndAfterTheTripEndedWins() {
+        val gate = WatchEndGate()
+        assertTrue(gate.tryStartTrip())
+        gate.tripEnded()
+        // The post-trip watch that follows can be ended again.
+        assertTrue(gate.tryEndWatch())
+        assertFalse(gate.tryStartTrip())
+    }
+
+    @Test
     fun idleShowsStartOnly() {
         assertEquals(LiveControls(showStart = true, showPause = false, status = "Not logging"), liveControls(ServiceState()))
         val paused = liveControls(ServiceState(paused = true, recorder = RecorderStatus.Ended("paused")))

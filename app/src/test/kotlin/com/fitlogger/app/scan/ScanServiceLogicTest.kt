@@ -57,6 +57,25 @@ class ScanServiceLogicTest {
     }
 
     @Test
+    fun refusedScanAfterStoppingTripProbes() {
+        // E.g. no adapter address, found only after trip logging was already stopped for the scan.
+        assertEquals(
+            Trigger.ScanEnded(probe = true),
+            ScanServiceLogic.scanEndedTrigger(started = false, current = true, last = null, stoppedTrip = true),
+        )
+        // A newer run took over: it hands the car back itself.
+        assertEquals(
+            Trigger.ScanEnded(probe = false),
+            ScanServiceLogic.scanEndedTrigger(started = false, current = false, last = null, stoppedTrip = true),
+        )
+        // A scan that ran ends as before, whether or not it had stopped trip logging first.
+        assertEquals(
+            Trigger.ScanEnded(probe = false),
+            ScanServiceLogic.scanEndedTrigger(started = true, current = true, last = ScanStatus.Paused("engine_off"), stoppedTrip = true),
+        )
+    }
+
+    @Test
     fun pauseTexts() {
         assertEquals("The car stopped answering for a moment — tap Resume scan", ScanServiceLogic.pauseText("no_answer"))
         assertEquals("the car moved", ScanServiceLogic.pauseText("moving"))

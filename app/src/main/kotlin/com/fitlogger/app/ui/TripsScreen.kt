@@ -36,6 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.fitlogger.app.data.ClosedTripRow
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.SummaryJson
@@ -194,8 +197,14 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
             runCatching { RoomTripStore.get(context).let { it.tags(tripId) to (it.note(tripId) ?: "") } }.getOrNull()
         }?.let { (t, n) -> tags = t; draft.reset(n); noteText = n }
     }
-    // Notes save by themselves: about 1 s after the last keystroke, and at once when this detail is left.
+    // Notes save by themselves: about 1 s after the last keystroke, and at once when this detail is left or the app
+    // goes to the background (Android may kill it there before the 1 s passes).
     val appContext = context.applicationContext
+    val flushNote = {
+        draft.pending()?.let { text ->
+            noteSaves.launch { runCatching { RoomTripStore.get(appContext).setNote(tripId, text, System.currentTimeMillis()) } }
+        }
+    }
     LaunchedEffect(noteText) {
         if (noteText == null || draft.pending() == null) return@LaunchedEffect
         delay(NOTE_DEBOUNCE_MS)
@@ -211,10 +220,13 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
             saveError = "Could not save the note: ${failure.message ?: failure.javaClass.simpleName}"
         }
     }
-    DisposableEffect(tripId) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(tripId, lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) flushNote() }
+        lifecycle.addObserver(observer)
         onDispose {
-            val text = draft.pending() ?: return@onDispose
-            noteSaves.launch { runCatching { RoomTripStore.get(appContext).setNote(tripId, text, System.currentTimeMillis()) } }
+            lifecycle.removeObserver(observer)
+            flushNote()
         }
     }
     doc?.let { (key, text) ->
