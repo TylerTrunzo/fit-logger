@@ -2,6 +2,7 @@ package com.fitlogger.app.data
 
 import com.fitlogger.app.export.ExportSource
 import com.fitlogger.app.export.TripInfo
+import com.fitlogger.app.export.tripContextOf
 import com.fitlogger.app.ui.normalizeNote
 import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
@@ -162,6 +163,8 @@ class FakeTripStore : TripStore, ExportSource {
             .sortedBy { it.second.tMs }
 
     override fun summary(tripId: Long) = trips[tripId]?.summary
+
+    override fun context(tripId: Long) = tripContextOf(weather(tripId), tags(tripId), note(tripId), warnings(tripId))
 
     override fun odometer() = odometer.map { OdometerReading(it[0] as Long, it[1] as Int, it[2] as Double, it[3] as String) }
         .sortedBy { it.tMs }

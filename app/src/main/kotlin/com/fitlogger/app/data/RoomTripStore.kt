@@ -2,6 +2,7 @@ package com.fitlogger.app.data
 
 import com.fitlogger.app.export.ExportSource
 import com.fitlogger.app.export.TripInfo
+import com.fitlogger.app.export.tripContextOf
 import com.fitlogger.app.ui.normalizeNote
 import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
@@ -171,6 +172,8 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
         db.events().inRange(fromMs, toMs).map { it.tripId to TripEvent(it.tMs, it.type, it.detail) }
 
     override fun summary(tripId: Long) = db.trips().summaryJson(tripId)?.let { SummaryJson.decode(it) }
+
+    override fun context(tripId: Long) = tripContextOf(weather(tripId), tags(tripId), note(tripId), warnings(tripId))
 
     override fun odometer() = db.trips().odometer().map { OdometerReading(it.tMs, it.utcOffsetMin, it.km, it.enteredUnit) }
 }

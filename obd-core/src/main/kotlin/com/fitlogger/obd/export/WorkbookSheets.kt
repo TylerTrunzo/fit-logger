@@ -3,6 +3,8 @@ package com.fitlogger.obd.export
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.record.TripSummary
+import com.fitlogger.obd.warn.Warning
+import com.fitlogger.obd.weather.WeatherHour
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -43,7 +45,7 @@ object WorkbookSheets {
         "Load min %", "Load avg %", "Load max %", "Throttle min %", "Throttle avg %", "Throttle max %",
     )
 
-    fun healthRow(meta: TripMeta, s: TripSummary): List<Any?> {
+    fun healthRow(meta: TripMeta, s: TripSummary, c: TripContext): List<Any?> {
         val n = s.numbers
         fun num(k: String): Double? = n[k]
         fun dtcStatus(): String? {
@@ -63,12 +65,19 @@ object WorkbookSheets {
             num("warm_stft_min"), num("warm_stft_avg"), num("warm_stft_max"),
             num("warm_ltft_min"), num("warm_ltft_avg"), num("warm_ltft_max"),
             null, null, null, null,
-            DISTANCE_METHOD, null, s.texts["flags"], meta.sourceFile, dtcStatus(),
+            DISTANCE_METHOD, null, flagsWithWarnings(s.texts["flags"], c.warnings), meta.sourceFile, dtcStatus(),
             num("maf_min_gs"), num("maf_avg_gs"), num("maf_max_gs"),
             num("map_min_kpa"), num("map_avg_kpa"), num("map_max_kpa"),
             num("load_min"), num("load_avg"), num("load_max"),
             num("throttle_min"), num("throttle_avg"), num("throttle_max"),
         )
+    }
+
+    /** The existing flags, then `warnings: ` and the trip's warning details; unchanged when there are no warnings. */
+    private fun flagsWithWarnings(flags: String?, warnings: List<Warning>): String? {
+        if (warnings.isEmpty()) return flags
+        val text = "warnings: " + warnings.joinToString(" | ") { it.detail }
+        return if (flags.isNullOrEmpty()) text else "$flags; $text"
     }
 
     val metricsHeader: List<String> = listOf(
@@ -93,16 +102,99 @@ object WorkbookSheets {
         all.filter { it !in textKeys } to all.filter { it in textKeys }
     }
 
-    /** Lead columns, then every number column (key carries its unit), then every text column. */
-    fun summaryHeader(): List<String> = leadColumns + numberKeys.first + numberKeys.second
+    /** Trip Summary columns after the summary ones, and `trip_context.csv`'s columns after trip_id and drive_id. */
+    val contextColumns: List<String> = listOf(
+        "weather_start_temp_c", "weather_start_humidity_pct", "weather_start_precip_mm", "weather_start_code",
+        "weather_end_temp_c", "weather_end_humidity_pct", "weather_end_precip_mm", "weather_end_code",
+        "weather_provider", "tags", "note", "warning_count",
+    )
 
-    fun summaryRow(meta: TripMeta, s: TripSummary): List<Any?> =
+    /** What each [contextColumns] entry holds, for the README. */
+    val contextColumnDocs: Map<String, String> = linkedMapOf(
+        "weather_start_temp_c" to "°C; Open-Meteo model value for the hour of the trip start at its location rounded to about 1 km (external data, not measured by the car); empty when not fetched",
+        "weather_start_humidity_pct" to "%; same source and hour as weather_start_temp_c",
+        "weather_start_precip_mm" to "mm; precipitation in that hour, same source",
+        "weather_start_code" to "WMO weather code of that hour, same source",
+        "weather_end_temp_c" to "°C; same as weather_start_temp_c for the hour of the trip end",
+        "weather_end_humidity_pct" to "%; same source and hour as weather_end_temp_c",
+        "weather_end_precip_mm" to "mm; precipitation in that hour, same source",
+        "weather_end_code" to "WMO weather code of that hour, same source",
+        "weather_provider" to "Where the weather came from (Open-Meteo); empty when there is none",
+        "tags" to "Tags the owner put on the trip, separated by ;",
+        "note" to "The note the owner wrote for the trip",
+        "warning_count" to "Number of warnings (live and after-trip) recorded for the trip; see the Warnings sheet",
+    )
+
+    private fun weatherCells(w: WeatherHour?): List<Any?> = listOf(w?.temperatureC, w?.humidityPct, w?.precipitationMm, w?.weatherCode)
+
+    /** The [contextColumns] values of one trip. */
+    fun contextCells(c: TripContext): List<Any?> =
+        weatherCells(c.weatherStart) + weatherCells(c.weatherEnd) +
+            listOf(c.weatherProvider, c.tags.joinToString(";").ifEmpty { null }, c.note, c.warnings.size)
+
+    /** Lead columns, then every number column (key carries its unit), then every text column, then [contextColumns]. */
+    fun summaryHeader(): List<String> = leadColumns + numberKeys.first + numberKeys.second + contextColumns
+
+    fun summaryRow(meta: TripMeta, s: TripSummary, c: TripContext): List<Any?> =
         listOf(
             meta.tripId, driveId(meta.startMs, meta.utcOffsetMin),
             localTime(meta.startMs, meta.utcOffsetMin, "yyyy-MM-dd HH:mm:ss"),
             localTime(meta.endMs, meta.utcOffsetMin, "yyyy-MM-dd HH:mm:ss"),
             meta.utcOffsetMin, meta.closeReason, meta.startOdometerKm, meta.endOdometerKm,
-        ) + numberKeys.first.map { s.numbers[it] } + numberKeys.second.map { s.texts[it] }
+        ) + numberKeys.first.map { s.numbers[it] } + numberKeys.second.map { s.texts[it] } + contextCells(c)
+
+    val warningsHeader: List<String> = listOf("trip_id", "drive_id", "time_local", "rule", "kind", "value", "threshold", "detail")
+
+    /** One Warnings row; [time] is the warning's local time in the caller's format (an Excel date or text). */
+    fun warningRow(meta: TripMeta, w: Warning, time: Any?): List<Any?> = listOf(
+        meta.tripId, driveId(meta.startMs, meta.utcOffsetMin), time, w.rule, if (w.live) "live" else "after_trip", w.value, w.threshold, w.detail,
+    )
+
+    /** `trip_context.csv`'s columns. */
+    val tripContextHeader: List<String> = listOf("trip_id", "drive_id") + contextColumns
+
+    fun tripContextRow(meta: TripMeta, c: TripContext): List<Any?> =
+        listOf<Any?>(meta.tripId, driveId(meta.startMs, meta.utcOffsetMin)) + contextCells(c)
+
+    /** Drive profile rule (design §8): coolant that never reached this, or a trip shorter than [SHORT_TRIP_S], is a short warm-up. */
+    const val WARM_COOLANT_C = 70.0
+    const val SHORT_TRIP_S = 600.0
+    /** Share of moving time above 80 km/h: at least this is Highway, below [URBAN_SHARE] is Urban, else Mixed. */
+    const val HIGHWAY_SHARE = 0.5
+    const val URBAN_SHARE = 0.15
+    private const val LITRES_PER_US_GALLON = 3.785411784
+
+    val driveContextHeader: List<String> = listOf(
+        "Drive ID", "Drive profile", "Coolant end C", "CVT end C", "Module voltage min V", "Module voltage avg V",
+        "Module voltage max V", "Moving TC median gap rpm", "Moving TC sample count", "Moving samples <=50 rpm",
+        "Scanner fuel used US gal", "Notes / source",
+    )
+
+    /** One of the master workbook's list values: Short warm-up, Urban, Highway, Mixed, Unknown. Derived from the trip's own data only. */
+    fun driveProfile(s: TripSummary): String {
+        val moving = s.numbers["moving_s"]
+        if (moving == null || moving <= 0.0) return "Unknown"
+        val coolantMax = s.numbers["coolant_max_c"]
+        val duration = s.numbers["duration_s"]
+        if ((coolantMax != null && coolantMax < WARM_COOLANT_C) || (duration != null && duration < SHORT_TRIP_S)) return "Short warm-up"
+        val share = (s.numbers["moving_above_80_s"] ?: return "Unknown") / moving
+        return when {
+            share >= HIGHWAY_SHARE -> "Highway"
+            share < URBAN_SHARE -> "Urban"
+            else -> "Mixed"
+        }
+    }
+
+    /** CVT and torque-converter columns stay blank until Phase 2. */
+    fun driveContextRow(meta: TripMeta, s: TripSummary, c: TripContext, appVersion: String): List<Any?> {
+        fun num(k: String): Double? = s.numbers[k]
+        val notes = listOfNotNull(c.tags.joinToString(";").ifEmpty { null }, c.note, "Fit Logger $appVersion, trip ${meta.tripId}")
+        return listOf(
+            driveId(meta.startMs, meta.utcOffsetMin), driveProfile(s), num("coolant_end_c"), null,
+            num("module_voltage_min"), num("module_voltage_avg"), num("module_voltage_max"),
+            null, null, null, num("fuel_used_est_l")?.let { it / LITRES_PER_US_GALLON }, notes.joinToString("; "),
+        )
+    }
 
     /**
      * Start = latest reading within 15 min before the trip start (or during its first 5 min); end = earliest reading

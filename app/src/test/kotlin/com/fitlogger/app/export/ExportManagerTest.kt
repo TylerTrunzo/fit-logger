@@ -1,7 +1,10 @@
 package com.fitlogger.app.export
 
 import com.fitlogger.app.data.FakeTripStore
+import com.fitlogger.app.data.WeatherEntity
 import com.fitlogger.obd.DiscoveryReport
+import com.fitlogger.obd.export.WorkbookSheets
+import com.fitlogger.obd.warn.Warning
 import com.fitlogger.obd.export.driveId
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.Sample
@@ -64,7 +67,7 @@ class ExportManagerTest {
         manager.writeWorkbook(bos, 0, Long.MAX_VALUE)
         val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
         assertEquals(
-            listOf("README", "Trip Summary", "OBD Vehicle Health", "OBD Metrics", "All Readings", "Codes & Tests", "Events", "Odometer"),
+            listOf("README", "Trip Summary", "OBD Vehicle Health", "Drive Context", "OBD Metrics", "All Readings", "Codes & Tests", "Warnings", "Events", "Odometer"),
             (0 until wb.numberOfSheets).map { wb.getSheetName(it) },
         )
         val readings = wb.getSheet("All Readings")
@@ -89,7 +92,7 @@ class ExportManagerTest {
             val tripCsv = "trips/${driveId(nov3, 60)}_$id.csv"
             assertEquals(
                 setOf(
-                    "fit-logger.xlsx", "trips_summary.csv", tripCsv, "codes_and_tests.csv", "events.csv", "odometer.csv",
+                    "fit-logger.xlsx", "trips_summary.csv", tripCsv, "codes_and_tests.csv", "warnings.csv", "trip_context.csv", "events.csv", "odometer.csv",
                     "README.md", "fit.db",
                 ),
                 entries.keys,
@@ -108,6 +111,57 @@ class ExportManagerTest {
         manager.writeZip(noDb, 0, Long.MAX_VALUE, null)
         assertTrue("fit.db" !in zipEntries(noDb.toByteArray()).keys)
     }
+
+    @Test fun workbookHasNewSheetsInOrder() = runBlocking {
+        val id = trip(nov3)
+        store.insertWarnings(id, listOf(Warning("ltft", false, nov3 + 5_000, 12.0, 10.0, "LTFT high")))
+        store.setTags(id, setOf("highway", "commute"))
+        store.setNote(id, " felt fine ", nov3)
+        store.insertWeather(listOf(weatherRow(id, "start", 4.5)))
+        val bos = ByteArrayOutputStream()
+        manager.writeWorkbook(bos, 0, Long.MAX_VALUE)
+        val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
+        assertEquals(
+            listOf("README", "Trip Summary", "OBD Vehicle Health", "Drive Context", "OBD Metrics", "All Readings", "Codes & Tests", "Warnings", "Events", "Odometer"),
+            (0 until wb.numberOfSheets).map { wb.getSheetName(it) },
+        )
+        val dc = wb.getSheet("Drive Context")
+        assertEquals(WorkbookSheets.driveContextHeader, dc.getRow(0).map { it.stringCellValue })
+        assertEquals("commute;highway; felt fine; Fit Logger 1.2.3, trip $id", dc.getRow(1).getCell(11).stringCellValue)
+        val w = wb.getSheet("Warnings")
+        assertEquals(WorkbookSheets.warningsHeader, w.getRow(0).map { it.stringCellValue })
+        assertEquals("ltft", w.getRow(1).getCell(3).stringCellValue)
+        assertEquals("after_trip", w.getRow(1).getCell(4).stringCellValue)
+        val ts = wb.getSheet("Trip Summary")
+        val h = ts.getRow(0).map { it.stringCellValue }
+        assertEquals(4.5, ts.getRow(1).getCell(h.indexOf("weather_start_temp_c")).numericCellValue)
+        assertEquals(1.0, ts.getRow(1).getCell(h.indexOf("warning_count")).numericCellValue)
+        val health = wb.getSheet("OBD Vehicle Health")
+        assertEquals("warnings: LTFT high", health.getRow(1).getCell(WorkbookSheets.healthHeader.indexOf("Flags / anomalies")).stringCellValue)
+    }
+
+    @Test fun zipHasWarningsAndContextCsv() = runBlocking {
+        val id = trip(nov3)
+        store.insertWarnings(id, listOf(Warning("coolant", true, nov3 + 1_000, 114.0, 113.0, "Hot, really")))
+        store.setTags(id, setOf("A/C"))
+        val bos = ByteArrayOutputStream()
+        manager.writeZip(bos, 0, Long.MAX_VALUE, null)
+        val entries = zipEntries(bos.toByteArray())
+        val warnings = String(entries.getValue("warnings.csv"), Charsets.UTF_8).split("\r\n")
+        assertEquals("trip_id,drive_id,time_local,rule,kind,value,threshold,detail", warnings[0])
+        assertTrue(warnings[1].startsWith("$id,${driveId(nov3, 60)},2026-11-03 08:00:01.000,coolant,live,114"), warnings[1])
+        assertTrue(warnings[1].endsWith("\"Hot, really\""), warnings[1])
+        val ctx = String(entries.getValue("trip_context.csv"), Charsets.UTF_8).split("\r\n")
+        assertEquals("trip_id,drive_id," + WorkbookSheets.contextColumns.joinToString(","), ctx[0])
+        assertTrue(ctx[1].startsWith("$id,${driveId(nov3, 60)},"), ctx[1])
+        assertTrue(ctx[1].contains(",A/C,"), ctx[1])
+        assertTrue(String(entries.getValue("README.md")).contains("warnings.csv"))
+    }
+
+    private fun weatherRow(id: Long, which: String, temp: Double) = WeatherEntity(
+        tripId = id, which = which, provider = "Open-Meteo", api = "archive", lat = 44.8, lon = 20.4, hourUtcMs = nov3,
+        temperatureC = temp, humidityPct = 70.0, precipitationMm = 0.0, weatherCode = 3, fetchedMs = nov3, status = "ok",
+    )
 
     @Test fun perTripCsvFullRate() = runBlocking {
         val id = store.openTrip(nov3, 60, "Europe/Belgrade", report, "1.2.3")
