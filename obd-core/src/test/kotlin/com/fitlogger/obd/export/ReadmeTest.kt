@@ -1,9 +1,12 @@
 package com.fitlogger.obd.export
 
+import com.fitlogger.obd.honda.HondaBlocks
 import com.fitlogger.obd.pids.PidCatalog
+import com.fitlogger.obd.record.BLOCK_STAT_BASE
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.warn.LiveAlerts
 import com.fitlogger.obd.warn.WarningRules
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -44,5 +47,17 @@ class ReadmeTest {
         assertTrue("honda_learning" in md && "honda_id" in md && "poll_stat" in md && "0x220000" in md)
         assertTrue("honda_block_reads" in md)
         assertTrue("learning_marker" in md && "aborted:moving" in md && "rpm=" in md && "learning_test" in md)
+    }
+
+    /** The poll_stat example names a data block (counted there), not an identification block (never counted). */
+    @Test
+    fun pollStatExampleIsACountedDataBlock() {
+        val md = Readme.markdown("1.0", "2026-11-08T06:00:00Z", "r")
+        val m = Regex("DID ([0-9A-F]{4}) is pid 0x([0-9A-F]{6})").find(md)
+        assertTrue(m != null, "poll_stat example missing")
+        val did = m!!.groupValues[1].toInt(16)
+        assertTrue(HondaBlocks.data.any { it.did == did }, "DID ${m.groupValues[1]} is not a data block")
+        assertTrue(HondaBlocks.identification.none { it.did == did }, "DID ${m.groupValues[1]} is an identification block")
+        assertEquals(BLOCK_STAT_BASE or did, m.groupValues[2].toInt(16))
     }
 }

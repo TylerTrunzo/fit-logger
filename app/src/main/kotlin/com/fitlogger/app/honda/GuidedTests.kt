@@ -32,7 +32,11 @@ object GuidedTests {
         clock = System::currentTimeMillis,
         send = ::sendMark,
         beep = ::beep,
+        currentTrip = ::recordingTrip,
     )
+
+    /** startedMs of the trip recording now (a continued trip keeps its start), or null when none is recording. */
+    private fun recordingTrip(): Long? = (TripService.status.value.recorder as? RecorderStatus.Recording)?.startedMs
 
     /** Latest speed (km/h) and rpm of the open recording, each null when missing or older than 5 s. */
     fun liveSpeedRpm(nowMs: Long): Pair<Double?, Double?> {

@@ -39,6 +39,8 @@ private class LearningCar(
     val silent: Set<Int> = emptySet(),
     /** (ATSH command, 1-based occurrence) → true: the adapter answers `?` and keeps its header. */
     val failAtsh: (String, Int) -> Boolean = { _, _ -> false },
+    /** Mode 01 request → time beyond the 50 ms every command takes (e.g. to make a standard round slow). */
+    val pollExtraMs: (String) -> Long = { 0 },
 ) {
     private var protocol = "6"
     private var adapterTimeout = 0x32
@@ -131,6 +133,7 @@ private class LearningCar(
 
     /** Time beyond the 50 ms every command takes. */
     private fun extraDelay(cmd: String): Long {
+        if (cmd.startsWith("01") && cmd.length >= 4) return pollExtraMs(cmd)
         if (!cmd.startsWith("22") || cmd.length != 6) return 0
         val did = cmd.drop(2).toInt(16)
         return when {
@@ -178,7 +181,8 @@ class TripRecorderLearningTest {
         slow: (Int) -> Boolean = { false },
         silent: Set<Int> = emptySet(),
         failAtsh: (String, Int) -> Boolean = { _, _ -> false },
-    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent, failAtsh)
+        pollExtraMs: (String) -> Long = { 0 },
+    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent, failAtsh, pollExtraMs)
 
     private suspend fun TestScope.record(
         car: LearningCar,
@@ -407,5 +411,22 @@ class TripRecorderLearningTest {
         record(car(speedKmh = 50), moving, blocks = HondaBlocks.data, untilMs = testScheduler.currentTime + 60_000)
         assertTrue(moving.blockReads() > 100, "moving ${moving.blockReads()}")
         assertTrue(stopped.blockReads() >= 1.6 * moving.blockReads(), "stopped ${stopped.blockReads()}, moving ${moving.blockReads()}")
+    }
+
+    /**
+     * Standard rounds of about 700 ms (e.g. single-PID fallback) with a VSA block leading the batch: the VSA read with
+     * its two header switches does not fit the 800 ms floor, but the engine blocks behind it do and are still read.
+     */
+    @Test fun slowStandardRoundsStillReadEngineBlocksBehindAVsaBlock() = runTest {
+        val sink = FakeRecordSink()
+        // The VSA block is steady and never read yet, so its reserved slot leads every batch; the engine blocks move.
+        val store = MemoryStore(mapOf(engineA to BlockClass.MOVING, engineB to BlockClass.MOVING, vsaA to BlockClass.STEADY))
+        // The request carrying rpm (sent every round) takes 690 ms: rounds of 690–790 ms.
+        val car = car(pollExtraMs = { cmd -> if ("0C" in cmd.drop(2).chunked(2)) 640L else 0L })
+        record(car, sink, store = store, untilMs = 30_000)
+        val reads = car.afterTripStart().map { it.third }.filter { it.startsWith("22") && it != "22F110" }
+        assertTrue(reads.count { it == "222610" || it == "222611" } >= 10, "engine blocks read: $reads")
+        assertTrue(reads.none { it == "224000" }, "the VSA read never fits these rounds: $reads")
+        assertTrue(sink.samples.any { it.key == "did_2610" } && sink.samples.any { it.key == "did_2611" })
     }
 }

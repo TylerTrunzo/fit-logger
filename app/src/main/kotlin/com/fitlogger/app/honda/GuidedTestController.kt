@@ -36,7 +36,18 @@ sealed interface GuidedNotice {
     data object Stopped : GuidedNotice {
         override val text = "Test stopped. You can run it again."
     }
+
+    /** The trip the run started in stopped recording (engine off, logging stopped or a new trip): nothing more is written. */
+    data object TripEnded : GuidedNotice {
+        override val text = "The trip ended — test stopped. You can run it again while logging."
+    }
 }
+
+/**
+ * How long the run's trip may be missing from the recording status (a link loss: the trip stays open while the
+ * service reconnects for 30 s) before the run ends with it. A different trip recording ends the run at once.
+ */
+const val TRIP_GONE_GRACE_MS = 45_000L
 
 /**
  * The screen's view of the guided test. [step] is null while no run is active (then [notice] says why). [number] is
@@ -58,18 +69,26 @@ data class GuidedView(
  * back keeps the run, its step and its countdown; the screen only shows [view] and forwards taps. [send] delivers a
  * marker (false when it could not be sent); a marker refused by the trip service arrives as a rising count through
  * [onMarkRefusals]. Either stops the run with [GuidedNotice.NoTrip]. [beep] plays when a step ends by itself, the
- * test finishes or the car moves. Main thread only.
+ * test finishes or the car moves.
+ *
+ * A run belongs to the trip recording when it started ([currentTrip]: that recording's startedMs, null while none is
+ * recording). Before every tick and tap it checks that trip is still the one recording; when another trip records, or
+ * none has for [TRIP_GONE_GRACE_MS], the run ends with [GuidedNotice.TripEnded] and writes no marker, so a run left
+ * waiting (e.g. at "Is the selector in P?") never outlives its trip or acts on a later one. Main thread only.
  */
 class GuidedTestController(
     private val steps: List<GuidedStep> = GUIDED_STEPS,
     private val clock: () -> Long,
     private val send: (String) -> Boolean,
     private val beep: () -> Unit = {},
+    private val currentTrip: () -> Long?,
 ) {
     private var run: GuidedTestRun? = null
     private var notice: GuidedNotice? = null
     private var refusalsAtStart = 0
     private var sendFailed = false
+    private var runTrip: Long? = null
+    private var tripMissingSince: Long? = null
 
     private val _view = MutableStateFlow(GuidedView(total = steps.size))
     val view: StateFlow<GuidedView> = _view.asStateFlow()
@@ -91,9 +110,16 @@ class GuidedTestController(
             publish()
             return false
         }
+        val trip = currentTrip()
+        if (trip == null) {
+            endNoTrip()
+            return false
+        }
         notice = null
         sendFailed = false
         refusalsAtStart = markRefusals
+        runTrip = trip
+        tripMissingSince = null
         val r = GuidedTestRun(steps) { detail -> if (!send(detail)) sendFailed = true }
         run = r
         r.start()
@@ -110,6 +136,7 @@ class GuidedTestController(
     /** The owner stopped the test: the current step gets `<id>:end stopped`. */
     fun stop() {
         val r = active ?: return
+        if (tripGone(clock())) return endTripEnded()
         r.stop()
         notice = GuidedNotice.Stopped
         settle(r)
@@ -118,6 +145,7 @@ class GuidedTestController(
     /** About once a second with the latest speed and rpm (null when unknown or stale). */
     fun tick(nowMs: Long, speedKmh: Double?, rpm: Double?) {
         val r = active ?: return
+        if (tripGone(nowMs)) return endTripEnded()
         val before = r.current
         r.tick(nowMs, speedKmh, rpm)
         if (r.current !== before) beep()
@@ -131,6 +159,7 @@ class GuidedTestController(
 
     private fun act(block: GuidedTestRun.() -> Unit) {
         val r = active ?: return
+        if (tripGone(clock())) return endTripEnded()
         r.block()
         settle(r)
     }
@@ -144,6 +173,27 @@ class GuidedTestController(
                 else -> GuidedNotice.FinishedWithSkips
             }
         }
+        publish()
+    }
+
+    /**
+     * True when the run's trip is over: another trip is recording, or none has been for [TRIP_GONE_GRACE_MS] (counted
+     * from the first check that missed it; the same trip recording again resets it).
+     */
+    private fun tripGone(nowMs: Long): Boolean {
+        val trip = currentTrip()
+        if (trip != null) {
+            tripMissingSince = null
+            return trip != runTrip
+        }
+        val since = tripMissingSince ?: nowMs.also { tripMissingSince = it }
+        return nowMs - since >= TRIP_GONE_GRACE_MS
+    }
+
+    /** Ends the run without a marker: its trip is no longer recording. */
+    private fun endTripEnded() {
+        run = null
+        notice = GuidedNotice.TripEnded
         publish()
     }
 

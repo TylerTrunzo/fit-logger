@@ -50,18 +50,25 @@ internal suspend fun Recorder.readBlock(id: BlockId): ByteArray? {
  * - floor: the standard round, plus that read, plus one estimate per header switch it needs (to its module and back
  *   to the engine), must fit [BlockScheduler.FAST_TIER_TARGET_MS].
  * Switches are reserved against the floor only: against a small moving share a VSA block would never fit and starve.
+ * A block that misses the floor only because of its switches is skipped (it keeps its turn); the round goes on.
  * Each answer is stored as a raw `did_xxxx` sample; every read is counted in `poll_stat`.
  */
 internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, standardMs: Long) {
     val start = clock()
     val budget = learningBudgetMs(standardMs, isStopped(start))
     val est = BlockScheduler.EST_READ_MS
+    val floor = BlockScheduler.FAST_TIER_TARGET_MS
     for (id in scheduler.next(start, budget)) {
         val h = HondaBlocks.responseHeader(id.module)
         val spent = clock() - start
         if (spent + est > budget) break
         val switches = (if (lastHeader != h) 1 else 0) + (if (h != HondaBlocks.ENGINE_RESPONSE) 1 else 0)
-        if (standardMs + spent + est * (1 + switches) > BlockScheduler.FAST_TIER_TARGET_MS) break
+        if (standardMs + spent + est * (1 + switches) > floor) {
+            // Too long only because of its header switches: skip it, a block on the current header may still fit
+            // (else a leading VSA block would stop every round once standard rounds take over 650 ms).
+            if (standardMs + spent + est <= floor) continue
+            break
+        }
         // A failed header switch: the request is not sent, not counted, and the block keeps its turn.
         if (!select(h)) break
         val s = stat(h, BLOCK_STAT_BASE or id.did)
