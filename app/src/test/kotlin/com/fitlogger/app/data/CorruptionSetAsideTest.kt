@@ -1,7 +1,6 @@
 package com.fitlogger.app.data
 
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -13,35 +12,92 @@ class CorruptionSetAsideTest {
     private val quiet: (String, Throwable?) -> Unit = { _, _ -> }
 
     @Test
-    fun setAsideSucceeds_closesFirstThenReportsTrue() {
+    fun setAsideSucceeds_closesFirstThenReportsMoved() {
         val steps = mutableListOf<String>()
-        val moved = SetAsideOnCorruptionFactory.handleCorruption(
-            "/data/fitlogger.db", { steps += "close" }, { steps += "aside:${it.name}" }, quiet,
+        val result = SetAsideOnCorruptionFactory.handleCorruption(
+            "/data/fitlogger.db", { steps += "close" }, {}, { steps += "aside:${it.name}" }, quiet,
         )
-        assertTrue(moved)
+        assertEquals(SetAsideResult.MOVED, result)
         assertEquals(listOf("close", "aside:fitlogger.db"), steps)
     }
 
     @Test
-    fun setAsideFails_reportsFalse_soNoRestart() {
-        val moved = SetAsideOnCorruptionFactory.handleCorruption(
-            "/data/fitlogger.db", {}, { _: File -> throw IOException("rename refused") }, quiet,
+    fun messageSavedBeforeMove() {
+        // Killed between the two steps, the next start must already see the "damaged" message (otherwise the missing
+        // file looks like an interrupted restore and an old pre-restore copy could come back).
+        val steps = mutableListOf<String>()
+        SetAsideOnCorruptionFactory.handleCorruption(
+            "/data/fitlogger.db", { steps += "close" }, { steps += "message:$it" }, { steps += "move" }, quiet,
         )
-        assertFalse(moved)
+        assertEquals(listOf("close", "message:${FitDatabase.DAMAGED_MESSAGE}", "move"), steps)
     }
 
     @Test
-    fun inMemoryOrNoPath_isNotSetAside() {
-        var calls = 0
+    fun moveFailureStillReportsAndRestarts() {
+        val steps = mutableListOf<String>()
+        val results = mutableListOf<SetAsideResult>()
+        SetAsideOnCorruptionFactory.onCorruption(
+            path = "/data/fitlogger.db",
+            block = { steps += "block" },
+            close = { steps += "close" },
+            saveMessage = { steps += "message:$it" },
+            setAside = { _: File -> throw IOException("rename refused") },
+            afterSetAside = { steps += "after"; results += it },
+            log = quiet,
+        )
+        assertEquals(listOf(SetAsideResult.NOT_MOVED), results)
+        // Blocked before anything else; the file is left in place and the owner is told so before the restart.
+        assertEquals(
+            listOf(
+                "block", "close", "message:${FitDatabase.DAMAGED_MESSAGE}",
+                "message:${FitDatabase.DAMAGED_NOT_MOVED_MESSAGE}", "after",
+            ),
+            steps,
+        )
+        assertEquals(
+            "The database was damaged and could not be moved aside. It was left in place (not deleted). " +
+                "Restore from a backup in Settings → Backups.",
+            FitDatabase.DAMAGED_NOT_MOVED_MESSAGE,
+        )
+    }
+
+    @Test
+    fun moveSucceeds_callbackGetsMoved() {
+        val results = mutableListOf<SetAsideResult>()
+        SetAsideOnCorruptionFactory.onCorruption(
+            "/data/fitlogger.db", {}, {}, {}, {}, { results += it }, quiet,
+        )
+        assertEquals(listOf(SetAsideResult.MOVED), results)
+    }
+
+    @Test
+    fun inMemoryDoesNothing() {
         for (p in listOf(null, ":memory:", " ")) {
-            assertFalse(SetAsideOnCorruptionFactory.handleCorruption(p, {}, { calls++ }, quiet))
+            var moves = 0
+            val messages = mutableListOf<String>()
+            val results = mutableListOf<SetAsideResult>()
+            assertEquals(SetAsideResult.IN_MEMORY, SetAsideOnCorruptionFactory.handleCorruption(p, {}, { messages += it }, { moves++ }, quiet))
+            SetAsideOnCorruptionFactory.onCorruption(p, {}, {}, { messages += it }, { moves++ }, { results += it }, quiet)
+            assertEquals(0, moves)
+            assertEquals(emptyList<String>(), messages)
+            assertEquals(emptyList<SetAsideResult>(), results)
         }
-        assertEquals(0, calls)
     }
 
     @Test
     fun closeThrowing_stillSetsAside() {
-        assertTrue(SetAsideOnCorruptionFactory.handleCorruption("/d/fitlogger.db", { error("closed") }, {}, quiet))
+        assertEquals(
+            SetAsideResult.MOVED,
+            SetAsideOnCorruptionFactory.handleCorruption("/d/fitlogger.db", { error("closed") }, {}, {}, quiet),
+        )
+    }
+
+    @Test
+    fun messageSaveThrowing_stillSetsAside() {
+        var moved = false
+        val result = SetAsideOnCorruptionFactory.handleCorruption("/d/fitlogger.db", {}, { error("prefs") }, { moved = true }, quiet)
+        assertEquals(SetAsideResult.MOVED, result)
+        assertTrue(moved)
     }
 
     @Test

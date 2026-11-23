@@ -73,7 +73,10 @@ abstract class FitDatabase : RoomDatabase() {
             return Room.databaseBuilder(ctx, FitDatabase::class.java, NAME)
                 // Android's default corruption handler deletes the file; ours sets it aside and tells the owner.
                 .openHelperFactory(
-                    SetAsideOnCorruptionFactory(afterSetAside = { afterCorruptSetAside(ctx) }) { file -> setAsideCorrupt(ctx, file) },
+                    SetAsideOnCorruptionFactory(
+                        saveMessage = { text -> Prefs.app(ctx).edit().putString(Prefs.KEY_DB_DAMAGED, text).commit() },
+                        afterSetAside = { afterCorruptSetAside(ctx) },
+                    ) { file -> setAsideCorrupt(ctx, file) },
                 )
                 .build()
         }
@@ -82,15 +85,16 @@ abstract class FitDatabase : RoomDatabase() {
             val copies = safetyCopies(ctx)
             val moved = SafetyCopies(file, copies.marker, ::fsyncDirectory).setAsideCorrupt(System.currentTimeMillis())
             Log.e(TAG, "damaged database set aside as ${moved.name}")
-            Prefs.app(ctx).edit().putString(Prefs.KEY_DB_DAMAGED, DAMAGED_MESSAGE).commit()
         }
 
         /**
-         * After a damaged file was set aside, Room would quietly reopen an empty one under writers whose channel-id
-         * cache and open trip id belong to the old file (mislabelled, mis-attributed samples). So: block every further
-         * use in this process, drop the store and its cache, ask the trip service to stop, and restart the app like a
-         * restore does; the next start shows [DAMAGED_MESSAGE] and begins on a clean database. No locks are taken here
-         * (SQLite calls this from whichever thread hit the damage, possibly while holding other locks).
+         * After a damaged file was set aside (or could not be moved), Room would quietly reopen a file under writers
+         * whose channel-id cache and open trip id belong to the old one (mislabelled, mis-attributed samples), or every
+         * later call would fail with no word to the owner. So: block every further use in this process, drop the store
+         * and its cache, ask the trip service to stop, and restart the app like a restore does; the next start shows
+         * the saved message ([DAMAGED_MESSAGE] or [DAMAGED_NOT_MOVED_MESSAGE]) and, when the file moved, begins on a
+         * clean database. No locks are taken here (SQLite calls this from whichever thread hit the damage, possibly
+         * while holding other locks).
          */
         private fun afterCorruptSetAside(ctx: Context) {
             damaged = true
@@ -102,6 +106,9 @@ abstract class FitDatabase : RoomDatabase() {
 
         const val DAMAGED_MESSAGE =
             "The database was damaged. It was set aside; restore from a backup in Settings \u2192 Backups."
+        const val DAMAGED_NOT_MOVED_MESSAGE =
+            "The database was damaged and could not be moved aside. It was left in place (not deleted). " +
+                "Restore from a backup in Settings \u2192 Backups."
 
         /**
          * Opens the database, first finishing or undoing a restore swap that a previous process left (see
