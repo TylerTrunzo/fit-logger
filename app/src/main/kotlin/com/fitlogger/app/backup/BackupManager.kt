@@ -225,7 +225,7 @@ class BackupManager(context: Context, private val db: () -> FitDatabase) {
                     Log.w(TAG, "user_version $userVersion != manifest ${m.schemaVersion}")
                     return RestorePlan.Refused(BackupVerdict.BadChecksum, DAMAGED)
                 }
-                if (m.schemaVersion == FitDatabase.SCHEMA_VERSION) {
+                if (BackupCheck.compareIdentityHash(m.schemaVersion, FitDatabase.SCHEMA_VERSION)) {
                     // Same version number but a different layout (e.g. a development build) would make Room refuse
                     // to open the restored file, so compare Room's identity hash with the current database's.
                     val backupHash = identityHash { sql -> sdb.rawQuery(sql, null) }

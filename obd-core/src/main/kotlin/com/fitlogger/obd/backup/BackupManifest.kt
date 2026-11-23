@@ -60,6 +60,12 @@ sealed interface BackupVerdict {
 
 object BackupCheck {
     /**
+     * Whether a restore compares Room's identity hash of the backup with the current database's: only for the same
+     * schema version. An older backup has a different hash by design and is migrated when it is opened.
+     */
+    fun compareIdentityHash(backupSchema: Int, currentSchema: Int): Boolean = backupSchema == currentSchema
+
+    /**
      * Checks a backup's manifest against what was actually read from its `fit.db`. Order: format, schema, size
      * (before the checksum, so a cut-off file reads as truncated), checksum.
      */

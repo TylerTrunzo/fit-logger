@@ -91,3 +91,79 @@ data class OdometerEntity(
     val km: Double,
     val enteredUnit: String,
 )
+
+/** A warning rule that fired during a trip, live or found afterwards. Never stored as a sample. */
+@Entity(tableName = "warning", indices = [Index(value = ["tripId"])])
+data class WarningEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tripId: Long,
+    val rule: String,
+    val live: Boolean,
+    val tMs: Long,
+    val value: Double?,
+    val threshold: Double?,
+    val detail: String,
+)
+
+/** Weather at the start or end of a trip. [which] is `"start"` or `"end"`; [status] is `"ok"`, `"no_location"` or `"error"`. */
+@Entity(tableName = "trip_weather", indices = [Index(value = ["tripId", "which"], unique = true)])
+data class WeatherEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tripId: Long,
+    val which: String,
+    val provider: String,
+    val api: String,
+    val lat: Double?,
+    val lon: Double?,
+    val hourUtcMs: Long?,
+    val temperatureC: Double?,
+    val humidityPct: Double?,
+    val precipitationMm: Double?,
+    val weatherCode: Int?,
+    val fetchedMs: Long,
+    val status: String,
+)
+
+@Entity(tableName = "trip_tag", primaryKeys = ["tripId", "tag"])
+data class TagEntity(
+    val tripId: Long,
+    val tag: String,
+)
+
+@Entity(tableName = "trip_note")
+data class NoteEntity(
+    @PrimaryKey val tripId: Long,
+    val text: String,
+    val updatedMs: Long,
+)
+
+/** One scan of the car. [status] is `"running"`, `"paused"`, `"stopped"` or `"done"`. */
+@Entity(tableName = "scan_run")
+data class ScanRunEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val startedMs: Long,
+    val finishedMs: Long?,
+    val appVersion: String,
+    val adapterId: String?,
+    val vin: String?,
+    val status: String,
+    val pauseReason: String?,
+)
+
+/**
+ * One request/response of a scan. [module] is the target address in hex (e.g. `"0E"`) or `"func"`; [outcome] is
+ * `positive`, `negative`, `no_reply`, `adapter_error` or `refused`; [nrc] is set for a negative reply.
+ */
+@Entity(tableName = "scan_reply", indices = [Index(value = ["runId", "module", "service"])])
+data class ScanReplyEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val runId: Long,
+    val module: String,
+    val service: Int,
+    val ident: String,
+    val tMs: Long,
+    val request: String,
+    val response: String,
+    val outcome: String,
+    val nrc: Int?,
+)

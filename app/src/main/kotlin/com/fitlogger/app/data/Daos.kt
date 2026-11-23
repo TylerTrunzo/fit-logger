@@ -116,3 +116,51 @@ interface EventDao {
     @Query("SELECT * FROM once_per_trip WHERE tripId = :tripId ORDER BY tMs, id")
     fun onceForTrip(tripId: Long): List<OncePerTripEntity>
 }
+
+@Dao
+interface WarningDao {
+    @Insert fun insert(w: WarningEntity): Long
+
+    @Query("SELECT * FROM warning WHERE tripId = :tripId ORDER BY tMs, id")
+    fun forTrip(tripId: Long): List<WarningEntity>
+}
+
+/** Weather, tags and the note of a trip. */
+@Dao
+interface ContextDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun upsertWeather(w: WeatherEntity)
+
+    @Query("SELECT * FROM trip_weather WHERE tripId = :tripId ORDER BY which DESC")
+    fun weatherForTrip(tripId: Long): List<WeatherEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE) fun insertTag(t: TagEntity)
+
+    @Query("DELETE FROM trip_tag WHERE tripId = :tripId AND tag = :tag")
+    fun deleteTag(tripId: Long, tag: String)
+
+    @Query("SELECT * FROM trip_tag WHERE tripId = :tripId ORDER BY tag")
+    fun tagsForTrip(tripId: Long): List<TagEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun upsertNote(n: NoteEntity)
+
+    @Query("SELECT * FROM trip_note WHERE tripId = :tripId")
+    fun noteForTrip(tripId: Long): NoteEntity?
+}
+
+@Dao
+interface ScanDao {
+    @Insert fun insertRun(r: ScanRunEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun updateRun(r: ScanRunEntity)
+
+    @Query("SELECT * FROM scan_run WHERE id = :runId")
+    fun run(runId: Long): ScanRunEntity?
+
+    @Query("SELECT * FROM scan_run ORDER BY startedMs DESC, id DESC")
+    fun runs(): List<ScanRunEntity>
+
+    @Insert fun insertReplies(replies: List<ScanReplyEntity>)
+
+    @Query("SELECT * FROM scan_reply WHERE runId = :runId ORDER BY tMs, id")
+    fun repliesForRun(runId: Long): List<ScanReplyEntity>
+}

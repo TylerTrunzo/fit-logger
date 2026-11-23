@@ -2,6 +2,7 @@ package com.fitlogger.app.data
 
 import android.content.Context
 import android.content.Intent
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -23,7 +24,11 @@ import java.io.IOException
     entities = [
         TripEntity::class, ChannelEntity::class, SampleEntity::class, EventEntity::class, OncePerTripEntity::class,
         PollStatEntity::class, SummaryEntity::class, OdometerEntity::class,
+        WarningEntity::class, WeatherEntity::class, TagEntity::class, NoteEntity::class,
+        ScanRunEntity::class, ScanReplyEntity::class,
     ],
+    // 1 -> 2 only adds tables; Room generates the migration from the committed schemas (never destructive).
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
     version = FitDatabase.SCHEMA_VERSION,
     exportSchema = true,
 )
@@ -32,6 +37,9 @@ abstract class FitDatabase : RoomDatabase() {
     abstract fun channels(): ChannelDao
     abstract fun samples(): SampleDao
     abstract fun events(): EventDao
+    abstract fun warnings(): WarningDao
+    abstract fun context(): ContextDao
+    abstract fun scans(): ScanDao
 
     /**
      * Writes a consistent copy of the open database to [file] with `VACUUM INTO` (an existing [file] is replaced).
@@ -57,7 +65,7 @@ abstract class FitDatabase : RoomDatabase() {
         private const val TAG = "FitDatabase"
 
         /** Room schema version; also what a backup's manifest records and what a restore compares against. */
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
         const val NAME = "fitlogger.db"
 
         @Volatile private var instance: FitDatabase? = null
