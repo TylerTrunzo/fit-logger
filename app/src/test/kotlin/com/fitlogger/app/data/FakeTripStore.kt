@@ -2,6 +2,8 @@ package com.fitlogger.app.data
 
 import com.fitlogger.app.export.ExportSource
 import com.fitlogger.app.export.TripInfo
+import com.fitlogger.app.ui.normalizeNote
+import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.OdometerReading
 import com.fitlogger.obd.record.OncePerTripRecord
@@ -127,6 +129,25 @@ class FakeTripStore : TripStore, ExportSource {
             weather += r
         }
     }
+
+    override fun weather(tripId: Long) = weather.filter { it.tripId == tripId }
+
+    private val tagRows = mutableMapOf<Long, Set<String>>()
+    private val noteRows = mutableMapOf<Long, String>()
+
+    override fun setTags(tripId: Long, tags: Set<String>) {
+        requireKnownTags(tags)
+        tagRows[tripId] = tags
+    }
+
+    override fun tags(tripId: Long) = tagRows[tripId].orEmpty()
+
+    override fun setNote(tripId: Long, text: String, nowMs: Long) {
+        val note = normalizeNote(text)
+        if (note == null) noteRows.remove(tripId) else noteRows[tripId] = note
+    }
+
+    override fun note(tripId: Long) = noteRows[tripId]
 
     // ExportSource
 

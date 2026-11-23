@@ -69,4 +69,17 @@ interface TripStore {
 
     /** Stores weather rows; a row for the same trip and `which` replaces the old one. */
     fun insertWeather(rows: List<WeatherEntity>)
+
+    /** The trip's weather rows (start and end), whichever were stored. */
+    fun weather(tripId: Long): List<WeatherEntity>
+
+    /** Replaces the trip's tags with [tags]; throws [IllegalArgumentException] (changing nothing) for a tag not in the fixed list. */
+    fun setTags(tripId: Long, tags: Set<String>)
+
+    fun tags(tripId: Long): Set<String>
+
+    /** Sets the trip's one note; a blank [text] deletes it. [nowMs] is stored as the last-edited time. */
+    fun setNote(tripId: Long, text: String, nowMs: Long)
+
+    fun note(tripId: Long): String?
 }

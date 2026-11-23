@@ -2,6 +2,8 @@ package com.fitlogger.app.data
 
 import com.fitlogger.app.export.ExportSource
 import com.fitlogger.app.export.TripInfo
+import com.fitlogger.app.ui.normalizeNote
+import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.OdometerReading
 import com.fitlogger.obd.record.OncePerTripRecord
@@ -131,6 +133,25 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
     override fun insertWeather(rows: List<WeatherEntity>) {
         db.runInTransaction { for (r in rows) db.context().upsertWeather(r) }
     }
+
+    override fun weather(tripId: Long) = db.context().weatherForTrip(tripId)
+
+    override fun setTags(tripId: Long, tags: Set<String>) {
+        requireKnownTags(tags)
+        db.runInTransaction {
+            db.context().deleteTags(tripId)
+            for (t in tags) db.context().insertTag(TagEntity(tripId, t))
+        }
+    }
+
+    override fun tags(tripId: Long) = db.context().tagsForTrip(tripId).map { it.tag }.toSet()
+
+    override fun setNote(tripId: Long, text: String, nowMs: Long) {
+        val note = normalizeNote(text)
+        if (note == null) db.context().deleteNote(tripId) else db.context().upsertNote(NoteEntity(tripId, note, nowMs))
+    }
+
+    override fun note(tripId: Long) = db.context().noteForTrip(tripId)?.text
 
     /** Closed trips newest first, with their stored summaries. Not on the main thread. */
     fun closedTrips(): List<ClosedTripRow> = db.trips().closedTrips()

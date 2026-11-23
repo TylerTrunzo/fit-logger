@@ -96,8 +96,11 @@ enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups }
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
 
+    /** Trip whose detail the after-trip notification asked to open; cleared once the Trips screen has opened it. */
+    private val pendingTripId = mutableStateOf<Long?>(null)
+
     companion object {
-        /** Trip id sent by the after-trip notification's "Tag this trip" action (the tag sheet opens from it later). */
+        /** Trip id sent by the after-trip notification's "Tag this trip" action: opens that trip's detail with its tags. */
         const val EXTRA_TAG_TRIP_ID = "tagTripId"
     }
 
@@ -107,9 +110,16 @@ class MainActivity : ComponentActivity() {
         scheduleBackups(this) // daily automatic backup; idempotent
         scheduleWeather(this) // daily weather backfill on Wi-Fi; idempotent
         // The setup walkthrough on first run, otherwise the Live tab.
-        val start = if (Prefs.setupDone(this)) Screen.Live else Screen.Setup
+        readTagTripId(intent)
+        val start = when {
+            pendingTripId.value != null -> Screen.Trips
+            Prefs.setupDone(this) -> Screen.Live
+            else -> Screen.Setup
+        }
         setContent {
             var screen by rememberSaveable { mutableStateOf(start) }
+            // A new notification tap while the app is open: go to the Trips tab (its detail opens from pendingTripId).
+            LaunchedEffect(pendingTripId.value) { if (pendingTripId.value != null) screen = Screen.Trips }
             // Backups opens from Settings or from the empty Trips list; back returns there.
             var backupsFrom by rememberSaveable { mutableStateOf(Screen.Settings) }
             // The system back button leaves the sub-screens instead of closing the app.
@@ -176,6 +186,8 @@ class MainActivity : ComponentActivity() {
                                 resumeTick.intValue,
                                 onExport = { screen = Screen.Export },
                                 onRestore = { backupsFrom = Screen.Trips; screen = Screen.Backups },
+                                openTripId = pendingTripId.value,
+                                onOpenTripHandled = { pendingTripId.value = null },
                             )
                             Screen.Settings -> SettingsScreen(
                                 resumeTick.intValue,
@@ -191,6 +203,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readTagTripId(intent)
+    }
+
+    private fun readTagTripId(intent: Intent?) {
+        val id = intent?.getLongExtra(EXTRA_TAG_TRIP_ID, -1L) ?: -1L
+        if (id > 0) pendingTripId.value = id
+        intent?.removeExtra(EXTRA_TAG_TRIP_ID)
     }
 
     override fun onResume() {

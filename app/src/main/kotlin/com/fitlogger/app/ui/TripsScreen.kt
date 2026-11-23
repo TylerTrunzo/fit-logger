@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +18,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -25,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -33,10 +38,12 @@ import androidx.compose.ui.unit.sp
 import com.fitlogger.app.data.ClosedTripRow
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.SummaryJson
+import com.fitlogger.app.data.WeatherEntity
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.record.TripSummary
 import com.fitlogger.obd.warn.Warning
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,7 +58,14 @@ internal fun tripLocalTime(epochMs: Long, utcOffsetMin: Int): String =
 private class TripItem(val row: ClosedTripRow, val summary: TripSummary?)
 
 @Composable
-fun TripsScreen(resumeTick: Int, onExport: () -> Unit, onRestore: () -> Unit) {
+fun TripsScreen(
+    resumeTick: Int,
+    onExport: () -> Unit,
+    onRestore: () -> Unit,
+    /** A trip whose detail to open as soon as the list has loaded (from the after-trip notification), or null. */
+    openTripId: Long? = null,
+    onOpenTripHandled: () -> Unit = {},
+) {
     val context = LocalContext.current
     val imperial = remember(resumeTick) { Prefs.imperial(context) }
     var trips by remember { mutableStateOf<List<TripItem>?>(null) }
@@ -68,6 +82,13 @@ fun TripsScreen(resumeTick: Int, onExport: () -> Unit, onRestore: () -> Unit) {
         } catch (e: Exception) {
             error = "Could not load trips: ${e.message ?: e.javaClass.simpleName}"
         }
+    }
+
+    LaunchedEffect(trips, openTripId) {
+        val id = openTripId ?: return@LaunchedEffect
+        val list = trips ?: return@LaunchedEffect
+        list.firstOrNull { it.row.id == id }?.let { open = it }
+        onOpenTripHandled()
     }
 
     open?.let { item ->
@@ -132,6 +153,20 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
     val warnings by produceState<List<Warning>?>(null, item.row.id) {
         value = withContext(Dispatchers.IO) { runCatching { RoomTripStore.get(context).warnings(item.row.id) }.getOrNull() }
     }
+    val imperialUnits = imperial
+    val tripId = item.row.id
+    val scope = rememberCoroutineScope()
+    val weather by produceState<List<WeatherEntity>?>(null, tripId) {
+        value = withContext(Dispatchers.IO) { runCatching { RoomTripStore.get(context).weather(tripId) }.getOrNull() }
+    }
+    var tags by remember(tripId) { mutableStateOf<Set<String>?>(null) }
+    var noteText by remember(tripId) { mutableStateOf<String?>(null) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tripId) {
+        withContext(Dispatchers.IO) {
+            runCatching { RoomTripStore.get(context).let { it.tags(tripId) to (it.note(tripId) ?: "") } }.getOrNull()
+        }?.let { (t, n) -> tags = t; noteText = n }
+    }
     doc?.let { (key, text) ->
         AlertDialog(
             onDismissRequest = { doc = null },
@@ -146,6 +181,64 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
     ) {
         Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to trips") }
         Text(tripLocalTime(item.row.startMs, item.row.utcOffsetMin), style = MaterialTheme.typography.titleMedium)
+        Text("Tags", style = MaterialTheme.typography.titleSmall)
+        val currentTags = tags
+        if (currentTags == null) {
+            Text("Could not load tags.", fontSize = 15.sp)
+        } else {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TRIP_TAGS.forEach { tag ->
+                    FilterChip(
+                        selected = tag in currentTags,
+                        onClick = {
+                            val next = if (tag in currentTags) currentTags - tag else currentTags + tag
+                            tags = next
+                            scope.launch {
+                                saveError = withContext(Dispatchers.IO) {
+                                    runCatching { RoomTripStore.get(context).setTags(tripId, next) }
+                                        .exceptionOrNull()?.let { "Could not save tags: ${it.message ?: it.javaClass.simpleName}" }
+                                }
+                            }
+                        },
+                        label = { Text(tag, fontSize = 16.sp) },
+                    )
+                }
+            }
+        }
+        Text("Note", style = MaterialTheme.typography.titleSmall)
+        val currentNote = noteText
+        if (currentNote == null) {
+            Text("Could not load the note.", fontSize = 15.sp)
+        } else {
+            OutlinedTextField(
+                value = currentNote,
+                onValueChange = { noteText = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Your note about this trip") },
+            )
+            Button(
+                onClick = {
+                    val text = currentNote
+                    scope.launch {
+                        saveError = withContext(Dispatchers.IO) {
+                            runCatching { RoomTripStore.get(context).setNote(tripId, text, System.currentTimeMillis()) }
+                                .exceptionOrNull()?.let { "Could not save the note: ${it.message ?: it.javaClass.simpleName}" }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Save note") }
+        }
+        saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Text("Weather (from Open-Meteo, not measured by the car)", style = MaterialTheme.typography.titleSmall)
+        if (weather == null) {
+            Text("Could not load weather.", fontSize = 15.sp)
+        } else {
+            listOf("start" to "Start", "end" to "End").forEach { (which, label) ->
+                Text("$label: ${weatherLine(weather.orEmpty().firstOrNull { it.which == which }, imperialUnits)}", fontSize = 15.sp)
+            }
+        }
         Text("Warnings", style = MaterialTheme.typography.titleSmall)
         when {
             warnings == null -> Text("Could not load warnings.", fontSize = 15.sp)

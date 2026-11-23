@@ -179,6 +179,12 @@ interface ContextDao {
     @Query("DELETE FROM trip_tag WHERE tripId = :tripId AND tag = :tag")
     fun deleteTag(tripId: Long, tag: String)
 
+    @Query("DELETE FROM trip_tag WHERE tripId = :tripId")
+    fun deleteTags(tripId: Long)
+
+    @Query("DELETE FROM trip_note WHERE tripId = :tripId")
+    fun deleteNote(tripId: Long)
+
     @Query("SELECT * FROM trip_tag WHERE tripId = :tripId ORDER BY tag")
     fun tagsForTrip(tripId: Long): List<TagEntity>
 
