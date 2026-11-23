@@ -37,6 +37,8 @@ private class LearningCar(
     val override: (String) -> String? = { null },
     val slow: (Int) -> Boolean = { false },
     val silent: Set<Int> = emptySet(),
+    /** (ATSH command, 1-based occurrence) → true: the adapter answers `?` and keeps its header. */
+    val failAtsh: (String, Int) -> Boolean = { _, _ -> false },
 ) {
     private var protocol = "6"
     private var adapterTimeout = 0x32
@@ -94,6 +96,7 @@ private class LearningCar(
     fun reply(cmd: String, n: Int): List<String> {
         val t = now()
         log += Triple(t, header, cmd)
+        if (cmd.startsWith("ATSH") && failAtsh(cmd, n)) return ok("?")
         if (cmd.startsWith("ATSH")) header = cmd.removePrefix("ATSH")
         if (cmd.startsWith("ATSP")) protocol = cmd.removePrefix("ATSP")
         if (cmd.startsWith("ATST")) adapterTimeout = cmd.removePrefix("ATST").toInt(16)
@@ -174,7 +177,8 @@ class TripRecorderLearningTest {
         override: (String) -> String? = { null },
         slow: (Int) -> Boolean = { false },
         silent: Set<Int> = emptySet(),
-    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent)
+        failAtsh: (String, Int) -> Boolean = { _, _ -> false },
+    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent, failAtsh)
 
     private suspend fun TestScope.record(
         car: LearningCar,
@@ -341,6 +345,40 @@ class TripRecorderLearningTest {
     @Test fun largestRpmGapUnderOneSecondWhileMoving() = runTest { largestRpmGap(speedKmh = 50) }
 
     @Test fun largestRpmGapUnderOneSecondWhileStopped() = runTest { largestRpmGap(speedKmh = 0) }
+
+    @Test fun silentBlockRetriedEventuallyUnderLoad() = runTest {
+        val sink = FakeRecordSink()
+        // Every block moves, far more than the moving budget reads per second; 2620 never answers.
+        val car = car(speedKmh = 50, silent = setOf(0x2620))
+        record(car, sink, blocks = HondaBlocks.data, untilMs = 100_000)
+        val silent = car.mode22().filter { it.third == "222620" }.map { it.first }
+        assertTrue(silent.size >= 3, "silent block read at $silent")
+        assertTrue(silent.zipWithNext { a, b -> b - a }.all { it >= 30_000 }, "backed off between retries: $silent")
+        // Classification progresses for every block, VSA included (each needs at least 3 reads).
+        val reads = car.mode22().groupingBy { it.third }.eachCount()
+        val few = HondaBlocks.data.map { HondaBlocks.command(it) }.filter { it != "222620" && (reads[it] ?: 0) < 3 }
+        assertTrue(few.isEmpty(), "fewer than 3 reads: $few")
+    }
+
+    @Test fun failedHeaderSwitchDoesNotMisaddress() = runTest {
+        val sink = FakeRecordSink()
+        // The first switch to the VSA fails, and so does the second switch to the engine (the first is length learning).
+        val car = car(failAtsh = { cmd, n -> (cmd == "ATSHDA28F1" && n == 1) || (cmd == "ATSHDA0EF1" && n == 2) })
+        record(car, sink, untilMs = 10_000)
+        val log = car.log
+        val failedVsa = log.indexOfFirst { it.third == "ATSHDA28F1" }
+        assertTrue(failedVsa >= 0)
+        // The block request that needed the failed switch is not sent.
+        assertTrue(log[failedVsa + 1].third != "224000", "${log.subList(failedVsa, failedVsa + 3)}")
+        // Nothing is ever sent to the wrong module: the header is re-sent after each failure.
+        val trip = car.afterTripStart()
+        assertTrue(trip.filter { it.third == "224000" }.all { it.second == "DA28F1" }, "$trip")
+        assertTrue(trip.filter { it.third.startsWith("22") && it.third != "224000" }.all { it.second == "DA0EF1" }, "$trip")
+        assertTrue(trip.filter { it.third.startsWith("01") }.all { it.second == "DA0EF1" }, "$trip")
+        assertTrue(log.count { it.third == "ATSHDA28F1" } >= 2 && log.count { it.third == "ATSHDA0EF1" } >= 3)
+        assertTrue(sink.samples.any { it.key == "did_4000" }, "the VSA block is read once the switch works")
+        assertTrue(sink.samples.count { it.key == "rpm" && it.tMs > 5_000 } > 10)
+    }
 
     @Test fun noLearningAfterSlowTimingFallback() {
         val engine = EcuInfo(HondaBlocks.ENGINE_RESPONSE, setOf(0x0C), emptySet(), emptySet())

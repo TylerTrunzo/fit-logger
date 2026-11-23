@@ -62,6 +62,8 @@ internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, standardMs: 
         if (spent + est > budget) break
         val switches = (if (lastHeader != h) 1 else 0) + (if (h != HondaBlocks.ENGINE_RESPONSE) 1 else 0)
         if (standardMs + spent + est * (1 + switches) > BlockScheduler.FAST_TIER_TARGET_MS) break
+        // A failed header switch: the request is not sent, not counted, and the block keeps its turn.
+        if (!select(h)) break
         val s = stat(h, BLOCK_STAT_BASE or id.did)
         s.requests++
         val data = readBlock(id)

@@ -60,7 +60,7 @@ class BlockSchedulerTest {
         assertEquals(emptyList<BlockId>(), s.next(4_500, 1_000))
         assertEquals(listOf(e(1)), s.next(5_000, 1_000))
         assertEquals(listOf(e(1)), s.next(33_999, 1_000))
-        assertEquals(listOf(e(1), e(2)), s.next(34_000, 1_000))
+        assertEquals(listOf(e(2), e(1)), s.next(34_000, 1_000)) // the steady read is reserved, so it leads
     }
 
     @Test
@@ -87,8 +87,8 @@ class BlockSchedulerTest {
         assertEquals(BlockClass.MOVING, s.classOf(e(1)))
         assertEquals(BlockClass.STEADY, s.classOf(e(2)))
         assertEquals(BlockClass.UNKNOWN, s.classOf(e(3)))
-        // moving first, then unknown, then (never-read, hence overdue) steady
-        assertEquals(listOf(e(1), e(3), e(2)), s.next(0, 1_000))
+        // Reserved non-moving work leads (unknown, then the never-read, hence overdue, steady), then moving.
+        assertEquals(listOf(e(3), e(2), e(1)), s.next(0, 1_000))
     }
 
     @Test
@@ -138,6 +138,53 @@ class BlockSchedulerTest {
         s.onRead(e(1), 400_001, null)
         assertEquals(emptyList<BlockId>(), s.next(400_002 + 100, 1_000)) // one null: 30 s, not 5 min
         assertEquals(listOf(e(1)), s.next(400_001 + 30_000, 1_000))
+    }
+
+    /** Runs [s] for [durationMs]: a batch every [stepMs] with [budgetMs], every chosen block read; returns reads per block. */
+    private fun drive(s: BlockScheduler, durationMs: Long, stepMs: Long, budgetMs: Long, data: (BlockId, Long) -> ByteArray?): Map<BlockId, Int> {
+        val reads = HashMap<BlockId, Int>()
+        var t = 0L
+        while (t < durationMs) {
+            for (id in s.next(t, budgetMs)) {
+                s.onRead(id, t, data(id, t))
+                reads[id] = (reads[id] ?: 0) + 1
+            }
+            t += stepMs
+        }
+        return reads
+    }
+
+    @Test
+    fun nonMovingNotStarvedWhenManyMoving() {
+        val moving = (1..40).map { e(it) }
+        val unknown = (101..110).map { e(it) }
+        val changing = { id: BlockId, t: Long -> if (id in moving) bytes(t.toInt() and 0xFF, (t shr 8).toInt()) else bytes(7) }
+        // Budget for 8 reads per batch, a batch every 500 ms: 40 moving blocks want 80 reads a second.
+        val s = BlockScheduler(moving + unknown, moving.associateWith { BlockClass.MOVING })
+        val reads = drive(s, 60_000, 500, 400, changing)
+        unknown.forEach { assertTrue((reads[it] ?: 0) >= 3, "$it read ${reads[it]} times") }
+        moving.forEach { assertTrue((reads[it] ?: 0) >= 15, "$it read ${reads[it]} times") }
+        // Constant bytes: classification finished despite the load.
+        unknown.forEach { assertEquals(BlockClass.STEADY, s.classOf(it)) }
+
+        // One read per batch (a small moving budget): every 4th read is non-moving work.
+        val one = BlockScheduler(moving + unknown, moving.associateWith { BlockClass.MOVING })
+        val oneReads = drive(one, 60_000, 100, 50, changing)
+        unknown.forEach { assertEquals(BlockClass.STEADY, one.classOf(it), "$it after ${oneReads[it]} reads") }
+        // ...and moving blocks keep most of the reads.
+        assertTrue(moving.sumOf { oneReads[it] ?: 0 } >= 400, "moving reads ${moving.sumOf { oneReads[it] ?: 0 }} of 600")
+    }
+
+    @Test
+    fun steadyAndRefusedMovingRetriedUnderLoad() {
+        val moving = (1..40).map { e(it) }
+        val refused = e(200)
+        val steady = e(300)
+        val remembered = (moving + refused).associateWith { BlockClass.MOVING } + (steady to BlockClass.STEADY)
+        val s = BlockScheduler(moving + refused + steady, remembered)
+        val reads = drive(s, 65_000, 500, 400) { id, t -> if (id == refused) null else if (id == steady) bytes(1) else bytes(t.toInt() and 0xFF) }
+        assertEquals(3, reads[refused], "refused moving block: at 0, 30 s, 60 s")
+        assertEquals(3, reads[steady], "steady block: at 0, 30 s, 60 s")
     }
 
     @Test

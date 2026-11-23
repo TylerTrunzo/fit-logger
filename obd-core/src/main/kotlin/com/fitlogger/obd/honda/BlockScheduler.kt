@@ -8,8 +8,13 @@ enum class BlockClass { UNKNOWN, MOVING, STEADY }
  *
  * Priority: overdue MOVING blocks (oldest first), then UNKNOWN blocks with fewer than [UNKNOWN_READS] reads
  * (round-robin), then UNKNOWN blocks past their [UNKNOWN_READS] but not yet classified (at the moving cadence),
- * then overdue STEADY blocks. After a refused or silent read a block waits [STEADY_EVERY_MS]; after 3 in a row it
- * waits [NULL_BACKOFF_MS]; a successful read clears that.
+ * then retries of MOVING blocks whose last read failed, then overdue STEADY blocks. After a refused or silent read a
+ * block waits [STEADY_EVERY_MS]; after 3 in a row it waits [NULL_BACKOFF_MS]; a successful read clears that.
+ *
+ * So that many moving blocks cannot starve the rest, everything but plain MOVING reads is "non-moving work" and gets
+ * reserved slots, which lead the batch: at least 1 in every [NON_MOVING_EVERY] slots of a batch, at least 1 in any
+ * batch with room for 2 reads, and 1 whenever the last [NON_MOVING_EVERY] − 1 reads were all moving (this covers
+ * one-read batches). Moving blocks keep oldest-first round-robin in the remaining slots.
  */
 class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass> = emptyMap()) {
     companion object {
@@ -27,6 +32,8 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
         const val FAST_TIER_TARGET_MS = FAST_TIER_FLOOR_MS - FAST_TIER_MARGIN_MS
         const val NULL_BACKOFF_MS = 300_000L
         private const val NULL_BACKOFF_AFTER = 3
+        /** At least one slot in this many goes to non-moving work. */
+        const val NON_MOVING_EVERY = 4
     }
 
     private class State(val id: BlockId, val order: Int, var cls: BlockClass) {
@@ -41,6 +48,8 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
         State(id, i, remembered[id] ?: BlockClass.UNKNOWN)
     }
     private val byId: Map<BlockId, State> = states.associateBy { it.id }
+    /** Plain MOVING reads since the last non-moving one. */
+    private var movingRun = 0
 
     /** Blocks to read now, at most [budgetMs] worth at [EST_READ_MS] each; same-module blocks adjacent. */
     fun next(nowMs: Long, budgetMs: Long): List<BlockId> {
@@ -48,7 +57,9 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
         if (max <= 0) return emptyList()
         val byAge = compareBy<State>({ it.lastReadMs }, { it.order })
 
-        val moving = states.filter { it.cls == BlockClass.MOVING && due(it, nowMs, MOVING_EVERY_MS) }
+        val moving = states.filter { isMovingWork(it) && due(it, nowMs, MOVING_EVERY_MS) }
+            .sortedWith(byAge)
+        val retries = states.filter { it.cls == BlockClass.MOVING && it.nulls > 0 && due(it, nowMs, MOVING_EVERY_MS) }
             .sortedWith(byAge)
         val unknown = states.filter { it.cls == BlockClass.UNKNOWN && it.reads < UNKNOWN_READS && due(it, nowMs, 0L) }
             .sortedWith(compareBy<State>({ it.reads }, { it.lastReadMs }, { it.order }))
@@ -58,7 +69,10 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
         val steady = states.filter { it.cls == BlockClass.STEADY && due(it, nowMs, STEADY_EVERY_MS) }
             .sortedWith(byAge)
 
-        val chosen = (moving + unknown + unfinished + steady).take(max)
+        val nonMoving = unknown + unfinished + retries + steady
+        val owed = if (movingRun >= NON_MOVING_EVERY - 1) 1 else 0
+        val reserved = minOf(nonMoving.size, maxOf(max / NON_MOVING_EVERY, if (max >= 2) 1 else 0, owed))
+        val chosen = (nonMoving.take(reserved) + moving + nonMoving.drop(reserved)).take(max)
         // Group by module in order of first appearance so header switches are minimal; priority order is kept inside.
         val moduleOrder = chosen.map { it.id.module }.distinct()
         return chosen.sortedBy { moduleOrder.indexOf(it.id.module) }.map { it.id }
@@ -67,6 +81,7 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
     /** Records a read attempt; [data] is null when the module refused or did not answer. */
     fun onRead(id: BlockId, nowMs: Long, data: ByteArray?) {
         val s = byId[id] ?: return
+        movingRun = if (isMovingWork(s)) movingRun + 1 else 0
         s.lastReadMs = nowMs
         if (data == null) {
             s.nulls++
@@ -90,6 +105,8 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
     /** Classes worth remembering across trips; UNKNOWN is omitted. */
     fun classes(): Map<BlockId, BlockClass> =
         states.filter { it.cls != BlockClass.UNKNOWN }.associate { it.id to it.cls }
+
+    private fun isMovingWork(s: State) = s.cls == BlockClass.MOVING && s.nulls == 0
 
     private fun due(s: State, nowMs: Long, everyMs: Long): Boolean {
         if (s.lastReadMs == Long.MIN_VALUE) return true

@@ -205,12 +205,17 @@ internal class Recorder(
         lengths[ecu.responseHeader] = learned
     }
 
-    /** Addresses requests to the module answering with [responseHeader], sending ATSH only when it changes. */
-    internal suspend fun select(responseHeader: Int) {
-        if (lastHeader != responseHeader) {
-            session.command(requestHeaderCommand(responseHeader))
-            lastHeader = responseHeader
-        }
+    /**
+     * Addresses requests to the module answering with [responseHeader], sending ATSH only when it changes. False when
+     * the adapter did not answer `OK`: the header is then unknown (the next request sends ATSH again) and the request
+     * that needed it must not be sent, or it could reach the wrong module.
+     */
+    internal suspend fun select(responseHeader: Int): Boolean {
+        if (lastHeader == responseHeader) return true
+        val r = session.command(requestHeaderCommand(responseHeader))
+        val ok = r is ElmResponse.Lines && r.lines.any { it.equals("OK", ignoreCase = true) }
+        lastHeader = if (ok) responseHeader else null
+        return ok
     }
 
     /**
@@ -218,7 +223,7 @@ internal class Recorder(
      * count as the ECU answering for trip-end detection: only the standard polling decides that.
      */
     internal suspend fun requestFrom(responseHeader: Int, cmd: String): List<ByteArray>? {
-        select(responseHeader)
+        if (!select(responseHeader)) return null
         val r = session.command(cmd)
         if (r !is ElmResponse.Lines) return null
         return reassembleAll(parseCanLines(r.lines))[responseHeader]?.takeIf { it.isNotEmpty() }
@@ -226,7 +231,7 @@ internal class Recorder(
 
     /** All completed messages from [ecu] for [cmd], or null if it did not answer. */
     internal suspend fun requestAll(ecu: EcuInfo, cmd: String): List<ByteArray>? {
-        select(ecu.responseHeader)
+        if (!select(ecu.responseHeader)) return null
         val r = session.command(cmd)
         if (r !is ElmResponse.Lines) return null
         val msgs = reassembleAll(parseCanLines(r.lines))[ecu.responseHeader]?.takeIf { it.isNotEmpty() } ?: return null
@@ -235,7 +240,7 @@ internal class Recorder(
     }
 
     internal suspend fun request(ecu: EcuInfo, cmd: String): ByteArray? {
-        select(ecu.responseHeader)
+        if (!select(ecu.responseHeader)) return null
         val r = session.command(cmd)
         if (r !is ElmResponse.Lines) return null
         val p = reassemble(parseCanLines(r.lines))[ecu.responseHeader] ?: return null
