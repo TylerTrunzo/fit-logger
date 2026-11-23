@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test
 import java.io.IOException
 
 /** Keeps everything the recorder hands over. */
-private class FakeRecordSink(var open: Long? = null) : RecordSink {
+internal class FakeRecordSink(var open: Long? = null) : RecordSink {
     data class End(val tMs: Long, val reason: String, val stats: List<PollStat>)
 
     val starts = mutableListOf<Long>()
