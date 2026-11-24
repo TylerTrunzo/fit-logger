@@ -79,12 +79,25 @@ build notes (the v1 build ledger).
 
 ## v0.3.0 (small issues left, none loses data or stores a fake reading)
 
-- A short, quiet start-up: a Stop tapped just as a trip starts could end the trip as "stopped".
+- ~~A short, quiet start-up: a Stop tapped just as a trip starts could end the trip as "stopped".~~ Fixed in v0.4.0.
 - Warnings and alerts: no tests at the exact limits (fuel trim 10.0, 13.5 V, 300 s); the live-alert hold times assume an update about once a second; the check-engine light is compared to exactly 1.
 - Warnings history picks the "previous trip" by trip number rather than start time.
 - Weather: the error log says "will retry" for answers that will not be retried; an invalid number can show as 0.0.
-- Trip notes: the note is saved a moment after typing, so killing the app within one second loses the last words; a "not found" notice can linger.
+- Trip notes: ~~the note is saved a moment after typing, so killing the app within one second loses the last words~~ (fixed in v0.4.0: saved when the app goes to the background); a "not found" notice can linger.
 - Trip README: wording says "previous trip" and "three trips" in fixed text; the Units row leaves out the US-gallon exception; the adapter address is written in the scan README.
-- Honda scan: the 30-second re-check can take up to about 55 s; a scan Start tapped just as one finishes can be ignored; Mode 19 failure type 00 gets no second pass; some commands are not checked for a matching echo; the file reads the database in two passes, so a scan still running can show slightly different numbers.
+- Honda scan: the 30-second re-check can take up to about 55 s; a scan Start tapped just as one finishes can be ignored; Mode 19 failure type 00 gets no second pass; ~~some commands are not checked for a matching echo~~ (fixed in v0.4.0 for Modes 19 and 1A); the file reads the database in two passes, so a scan still running can show slightly different numbers.
 - Damaged-database recovery: a file that was only partly moved is reported as left in place; the "left in place" message can show once more after a restore; a failed flag-clear could set aside a healthy database (rare); a few extra app restarts are possible in odd cases.
 - Not covered by tests yet: the new Settings, scan and notification screens on a real phone; starting, stopping and restoring wiring in the service and activity; the first run of the version 1 to 2 database upgrade on a phone (the owner checklist covers it).
+- Fixed in v0.4.0: a scan refused after it stopped trip logging now starts looking for the car again; the scan file now fills in the VIN from the engine's stored answer.
+
+## v0.4.0 (small issues left, none loses data or stores a fake reading)
+
+- Honda learning: when standard rounds take 650 to 750 ms, learning can stall for a round; with two modules the "reserved first" comment overstates what is guaranteed; a block batch of 5 to 7 slots reserves only one slot for unfinished blocks.
+- Honda learning: block classes (moving / steady) are not saved when the link is lost, and the `honda_learning` event is not written again on a trip that continues after a reconnect.
+- Honda learning: the saved block classes are written with a hand-made text format (checked, but a standard library would be cleaner); one constant for the null-reply back-off is unused.
+- Starting: a trigger that extends a window already running does not give it a fresh fast phase; the remembered socket method is not tied to the adapter's address; the short failure reason is a guess from Android's error text; the retry loop has no test.
+- Pause: for a moment after pausing the Pause button can still show; during the 30 s reconnect after a lost link the screen can still show Pause while it is trying again.
+- Learning test: if you stop at the "Is the selector in P?" question the step gets an end marker without a start; a test left waiting at that question never ends by itself until the app closes; a test is lost if Android kills the app.
+- Car Bluetooth guard: the automatic clear of a matching address has no test; the new screens are only checked by building, not by tests (the owner checklist covers them).
+- Cluster scan: the 3-hour wake-lock limit is shorter than a very slow run (it can be resumed); the number 65536 is written into the scan README by hand; one hint wording could be clearer.
+- Not covered by tests yet: the first run of the version 2 to 3 database upgrade on a phone, restoring a version 2 backup, the service wiring for the guided test and the scan screens (the owner checklist covers them).

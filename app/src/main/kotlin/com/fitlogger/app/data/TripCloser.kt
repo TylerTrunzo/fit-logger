@@ -58,12 +58,10 @@ object TripCloser {
         val numbers = LinkedHashMap<String, Double?>()
         val texts = LinkedHashMap<String, String?>()
         for (key in TripSummarizer.columnDocs.keys) {
-            if (key in TEXT_COLUMNS) texts[key] = null else numbers[key] = null
+            if (key in TripSummarizer.textKeys) texts[key] = null else numbers[key] = null
         }
         numbers["duration_s"] = (endMs - startMs) / 1000.0
         texts["flags"] = "$REASON; $SUMMARY_FAILED"
         return TripSummary(numbers, texts)
     }
-
-    private val TEXT_COLUMNS = setOf("dtc_codes", "dtc_scan_status", "readiness", "flags")
 }

@@ -30,7 +30,13 @@ class CommandGuardTest {
 
     @Test
     fun tripProfileRefusesScanServices() =
-        assertRefused(TRIP, words("22F190 21 2101 1902FF 1A90 2400 020C00"))
+        assertRefused(TRIP, words("21 2101 1902FF 1A90 2400 020C00"))
+
+    @Test
+    fun tripProfileAllowsSingleDidMode22() {
+        assertAllowed(TRIP, words("222610 22F190"))
+        assertRefused(TRIP, words("222610F190 2226 22 2E2610FF"))
+    }
 
     @Test
     fun scanProfileAllowsShapes() = assertAllowed(

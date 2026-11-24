@@ -33,6 +33,17 @@ class RoomRecordSinkTest {
     private fun s(tMs: Long, key: String, v: Double?, source: String = ecu) = Sample(tMs, source, key, v, null)
     private fun trip() = store.trips.values.single()
 
+    @Test fun eventOnOpenTripRefusedWithoutTrip() {
+        assertFalse(sink.eventOnOpenTrip(TripEvent(now, "learning_marker", "baseline:start")))
+        assertTrue(store.looseEvents.isEmpty(), "a refused marker is not written between trips")
+        sink.tripStarted(now, report)
+        assertTrue(sink.eventOnOpenTrip(TripEvent(now, "learning_marker", "baseline:start")))
+        assertEquals(listOf("baseline:start"), trip().events.filter { it.type == "learning_marker" }.map { it.detail })
+        sink.tripEnded(now + 1000, "engine_off", emptyList())
+        assertFalse(sink.eventOnOpenTrip(TripEvent(now, "learning_marker", "baseline:end")))
+        assertEquals(1, trip().events.count { it.type == "learning_marker" })
+    }
+
     @Test fun flushesWithin2s() {
         sink.tripStarted(now, report)
         sink.samples(listOf(s(now, "rpm", 800.0)))

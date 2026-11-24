@@ -27,8 +27,9 @@ import java.io.IOException
         WarningEntity::class, WeatherEntity::class, TagEntity::class, NoteEntity::class,
         ScanRunEntity::class, ScanReplyEntity::class,
     ],
-    // 1 -> 2 only adds tables; Room generates the migration from the committed schemas (never destructive).
-    autoMigrations = [AutoMigration(from = 1, to = 2)],
+    // 1 -> 2 only adds tables, 2 -> 3 only adds the nullable `scan_run.kind`; Room generates both migrations from the
+    // committed schemas (never destructive) and chains them for an older file.
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
     version = FitDatabase.SCHEMA_VERSION,
     exportSchema = true,
 )
@@ -65,7 +66,7 @@ abstract class FitDatabase : RoomDatabase() {
         private const val TAG = "FitDatabase"
 
         /** Room schema version; also what a backup's manifest records and what a restore compares against. */
-        const val SCHEMA_VERSION = 2
+        const val SCHEMA_VERSION = 3
         const val NAME = "fitlogger.db"
 
         @Volatile private var instance: FitDatabase? = null

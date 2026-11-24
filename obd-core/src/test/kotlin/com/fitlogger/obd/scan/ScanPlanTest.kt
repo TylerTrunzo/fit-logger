@@ -103,6 +103,23 @@ class ScanPlanTest {
     }
 
     @Test
+    fun moduleFullIs65536AndPassesScanGuard() {
+        assertEquals("60", ScanPlan.CLUSTER)
+        val m = ScanPlan.moduleFull(ScanPlan.CLUSTER)
+        assertEquals(65536, m.size)
+        assertEquals("220000", m.first().command)
+        assertEquals("22FFFF", m.last().command)
+        assertEquals("F190", m[0xF190].ident)
+        assertEquals("22F190", m[0xF190].command)
+        assertTrue(m.all { it.step == ScanStep.MODULES && it.module == "60" && it.header == "DA60F1" && it.service == 0x22 })
+        assertEquals(65536, m.map { it.command }.toSet().size)
+        assertTrue(CommandGuard.allowed("ATSHDA60F1", SCAN))
+        for (r in m) assertTrue(CommandGuard.allowed(r.command, SCAN), "refused ${r.command}")
+        // a lower-case module is addressed the same way
+        assertEquals("DA60F1", ScanPlan.moduleFull("60").first().header)
+    }
+
+    @Test
     fun everyPlannedCommandPassesScanGuard() {
         val all = ScanPlan.discovery() + ScanPlan.engineBase() + ScanPlan.engineDtcReads() +
             ScanPlan.engineMode19(listOf("012345")) + ScanPlan.engineMode24(listOf(0xF190)) + ScanPlan.moduleSmart("28")

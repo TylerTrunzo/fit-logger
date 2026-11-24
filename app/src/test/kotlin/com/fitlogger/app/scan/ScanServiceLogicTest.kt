@@ -4,6 +4,7 @@ import com.fitlogger.app.ServiceState
 import com.fitlogger.app.auto.Trigger
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.obd.record.RecorderStatus
+import com.fitlogger.obd.scan.ScanKind
 import com.fitlogger.obd.scan.ScanStatus
 import com.fitlogger.obd.scan.ScanStep
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -53,6 +54,25 @@ class ScanServiceLogicTest {
         assertEquals(Trigger.ScanEnded(probe = false), ScanServiceLogic.scanEndedTrigger(started = true, current = false, last = ScanStatus.Finished))
         // refused before the scan ran (capture running, no adapter)
         assertEquals(Trigger.ScanEnded(probe = false), ScanServiceLogic.scanEndedTrigger(started = false, current = true, last = null))
+    }
+
+    @Test
+    fun refusedScanAfterStoppingTripProbes() {
+        // E.g. no adapter address, found only after trip logging was already stopped for the scan.
+        assertEquals(
+            Trigger.ScanEnded(probe = true),
+            ScanServiceLogic.scanEndedTrigger(started = false, current = true, last = null, stoppedTrip = true),
+        )
+        // A newer run took over: it hands the car back itself.
+        assertEquals(
+            Trigger.ScanEnded(probe = false),
+            ScanServiceLogic.scanEndedTrigger(started = false, current = false, last = null, stoppedTrip = true),
+        )
+        // A scan that ran ends as before, whether or not it had stopped trip logging first.
+        assertEquals(
+            Trigger.ScanEnded(probe = false),
+            ScanServiceLogic.scanEndedTrigger(started = true, current = true, last = ScanStatus.Paused("engine_off"), stoppedTrip = true),
+        )
     }
 
     @Test
@@ -111,6 +131,53 @@ class ScanServiceLogicTest {
     fun idleTripLoggingIsFree() {
         assertEquals(TripConflict.Free, ScanServiceLogic.tripConflict(ServiceState(), captureRunning = false))
         assertEquals(TripConflict.Free, ScanServiceLogic.tripConflict(ServiceState(recorder = RecorderStatus.Ended("stopped")), captureRunning = false))
+    }
+
+    private fun run(id: Long, status: String, kind: String?) =
+        ScanRunEntity(id, startedMs = id * 1_000, finishedMs = null, appVersion = "0.4.0", adapterId = null, vin = null, status = status, pauseReason = null, kind = kind)
+
+    @Test
+    fun nullKindIsStandard() {
+        assertEquals(ScanKind.STANDARD, ScanKind.of(null))
+        assertEquals(ScanKind.STANDARD, ScanKind.of("standard"))
+        assertEquals(ScanKind.CLUSTER_FULL, ScanKind.of("cluster_full"))
+        assertEquals("cluster_full", ScanKind.CLUSTER_FULL.dbName)
+
+        // The owner's finished v0.3.0 scan (kind null): the standard run shown and saved, never resumed as a cluster run.
+        val owners = run(1, "done", null)
+        assertEquals(owners, ScanServiceLogic.latestOfKind(listOf(owners), ScanKind.STANDARD))
+        assertEquals(null, ScanServiceLogic.latestOfKind(listOf(owners), ScanKind.CLUSTER_FULL))
+        assertEquals(null, ScanServiceLogic.runToResume(listOf(owners), ScanKind.STANDARD))
+        assertEquals(null, ScanServiceLogic.runToResume(listOf(owners), ScanKind.CLUSTER_FULL))
+
+        // An unfinished v0.3.0 run resumes as the standard scan only.
+        val paused = run(1, "paused", null)
+        assertEquals(paused, ScanServiceLogic.runToResume(listOf(paused), ScanKind.STANDARD))
+        assertEquals(null, ScanServiceLogic.runToResume(listOf(paused), ScanKind.CLUSTER_FULL))
+    }
+
+    @Test
+    fun latestUnfinishedRunPerKind() {
+        val owners = run(1, "done", null)
+        val cluster = run(2, "paused", "cluster_full")
+        val standard = run(3, "stopped", "standard")
+        // in any order: the newest unfinished run of the requested kind
+        for (runs in listOf(listOf(owners, cluster, standard), listOf(standard, cluster, owners))) {
+            assertEquals(standard, ScanServiceLogic.runToResume(runs, ScanKind.STANDARD))
+            assertEquals(cluster, ScanServiceLogic.runToResume(runs, ScanKind.CLUSTER_FULL))
+            assertEquals(standard, ScanServiceLogic.latestOfKind(runs, ScanKind.STANDARD))
+            assertEquals(cluster, ScanServiceLogic.latestOfKind(runs, ScanKind.CLUSTER_FULL))
+        }
+        // a finished cluster run is not resumed; an older unfinished one of that kind is, a killed "running" one too
+        val doneCluster = run(4, "done", "cluster_full")
+        val left = run(5, "running", "standard")
+        val runs = listOf(owners, cluster, standard, doneCluster, left)
+        assertEquals(cluster, ScanServiceLogic.runToResume(runs, ScanKind.CLUSTER_FULL))
+        assertEquals(doneCluster, ScanServiceLogic.latestOfKind(runs, ScanKind.CLUSTER_FULL))
+        assertEquals(left, ScanServiceLogic.runToResume(runs, ScanKind.STANDARD))
+        // nothing to resume: a new run
+        assertEquals(null, ScanServiceLogic.runToResume(listOf(owners, doneCluster), ScanKind.CLUSTER_FULL))
+        assertEquals(null, ScanServiceLogic.runToResume(emptyList(), ScanKind.STANDARD))
     }
 
     @Test

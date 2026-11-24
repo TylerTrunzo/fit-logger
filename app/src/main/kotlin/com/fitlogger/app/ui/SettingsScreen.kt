@@ -22,6 +22,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.fitlogger.app.auto.carChoices
+import com.fitlogger.app.auto.clearCarIfAdapter
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,6 +69,7 @@ fun SettingsScreen(
     onOpenDiagnostic: () -> Unit,
     onOpenBackups: () -> Unit,
     onOpenScan: () -> Unit,
+    onOpenLearningTest: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -84,6 +87,7 @@ fun SettingsScreen(
     var imperial by remember { mutableStateOf(Prefs.imperial(context)) }
     var odometer by remember { mutableStateOf(Prefs.odometerUnit(context)) }
     var weatherOn by remember { mutableStateOf(Prefs.weatherOn(context)) }
+    var hondaLearning by remember { mutableStateOf(Prefs.hondaLearning(context)) }
 
     var typed by remember { mutableStateOf("") }
     var alsoBackups by remember { mutableStateOf(false) }
@@ -108,7 +112,11 @@ fun SettingsScreen(
                     selected = adapter,
                     placeholder = "Choose a device",
                     enabled = !busy,
-                    onSelect = { adapter = it; Prefs.adapter(context).edit().putString(Prefs.KEY_ADAPTER, it).apply() },
+                    onSelect = {
+                        adapter = it
+                        Prefs.adapter(context).edit().putString(Prefs.KEY_ADAPTER, it).apply()
+                        if (clearCarIfAdapter(context)) car = null
+                    },
                 )
                 if (busy) Text("Stop logging or the Honda scan before changing the adapter.", style = MaterialTheme.typography.bodyMedium)
             }
@@ -118,7 +126,7 @@ fun SettingsScreen(
         Text("Logging starts when the phone connects to this device. Leave it empty to turn that off.", style = MaterialTheme.typography.bodyMedium)
         if (bonded is Bonded.Found) {
             DevicePicker(
-                devices = bonded.devices,
+                devices = bonded.devices.filter { it.address in carChoices(bonded.devices.map { d -> d.address }, adapter) },
                 selected = car,
                 placeholder = "None",
                 noneLabel = "None",
@@ -150,6 +158,22 @@ fun SettingsScreen(
             "Sends each trip's date and location rounded to about 1 km to Open-Meteo, a free weather service, when on Wi-Fi.",
             style = MaterialTheme.typography.bodyMedium,
         )
+
+        Text("Honda learning", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (hondaLearning) "Honda learning is on" else "Honda learning is off", Modifier.weight(1f))
+            Switch(checked = hondaLearning, onCheckedChange = {
+                hondaLearning = it
+                Prefs.app(context).edit().putBoolean(Prefs.KEY_HONDA_LEARNING, it).apply()
+            })
+        }
+        Text(
+            "Records the car's Honda data blocks on every drive so they can be decoded. Standard readings update about half as often while this is on.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(onClick = onOpenLearningTest, modifier = Modifier.fillMaxWidth()) { Text("Learning test") }
+        Text("A guided 15-minute test while parked, so the decoder has exact moments to match.", style = MaterialTheme.typography.bodyMedium)
 
         Text("Odometer entry unit", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

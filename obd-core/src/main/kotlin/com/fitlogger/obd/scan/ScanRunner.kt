@@ -64,7 +64,9 @@ sealed interface ScanStatus {
 }
 
 /**
- * The resumable, read-only Honda scan. Every command goes through an [ElmSession] with the scan guard profile.
+ * The resumable, read-only Honda scan. A [ScanKind.STANDARD] run asks discovery, the engine and the other modules; a
+ * [ScanKind.CLUSTER_FULL] run asks only [ScanPlanSource.moduleFull] of the cluster. Every command goes through an
+ * [ElmSession] with the scan guard profile.
  * It runs only while the engine ECU reports RPM > 0 and speed 0, checked before the first request and every
  * [CHECK_EVERY_MS]; otherwise it stores what it has, emits [ScanStatus.Paused] and sends nothing more. Requests
  * already in [ScanSink.done] are skipped, so a later run continues where the last one stopped. The caller owns
@@ -102,6 +104,7 @@ object ScanRunner {
     private val MODULE = Regex("[0-9A-F]{2}")
     private val DTC = Regex("[0-9A-F]{6}")
     private const val TESTER = "F1"
+    private val DTC_ADDRESSED_19 = setOf("04", "06", "09", "10", "18", "19")
 
     fun run(
         transport: Transport,
@@ -109,10 +112,14 @@ object ScanRunner {
         transcript: TranscriptSink,
         clock: () -> Long,
         plan: ScanPlanSource = ScanPlan,
+        kind: ScanKind = ScanKind.STANDARD,
     ): Flow<ScanStatus> = flow {
         val scan = Scan(ElmSession(transport, transcript, clock, GuardProfile.SCAN), sink, clock, this)
         try {
-            scan.execute(plan)
+            when (kind) {
+                ScanKind.STANDARD -> scan.execute(plan)
+                ScanKind.CLUSTER_FULL -> scan.executeCluster(plan)
+            }
         } finally {
             // Also on cancellation (the owner stopped) or a lost link: keep what was asked so far. Non-suspending.
             runCatching { scan.flush() }
@@ -155,9 +162,7 @@ object ScanRunner {
         private var lastCheck = 0L
 
         suspend fun execute(plan: ScanPlanSource) {
-            session.command("ATZ", RESET_TIMEOUT_MS)
-            INIT.forEach { session.command(it) }
-            if (!parked()) return
+            if (!start()) return
 
             if (!sweep(plan.discovery())) return
             if (!sweep(plan.engineBase())) return
@@ -175,6 +180,21 @@ object ScanRunner {
             for (m in modules) if (!sweep(plan.moduleSmart(m))) return
             flush()
             out.emit(ScanStatus.Finished)
+        }
+
+        /** The full cluster sweep: the same start, precondition checks, pausing, batching and resume. */
+        suspend fun executeCluster(plan: ScanPlanSource) {
+            if (!start()) return
+            if (!sweep(plan.moduleFull(ScanPlan.CLUSTER))) return
+            flush()
+            out.emit(ScanStatus.Finished)
+        }
+
+        /** Resets and sets up the adapter, then checks the car is parked with the engine running. */
+        private suspend fun start(): Boolean {
+            session.command("ATZ", RESET_TIMEOUT_MS)
+            INIT.forEach { session.command(it) }
+            return parked()
         }
 
         fun flush() {
@@ -350,12 +370,22 @@ object ScanRunner {
             }
         }
 
-        /** A positive reply must echo the requested DID (22, 24) or PID / identifier byte (01, 02, 06, 09, 21, 1A). */
+        /** Mode 19: byte 1 is the sub-function; for the DTC-addressed ones the next 3 bytes are the requested DTC. */
+        private fun echoMatchesMode19(id: String, payload: ByteArray): Boolean {
+            val sub = id.take(2).uppercase()
+            if (payload.size < 2 || "%02X".format(payload[1].toInt() and 0xFF) != sub) return false
+            if (sub !in DTC_ADDRESSED_19) return true
+            return payload.size >= 5 && id.length >= 8 &&
+                payload.copyOfRange(2, 5).joinToString("") { "%02X".format(it.toInt() and 0xFF) } == id.substring(2, 8).uppercase()
+        }
+
+        /** A positive reply must echo the requested DID (22, 24) or PID / identifier byte (01, 02, 06, 09, 19, 21, 1A). */
         private fun echoMatches(req: ScanRequest, payload: ByteArray): Boolean {
             fun byteAt(i: Int) = payload[i].toInt() and 0xFF
             val id = req.ident
             return when (req.service) {
                 0x22, 0x24 -> payload.size >= 3 && "%02X%02X".format(byteAt(1), byteAt(2)) == id.uppercase()
+                0x19 -> echoMatchesMode19(id, payload)
                 0x01, 0x02, 0x06, 0x09, 0x21, 0x1A -> payload.size >= 2 && "%02X".format(byteAt(1)) == id.take(2).uppercase()
                 else -> true
             }

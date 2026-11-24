@@ -10,6 +10,9 @@ import com.fitlogger.obd.TranscriptEntry
 import com.fitlogger.obd.TranscriptSink
 import com.fitlogger.obd.Transport
 import com.fitlogger.obd.headerName
+import com.fitlogger.obd.honda.BlockId
+import com.fitlogger.obd.honda.BlockScheduler
+import com.fitlogger.obd.honda.HondaBlocks
 import com.fitlogger.obd.parseCanLines
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.pids.learnLength
@@ -41,8 +44,23 @@ object TripRecorder {
         clock: () -> Long,
         previousDistanceSinceClearKm: Double?,
         config: RecorderConfig = RecorderConfig(),
+        blockStore: BlockClassStore? = null,
+    ): Flow<RecorderStatus> =
+        run(transport, sink, transcript, clock, previousDistanceSinceClearKm, config, blockStore, HondaBlocks.data, HondaBlocks.identification)
+
+    /** [blocks] and [identification] replace the Honda catalog in tests; production always reads [HondaBlocks]. */
+    internal fun run(
+        transport: Transport,
+        sink: RecordSink,
+        transcript: TranscriptSink,
+        clock: () -> Long,
+        previousDistanceSinceClearKm: Double?,
+        config: RecorderConfig,
+        blockStore: BlockClassStore?,
+        blocks: List<BlockId>,
+        identification: List<BlockId>,
     ): Flow<RecorderStatus> = flow {
-        val r = Recorder(transport, sink, transcript, clock, previousDistanceSinceClearKm, config)
+        val r = Recorder(transport, sink, transcript, clock, previousDistanceSinceClearKm, config, blockStore, blocks, identification)
         // `catch` sees upstream exceptions only, so an IOException thrown by the collector is never swallowed.
         emitAll(
             flow { r.run(this) }.catch { e ->
@@ -64,7 +82,7 @@ private class GatedTranscript(private val inner: TranscriptSink) : TranscriptSin
     override fun close() = inner.close()
 }
 
-private class Stat(var requests: Int = 0, var answered: Int = 0)
+internal class Stat(var requests: Int = 0, var answered: Int = 0)
 
 internal class Recorder(
     transport: Transport,
@@ -73,12 +91,17 @@ internal class Recorder(
     internal val clock: () -> Long,
     previousKm: Double?,
     private val cfg: RecorderConfig,
+    private val blockStore: BlockClassStore?,
+    private val blocks: List<BlockId>,
+    private val identification: List<BlockId>,
 ) {
     private val start = clock()
     private val gate = GatedTranscript(transcript)
     private val session = ElmSession(transport, gate, clock)
 
-    private var lastHeader: Int? = null
+    /** The response header requests are addressed to now (null = unknown). */
+    internal var lastHeader: Int? = null
+        private set
     /** Learned data length per PID per ECU (response header); PIDs missing here are polled singly. */
     private val lengths = HashMap<Int, Map<Int, Int>>()
     private val multiFails = HashMap<Int, Int>()
@@ -94,7 +117,9 @@ internal class Recorder(
 
     // Per-trip state.
     private val stats = LinkedHashMap<Pair<Int, Int>, Stat>()
-    private val latest = HashMap<String, Pair<Double, Long>>()
+    internal val latest = HashMap<String, Pair<Double, Long>>()
+    /** The Honda learning scheduler of the current trip; null when learning is off (or before the first trip). */
+    private var learner: BlockScheduler? = null
     private var valuesSinceEmit = 0
     private var lastAnswerAt = 0L
     private var rpmOffSince: Long? = null
@@ -180,16 +205,33 @@ internal class Recorder(
         lengths[ecu.responseHeader] = learned
     }
 
-    private suspend fun select(ecu: EcuInfo) {
-        if (lastHeader != ecu.responseHeader) {
-            session.command(requestHeaderCommand(ecu.responseHeader))
-            lastHeader = ecu.responseHeader
-        }
+    /**
+     * Addresses requests to the module answering with [responseHeader], sending ATSH only when it changes. False when
+     * the adapter did not answer `OK`: the header is then unknown (the next request sends ATSH again) and the request
+     * that needed it must not be sent, or it could reach the wrong module.
+     */
+    internal suspend fun select(responseHeader: Int): Boolean {
+        if (lastHeader == responseHeader) return true
+        val r = session.command(requestHeaderCommand(responseHeader))
+        val ok = r is ElmResponse.Lines && r.lines.any { it.equals("OK", ignoreCase = true) }
+        lastHeader = if (ok) responseHeader else null
+        return ok
+    }
+
+    /**
+     * All completed messages from the module answering with [responseHeader], or null. Unlike [request] this does not
+     * count as the ECU answering for trip-end detection: only the standard polling decides that.
+     */
+    internal suspend fun requestFrom(responseHeader: Int, cmd: String): List<ByteArray>? {
+        if (!select(responseHeader)) return null
+        val r = session.command(cmd)
+        if (r !is ElmResponse.Lines) return null
+        return reassembleAll(parseCanLines(r.lines))[responseHeader]?.takeIf { it.isNotEmpty() }
     }
 
     /** All completed messages from [ecu] for [cmd], or null if it did not answer. */
     internal suspend fun requestAll(ecu: EcuInfo, cmd: String): List<ByteArray>? {
-        select(ecu)
+        if (!select(ecu.responseHeader)) return null
         val r = session.command(cmd)
         if (r !is ElmResponse.Lines) return null
         val msgs = reassembleAll(parseCanLines(r.lines))[ecu.responseHeader]?.takeIf { it.isNotEmpty() } ?: return null
@@ -198,7 +240,7 @@ internal class Recorder(
     }
 
     internal suspend fun request(ecu: EcuInfo, cmd: String): ByteArray? {
-        select(ecu)
+        if (!select(ecu.responseHeader)) return null
         val r = session.command(cmd)
         if (r !is ElmResponse.Lines) return null
         val p = reassemble(parseCanLines(r.lines))[ecu.responseHeader] ?: return null
@@ -243,19 +285,25 @@ internal class Recorder(
         rpmOffSince = null
         lastRunningRpmAt = null
         checkDistance = open == null
+        val learn = learningApplies(cfg, report)
         if (open == null) {
             sink.tripStarted(now, report)
             event("trip_start")
+            event("honda_learning", if (learn) "on" else "off")
         } else {
             event("reconnect", "continuing trip started at $open")
         }
+        learner = if (learn) BlockScheduler(blocks, blockStore?.load().orEmpty()) else null
         val reason = try {
+            if (learn) session.command(BLOCK_REPLY_TIMEOUT)
             val dtcs = if (open == null) onceReads(report) else emptyList()
+            if (open == null && learn) hondaIdReads(identification)
             pollUntilEnd(out, report, startedMs, dtcs)
         } catch (e: CancellationException) {
             flushSamples()
             sink.tripEnded(clock(), "stopped", stats())
             stats.clear()
+            saveClasses()
             throw e
         }
         endTrip(report, clock(), reason)
@@ -269,7 +317,14 @@ internal class Recorder(
             flushSamples()
             sink.tripEnded(endMs, reason, stats())
             stats.clear()
+            saveClasses()
         }
+    }
+
+    /** Hands the learned block classes to the store at trip end. */
+    private fun saveClasses() {
+        learner?.let { blockStore?.save(it.classes()) }
+        learner = null
     }
 
     private suspend fun pollUntilEnd(
@@ -282,6 +337,7 @@ internal class Recorder(
         var lastEmit = clock()
         valuesSinceEmit = 0
         while (true) {
+            val roundStart = clock()
             maybeVoltage()
             rpmSeenThisRound = false
             var answered = false
@@ -299,12 +355,22 @@ internal class Recorder(
             }
             if (rpmOffSince.let { it != null && now - it >= cfg.engineOffEndMs }) return "engine_off"
             if (now - lastEmit >= STATUS_EVERY_MS) {
-                out.emit(RecorderStatus.Recording(startedMs, valuesSinceEmit * 1000.0 / (now - lastEmit), latest.toMap(), dtcs))
+                out.emit(
+                    RecorderStatus.Recording(
+                        startedMs, valuesSinceEmit * 1000.0 / (now - lastEmit), latest.toMap(), dtcs, learning = learner != null,
+                    ),
+                )
                 lastEmit = now
                 valuesSinceEmit = 0
             }
             // A round without any answer must not spin.
-            if (!answered) delay(ERROR_BACKOFF_MS)
+            if (!answered) {
+                delay(ERROR_BACKOFF_MS)
+            } else if (rpmOffSince == null) {
+                // Blocks only while the engine runs (RPM above 0 this round), in the time the standard round leaves.
+                learner?.let { learnRound(it, now - roundStart) }
+                flushIfDue()
+            }
         }
     }
 
@@ -344,7 +410,7 @@ internal class Recorder(
         return any
     }
 
-    private fun stat(h: Int, pid: Int) = stats.getOrPut(h to pid) { Stat() }
+    internal fun stat(h: Int, pid: Int) = stats.getOrPut(h to pid) { Stat() }
 
     /**
      * False when the request failed: no `41` reply, or a reply that does not split exactly into the requested PIDs
@@ -395,7 +461,7 @@ internal class Recorder(
         def.channels.zip(values).forEach { (ch, v) -> if (v != null) addValue(t, source, ch.key, v) }
     }
 
-    private fun addRaw(t: Long, source: String, key: String, bytes: ByteArray) {
+    internal fun addRaw(t: Long, source: String, key: String, bytes: ByteArray) {
         buffer += Sample(t, source, key, null, hex(bytes))
     }
 

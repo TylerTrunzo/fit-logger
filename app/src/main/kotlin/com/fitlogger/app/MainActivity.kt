@@ -61,13 +61,16 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.fitlogger.app.auto.clearCarIfAdapter
 import com.fitlogger.app.auto.registerAll
 import com.fitlogger.app.backup.scheduleBackups
 import com.fitlogger.app.weather.scheduleWeather
 import com.fitlogger.app.data.FitDatabase
+import com.fitlogger.app.honda.GuidedTests
 import com.fitlogger.app.ui.BackupsScreen
 import com.fitlogger.app.ui.Bonded
 import com.fitlogger.app.ui.ExportScreen
+import com.fitlogger.app.ui.LearningTestScreen
 import com.fitlogger.app.ui.LiveScreen
 import com.fitlogger.app.ui.TripsScreen
 import com.fitlogger.app.ui.Prefs
@@ -92,7 +95,7 @@ private val LargeTypography = Typography(
 )
 
 /** Top-level screens shown by [MainActivity]; Live, Trips and Settings are the bottom-navigation tabs. */
-enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups, Scan }
+enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups, Scan, LearningTest }
 
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
@@ -107,6 +110,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        clearCarIfAdapter(this) // before any receiver can act on a car address that is the adapter
         registerAll(this) // hands-free start triggers; idempotent
         scheduleBackups(this) // daily automatic backup; idempotent
         scheduleWeather(this) // daily weather backfill on Wi-Fi; idempotent
@@ -123,12 +127,17 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(pendingTripId.value) { if (pendingTripId.value != null) screen = Screen.Trips }
             // Backups opens from Settings or from the empty Trips list; back returns there.
             var backupsFrom by rememberSaveable { mutableStateOf(Screen.Settings) }
+            // The learning test opens from Live or from Settings; back returns there.
+            var learningFrom by rememberSaveable { mutableStateOf(Screen.Live) }
             // The system back button leaves the sub-screens instead of closing the app.
             BackHandler(enabled = screen == Screen.Diagnostic || screen == Screen.Scan || (screen == Screen.Setup && Prefs.setupDone(this))) {
                 screen = Screen.Settings
             }
             BackHandler(enabled = screen == Screen.Export) { screen = Screen.Trips }
             BackHandler(enabled = screen == Screen.Backups) { screen = backupsFrom }
+            // While the learning test runs, its screen asks before stopping it.
+            val guided by GuidedTests.controller.view.collectAsState()
+            BackHandler(enabled = screen == Screen.LearningTest && !guided.running) { screen = learningFrom }
             // Opening the database first finishes or undoes an interrupted restore; say so once if it had to.
             // A damaged database that was set aside is announced the same way (title, text, prefs key).
             var recovery by remember { mutableStateOf<Triple<String, String, String>?>(null) }
@@ -182,7 +191,11 @@ class MainActivity : ComponentActivity() {
                                 Prefs.app(this).edit().putBoolean(Prefs.KEY_SETUP_DONE, true).apply()
                                 screen = Screen.Live
                             }
-                            Screen.Live -> LiveScreen(resumeTick.intValue, onFix = { screen = Screen.Setup })
+                            Screen.Live -> LiveScreen(
+                                resumeTick.intValue,
+                                onFix = { screen = Screen.Setup },
+                                onOpenLearningTest = { learningFrom = Screen.Live; screen = Screen.LearningTest },
+                            )
                             Screen.Trips -> TripsScreen(
                                 resumeTick.intValue,
                                 onExport = { screen = Screen.Export },
@@ -196,11 +209,13 @@ class MainActivity : ComponentActivity() {
                                 onOpenDiagnostic = { screen = Screen.Diagnostic },
                                 onOpenBackups = { backupsFrom = Screen.Settings; screen = Screen.Backups },
                                 onOpenScan = { screen = Screen.Scan },
+                                onOpenLearningTest = { learningFrom = Screen.Settings; screen = Screen.LearningTest },
                             )
                             Screen.Backups -> BackupsScreen(resumeTick.intValue, onBack = { screen = backupsFrom })
                             Screen.Export -> ExportScreen(onBack = { screen = Screen.Trips })
                             Screen.Diagnostic -> CaptureScreen(resumeTick.intValue) { screen = Screen.Settings }
                             Screen.Scan -> ScanScreen(resumeTick.intValue) { screen = Screen.Settings }
+                            Screen.LearningTest -> LearningTestScreen(onBack = { screen = learningFrom })
                         }
                     }
                 }

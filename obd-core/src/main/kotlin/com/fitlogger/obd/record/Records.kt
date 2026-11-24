@@ -1,23 +1,35 @@
 package com.fitlogger.obd.record
 
 import com.fitlogger.obd.DiscoveryReport
+import com.fitlogger.obd.honda.BlockClass
+import com.fitlogger.obd.honda.BlockId
 
 /**
  * One logged reading. [source] is the ECU response header (`18DAF10E`), `GPS` or `ADAPTER`. [raw] is hex and is set
- * only when the data could not be decoded (then [value] is null).
+ * only when the data could not be decoded (then [value] is null). A Honda data block is always raw: key `did_2610`
+ * (lower-case identifier), [raw] = the data bytes after `62 DD DD`, source = the module's header (`18DAF128` = VSA).
  */
 data class Sample(val tMs: Long, val source: String, val key: String, val value: Double?, val raw: String?)
 
 /**
  * Types: `connected`, `disconnected`, `trip_start`, `trip_end`, `ecu_timeout`, `multi_pid_fallback`, `unlogged_driving`,
- * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`, `gps_error`.
+ * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`, `gps_error`,
+ * `honda_learning` (detail `on` / `off`, right after `trip_start`: whether this trip reads Honda blocks),
+ * `learning_marker` (the guided parked test: detail `<step>:start`, `<step>:end`, rev steps `<step>:end rpm=<average>`,
+ * `<step>:skipped`, or `aborted:moving` when the car moved).
  */
 data class TripEvent(val tMs: Long, val type: String, val detail: String)
 
-/** [kind]: `dtc_stored`, `dtc_pending`, `dtc_permanent`, `readiness`, `mode06`, `mode09`. */
+/**
+ * [kind]: `dtc_stored`, `dtc_pending`, `dtc_permanent`, `readiness`, `mode06`, `mode09`, `honda_id` (code
+ * `<module>:<DID>` such as `0E:F110`, value = the identification block's data hex; only on learning trips).
+ */
 data class OncePerTripRecord(val tMs: Long, val kind: String, val code: String, val value: String)
 
-/** Mode 01 request counts for one PID of one ECU ([source] is its response header name). */
+/**
+ * Request counts for one Mode 01 PID, or one Honda block (`pid = 0x220000 or did`), of one ECU ([source] is its
+ * response header name). A refused or unanswered block read is a request without an answer.
+ */
 data class PollStat(val source: String, val pid: Int, val requests: Int, val answered: Int)
 
 /** Where the recorder's output goes. Events between trips (no open trip) are allowed. */
@@ -41,19 +53,31 @@ data class RecorderConfig(
     val adapterVoltageEveryMs: Long = 15_000,
     val maxPidsPerRequest: Int = 6,
     val multiRetryAfterMs: Long = 60_000,
+    /** Honda learning: read the catalog's raw data blocks during trips (never while waiting for the engine). */
+    val learning: Boolean = false,
 )
+
+/** Remembers each Honda block's [BlockClass] across trips; a scheduling hint only, never data. */
+interface BlockClassStore {
+    fun load(): Map<BlockId, BlockClass>
+    fun save(classes: Map<BlockId, BlockClass>)
+}
 
 sealed interface RecorderStatus {
     data object Connecting : RecorderStatus
 
     data class Waiting(val sinceMs: Long) : RecorderStatus
 
-    /** [latest]: channel key → (value, tMs). */
+    /**
+     * [latest]: channel key → (value, tMs). [learning]: this trip really reads Honda blocks (the switch was on when the
+     * connection started and discovery allowed it), the same decision as the trip's `honda_learning` event.
+     */
     data class Recording(
         val startedMs: Long,
         val valuesPerSec: Double,
         val latest: Map<String, Pair<Double, Long>>,
         val dtcs: List<String>,
+        val learning: Boolean = false,
     ) : RecorderStatus
 
     /** [stats]: the poll counts collected so far for the current trip (so the caller can close it after a link loss). */

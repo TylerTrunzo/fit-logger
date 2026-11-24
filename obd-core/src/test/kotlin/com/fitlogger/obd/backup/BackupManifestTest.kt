@@ -30,6 +30,18 @@ class BackupManifestTest {
     }
 
     @Test
+    fun schema2BackupAccepted() {
+        // A v0.3.0 backup (schema 2) into v0.4.0 (schema 3): accepted, no identity-hash comparison, migrated on open.
+        val v2 = manifest.copy(schemaVersion = 2, appVersion = "0.3.0")
+        assertEquals(BackupVerdict.Ok, BackupCheck.validate(v2, 4096, sha, currentSchema = 3))
+        assertEquals(false, BackupCheck.compareIdentityHash(backupSchema = 2, currentSchema = 3))
+        // and schema 1 still is
+        assertEquals(BackupVerdict.Ok, BackupCheck.validate(manifest, 4096, sha, currentSchema = 3))
+        assertEquals(false, BackupCheck.compareIdentityHash(backupSchema = 1, currentSchema = 3))
+        assertEquals(BackupVerdict.NewerSchema(backup = 4, current = 3), BackupCheck.validate(manifest.copy(schemaVersion = 4), 4096, sha, currentSchema = 3))
+    }
+
+    @Test
     fun identityHashComparedOnlyForSameSchema() {
         // Different layouts of the same version would make Room refuse the file; an older schema is migrated instead.
         assertEquals(true, BackupCheck.compareIdentityHash(backupSchema = 2, currentSchema = 2))

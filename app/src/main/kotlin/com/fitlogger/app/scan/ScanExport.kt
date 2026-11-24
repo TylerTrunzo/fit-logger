@@ -4,6 +4,7 @@ import com.fitlogger.app.data.ScanDao
 import com.fitlogger.app.data.ScanReplyEntity
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.obd.export.Csv
+import com.fitlogger.obd.scan.ScanKind
 import com.fitlogger.obd.scan.ScanReadme
 import com.fitlogger.obd.scan.ScanReadmeInput
 import com.fitlogger.obd.scan.ScanRunner
@@ -105,6 +106,7 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
                     status = run.status, pauseReason = run.pauseReason, appVersion = run.appVersion, adapterId = run.adapterId,
                     vin = finalVin, totalRequests = total, outcomes = outcomes, answers = answers, discoveryAsked = discovered.size,
                     modules = found.keys.sorted(), requestsPerModule = perModule, transcriptIncluded = hasTranscript,
+                    kind = ScanKind.of(run.kind),
                 ),
             ).toByteArray(Charsets.UTF_8),
         )
@@ -163,9 +165,16 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
 
         private fun utc(ms: Long): String = UTC_FMT.format(Instant.ofEpochMilli(ms))
 
-        /** `honda-scan-<local date of the run's start>.zip`; with `-2`, `-3`, … when a file of that name is in [taken]. */
-        fun fileName(startedMs: Long, zone: ZoneId, taken: Set<String>): String {
-            val base = "honda-scan-" + DAY.format(Instant.ofEpochMilli(startedMs).atZone(zone))
+        /**
+         * `honda-scan-<local date of the run's start>.zip` (`honda-cluster-scan-…` for a [ScanKind.CLUSTER_FULL] run);
+         * with `-2`, `-3`, … when a file of that name is in [taken].
+         */
+        fun fileName(startedMs: Long, zone: ZoneId, taken: Set<String>, kind: ScanKind = ScanKind.STANDARD): String {
+            val prefix = when (kind) {
+                ScanKind.STANDARD -> "honda-scan-"
+                ScanKind.CLUSTER_FULL -> "honda-cluster-scan-"
+            }
+            val base = prefix + DAY.format(Instant.ofEpochMilli(startedMs).atZone(zone))
             var name = "$base.zip"
             var n = 2
             while (name in taken) name = "$base-${n++}.zip"

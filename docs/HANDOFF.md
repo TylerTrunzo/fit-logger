@@ -1,6 +1,6 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-11-23: v0.3.0 is built on branch `claude/bold-ritchie-hmphej` (on top of the v0.2.0 build, which is on the owner's phone); v0.3.0 is not released yet.
+Last updated 2026-11-23: v0.4.0 is built on branch `claude/bold-ritchie-hmphej` and is **not released** (no tag yet). v0.3.0 is on the owner's phone.
 
 ## What this is
 An Android app (Kotlin) for the owner's **2019 Honda Fit** that logs as much real OBD-II data as
@@ -10,8 +10,9 @@ will later be merged with the owner's ChatGPT master spreadsheet (maintenance, f
 into one dataset. No AI inside the app. iPhone is out of scope.
 
 ## Read next
-0. `docs/superpowers/specs/2026-11-23-v030-design.md` — **current work**: the approved v0.3.0 design (built). Decisions behind it: `2026-11-23-v030-decisions.md`. The plan: `docs/superpowers/plans/2026-11-23-v030-build.md`.
-0a. `docs/superpowers/v0.3.0-owner-checklist.md` — what the owner does to install and test v0.3.0.
+00. `docs/superpowers/specs/2026-11-23-v040-design.md` — **current work**: the approved v0.4.0 design (built). The plan: `docs/superpowers/plans/2026-11-23-v040-build.md`. The owner's test steps: `docs/superpowers/v0.4.0-owner-checklist.md`.
+0. `docs/superpowers/specs/2026-11-23-v030-design.md` — the v0.3.0 design (on the phone). Decisions behind it: `2026-11-23-v030-decisions.md`. The plan: `docs/superpowers/plans/2026-11-23-v030-build.md`.
+0a. `docs/superpowers/v0.3.0-owner-checklist.md` — what the owner did to install and test v0.3.0.
 0b. `docs/superpowers/v0.2.1-backlog.md` — its items were all folded into v0.3.0.
 1. `docs/superpowers/specs/2026-11-21-fit-obd-logger-design.md` — the approved design (goals,
    anti-goals, data model, phases, agreed follow-ons).
@@ -38,16 +39,34 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   fixes, the exact read-only command guard, after-trip warnings and three live alerts, Open-Meteo weather on Wi-Fi,
   trip tags and notes, the resumable Honda scan with its zip file, and database version 2 (additive migration). All
   unit tests pass and the debug APK builds; `APP_VERSION=0.3.0` gives versionCode 300. Not yet tested on the phone.
+- **v0.4.0 is built on the same branch, not released** (no tag yet). It adds: Bluetooth retried every second at first
+  (3 min per probe window; 1 s through the 30 s link-loss reconnect) with the working socket method remembered,
+  separate **Start logging now** and **Pause logging** buttons (Pause asks first) and a "Connecting… try N" status, the
+  car-Bluetooth guard (the trigger can no longer be the OBD adapter), **Honda learning** (raw `did_XXXX` blocks from the
+  engine and stability-control modules stored as ordinary samples with empty value and the data bytes in `raw`, scheduled
+  by a learning scheduler with a 50 % time budget, 90 % while stopped, standard fast tier kept at 1 per second or
+  better; Settings switch, on by default), the guided parked **Learning test** (13 steps, `learning_marker` events), the
+  **Full cluster scan (odometer search)** (module 60, every identifier, about 75 min), scan VIN fix, echo checks for
+  Modes 19 and 1A, watch-end race fix, note flush on background, and probe after a refused scan. Database version 3
+  (additive `scan_run.kind`). Trip profile now allows Mode 22 with exactly one 2-byte identifier from the committed
+  catalog (`HondaBlocks`). All unit tests pass and the debug APK builds; `APP_VERSION=0.4.0` gives versionCode 400.
+  Not yet tested on the phone (the 2 to 3 database upgrade, the service wiring and all screens are device-only checks).
 - Roadmap: 1A trip recording → 1B hands-free start → 1C exports (single Excel workbook + full zip +
   README) and automatic backups with restore (**all built, v0.2.0**) → warnings, weather backfill, trip
   tags → Phase 2 Honda enhanced data (verified codes only) → Phase 3+ phone sensors →
   master-spreadsheet integration.
 
 ## Next
-1. Release v0.3.0 (see "Build and release") and have the owner work through
-   `docs/superpowers/v0.3.0-owner-checklist.md`. Things to check from what comes back: the first plugged-in
-   drive's export (was the 6-minute late start slow detection?), the weather status, and the Honda scan zip.
-2. Then plan Phase 2 (Honda enhanced data) from the scan results, verified codes only.
+1. v0.4.0 is released automatically when PR #3 is merged (see "Build and release"); have the owner work through
+   `docs/superpowers/v0.4.0-owner-checklist.md`. Things to check from what comes back: start time ("Connecting… try N"
+   to recording), whether the Live screen kept up with learning on, the storage growth (database size), and whether the
+   standard readings still met about 1 per second for the fast tier.
+2. **Honda learning, decode:** from the full zips (per-trip CSVs, `did_` rows with raw hex, `learning_marker` events
+   from the two Learning test runs) match block bytes against known readings (RPM, speed, coolant, load, A/C, electrical
+   loads, steering, brake, selector) outside the app. Only confirmed values become real readings in a later release
+   (CVT temperature, CVT speeds, converter slip); never present a raw block as a value.
+3. From the cluster scan file, look for the odometer identifier; confirm it against the real odometer before using it.
+4. Then plan the release that adds the confirmed Honda values (Phase 2) and the fixes in `v1-known-issues.md`.
 
 ## Owner preferences
 - Plain language; the owner is not a developer. Explain what to tap.
@@ -62,22 +81,23 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   :app:testDebugUnitTest :app:assembleDebug`.
 - Signing: keystore `release/fitlogger-release.jks` (alias `fitlogger`); password is the GitHub
   Actions secret `RELEASE_KEYSTORE_PASSWORD` (owner also has it). Never regenerate the key.
-- versionCode is derived from the version (`0.1.4` → 104, `0.2.0` → 200, `0.3.0` → 300). `APP_VERSION=x.y.z` or a
+- versionCode is derived from the version (`0.1.4` → 104, `0.2.0` → 200, `0.3.0` → 300, `0.4.0` → 400). `APP_VERSION=x.y.z` or a
   `vX.Y.Z` tag sets it.
-- **To release v0.3.0** (v0.2.0 is already out): the same steps with the tag `v0.3.0` (versionCode 300).
-  Original v0.2.0 steps: the owner opens the repository on GitHub → Releases → "Draft a new release",
-  creates the tag `v0.2.0` on the branch to release (merge `claude/bold-ritchie-hmphej` into `main`
-  first, or pick the branch as the target) and publishes it. `.github/workflows/release.yml` then
-  builds the signed APK (versionCode 200 from the tag) and attaches it to the release.
+- **Releasing is automatic (since v0.4.0):** the version is in the `VERSION` file at the repository root. When a
+  commit with a new version reaches `main`, `.github/workflows/release.yml` builds the signed APK (versionCode from that
+  version) and publishes the GitHub release `vX.Y.Z` with `fit-logger-vX.Y.Z.apk` attached. If that version is already
+  released, the run does nothing. A pushed `vX.Y.Z` tag or a manual run (workflow_dispatch) also works.
+- **Owner's standing instruction (2026-11-24):** the owner does not want to do any GitHub steps. The assistant opens the
+  pull request, waits for CI to pass, merges it into `main` itself, and watches the release run; the owner only
+  installs the APK from the release page. Bump `VERSION` in every release PR (e.g. `0.5.0`).
 - Gradle auto-installed **Build-Tools 35** into `/opt/android-sdk` during the v1 build. The
   environment setup script may want to preinstall it so a fresh session does not download it.
-- This session cannot push tags or delete remote branches (proxy refuses). Releases: the owner
-  creates the release/tag `vX.Y.Z` in the GitHub web UI, which triggers `.github/workflows/release.yml`
-  to build the signed APK. Alternatively build locally with the password and hand the APK to the owner.
+- Cloud sessions cannot push tags or delete remote branches (proxy refuses); that is why releases are triggered by
+  merging to `main` instead.
 - Stale remote branches `phase0-capture` and `fix/v0.1.1-diagnostics` can be deleted by the owner.
 
 ## Hard rules (from the spec)
-- Read-only toward the car: trip logging uses only modes 01, 03, 06, 07, 09, 0A; the Honda scan also uses
+- Read-only toward the car: trip logging uses only modes 01, 03, 06, 07, 09, 0A and 22 with exactly one 2-byte identifier from the committed Honda catalog (learning); the Honda scan also uses
   02, 19, 1A, 21, 22, 24. Adapter commands are an exact allowlist. The guard in `ElmSession` enforces it. Never clear codes.
 - Store SI/native units; convert only for display/export.
 - Every update must install over the old version (same key, higher versionCode, no destructive DB

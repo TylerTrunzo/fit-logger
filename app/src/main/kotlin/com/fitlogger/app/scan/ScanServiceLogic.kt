@@ -4,6 +4,7 @@ import com.fitlogger.app.ServiceState
 import com.fitlogger.app.auto.Trigger
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.obd.record.RecorderStatus
+import com.fitlogger.obd.scan.ScanKind
 import com.fitlogger.obd.scan.ScanStatus
 
 /** What [ScanService] does after a runner status. */
@@ -62,11 +63,14 @@ object ScanServiceLogic {
         last?.let(::onStatus)?.takeUnless { it == ScanAction.Continue } ?: ScanAction.ReleaseAndProbe
 
     /**
-     * The policy trigger for the end of a run. It asks for a probe only when the scan really ran ([started]: it had
-     * told the policy [Trigger.ScanStarted]), this run is still the [current] one, and [afterEnd] says probe.
+     * The policy trigger for the end of a run, which must still be the [current] one to ask for a probe. A scan that
+     * really ran ([started]: it had told the policy [Trigger.ScanStarted]) probes when [afterEnd] says so; a scan
+     * refused before it ran probes only when it had already stopped trip logging ([stoppedTrip]), so logging resumes.
      */
-    fun scanEndedTrigger(started: Boolean, current: Boolean, last: ScanStatus?): Trigger =
-        Trigger.ScanEnded(probe = started && current && afterEnd(last) == ScanAction.ReleaseAndProbe)
+    fun scanEndedTrigger(started: Boolean, current: Boolean, last: ScanStatus?, stoppedTrip: Boolean = false): Trigger =
+        Trigger.ScanEnded(
+            probe = current && if (started) afterEnd(last) == ScanAction.ReleaseAndProbe else stoppedTrip,
+        )
 
     /** Why a run paused, as the scan screen and the notification show it. */
     fun pauseText(reason: String): String = when (reason) {
@@ -104,4 +108,19 @@ object ScanServiceLogic {
      * caller only asks while no scan runs), so it is resumed too.
      */
     fun resumable(latest: ScanRunEntity?): Boolean = latest != null && latest.status != DONE
+
+    /** Newest first, as `scan_run` is listed: latest start, then the higher id. */
+    private val NEWEST_FIRST = compareByDescending<ScanRunEntity> { it.startedMs }.thenByDescending { it.id }
+
+    /** The newest run of [kind] in [runs] (any order), finished or not; a null `kind` is [ScanKind.STANDARD]. */
+    fun latestOfKind(runs: List<ScanRunEntity>, kind: ScanKind): ScanRunEntity? =
+        runs.filter { ScanKind.of(it.kind) == kind }.minWithOrNull(NEWEST_FIRST)
+
+    /**
+     * The run a start of [kind] resumes: the newest [resumable] run of that kind in [runs] (any order), or null for a
+     * new run. A run of the other kind is never resumed, so the owner's finished v0.3.0 scan (kind null) stays a
+     * finished standard scan.
+     */
+    fun runToResume(runs: List<ScanRunEntity>, kind: ScanKind): ScanRunEntity? =
+        runs.filter { ScanKind.of(it.kind) == kind && resumable(it) }.minWithOrNull(NEWEST_FIRST)
 }

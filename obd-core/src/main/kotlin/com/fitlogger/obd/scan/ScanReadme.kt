@@ -27,6 +27,8 @@ data class ScanReadmeInput(
     /** Stored requests per module address. */
     val requestsPerModule: Map<String, Long>,
     val transcriptIncluded: Boolean,
+    /** What the run asked: the standard Honda scan or the full cluster scan. */
+    val kind: ScanKind = ScanKind.STANDARD,
 )
 
 /** The README of a Honda scan file, plus the VIN read out of the engine's stored `22F190` reply. */
@@ -53,14 +55,16 @@ object ScanReadme {
         Triple(0x7F, "Service not supported in active session", "NOT NOW: it may exist in another diagnostic session, which the scan never opens."),
     )
 
-    /** The 17-character VIN in a stored engine (`18DAF10E`) positive `22F190` reply (62 F1 90 + 17 ASCII), or null. */
+    /** The 17-character VIN in a stored engine (`18DAF10E`) positive `22F190` reply (62 F1 90, an optional length byte 0x11, 17 ASCII), or null. */
     fun vin(response: String): String? {
         val lines = response.split('\r', '\n').map { it.replace(">", "").trim() }.filter { it.isNotEmpty() }
         val messages = reassembleAll(parseCanLines(lines))[ENGINE_RESPONSE] ?: return null
         for (p in messages) {
             if (p.size < 3 + VIN_LENGTH) continue
             if ((p[0].toInt() and 0xFF) != 0x62 || (p[1].toInt() and 0xFF) != 0xF1 || (p[2].toInt() and 0xFF) != 0x90) continue
-            val text = String(p, 3, VIN_LENGTH, Charsets.US_ASCII)
+            // This Honda puts a length byte (0x11 = 17) before the VIN; other ECUs start the VIN right away.
+            val offset = if (p.size >= 4 + VIN_LENGTH && (p[3].toInt() and 0xFF) == VIN_LENGTH) 4 else 3
+            val text = String(p, offset, VIN_LENGTH, Charsets.US_ASCII)
             if (text.all { it in '0'..'9' || it in 'A'..'Z' }) return text
         }
         return null
@@ -68,22 +72,34 @@ object ScanReadme {
 
     fun markdown(i: ScanReadmeInput): String = buildString {
         fun count(o: String) = i.outcomes[o] ?: 0L
-        appendLine("# Fit Logger Honda scan")
+        val cluster = i.kind == ScanKind.CLUSTER_FULL
+        appendLine(if (cluster) "# Fit Logger full cluster scan (odometer search)" else "# Fit Logger Honda scan")
         appendLine()
         appendLine("Exported ${i.exportedAtUtc} (UTC) by Fit Logger ${i.appVersion}.")
         appendLine()
         appendLine("## What this is")
         appendLine()
-        appendLine(
-            "A read-only scan of the car's diagnostic modules over the OBD port. Fit Logger asked each module which " +
-                "diagnostic items it can report and stored every answer. It only reads: it never changes a setting, " +
-                "clears a code, or writes anything to the car. Only these read services were used: 01, 02, 03, 06, 07, " +
-                "09, 0A, 19, 1A, 21, 22 and 24.",
-        )
+        if (cluster) {
+            appendLine(
+                "A read-only scan of the instrument cluster (module $CLUSTER, answering as 18DAF160) over the OBD port, " +
+                    "made to look for the odometer. Fit Logger asked the cluster for every identifier from 0000 to FFFF " +
+                    "($CLUSTER_IDENTIFIERS in all) and stored every answer. It only reads: it never changes a setting, " +
+                    "clears a code, or writes anything to the car. Only service 22 (read data by identifier) was used. " +
+                    "No other module was asked.",
+            )
+        } else {
+            appendLine(
+                "A read-only scan of the car's diagnostic modules over the OBD port. Fit Logger asked each module which " +
+                    "diagnostic items it can report and stored every answer. It only reads: it never changes a setting, " +
+                    "clears a code, or writes anything to the car. Only these read services were used: 01, 02, 03, 06, 07, " +
+                    "09, 0A, 19, 1A, 21, 22 and 24.",
+            )
+        }
         appendLine()
         appendLine("## The car and the run")
         appendLine()
-        appendLine("- Car: 2019 Honda Fit, VIN ${i.vin ?: "not read (the engine ECU's 22F190 answer was not stored)"}")
+        val noVin = if (cluster) "not read (this scan asks only the instrument cluster)" else "not read (the engine ECU's 22F190 answer was not stored)"
+        appendLine("- Car: 2019 Honda Fit, VIN ${i.vin ?: noVin}")
         appendLine("- Adapter: ${i.adapterId ?: "unknown"}")
         appendLine("- App version: ${i.appVersion}")
         appendLine("- Scan started: ${i.startedUtc} (UTC)")
@@ -104,24 +120,38 @@ object ScanReadme {
         appendLine()
         appendLine("- ${i.totalRequests} requests stored: ${count("positive")} positive, ${count("negative")} negative, " +
             "${count("no_reply")} with no reply, ${count("adapter_error")} adapter errors, ${count("refused")} refused by the safety guard.")
-        appendLine("- Step 1, finding modules: asked ${i.discoveryAsked} of $DISCOVERY_TARGETS addresses; ${i.modules.size} module(s) answered" +
-            (if (i.modules.isEmpty()) "." else ": ${i.modules.joinToString(", ")}."))
-        val engine = i.requestsPerModule[ENGINE] ?: 0L
-        appendLine("- Step 2, the engine ECU (module $ENGINE): $engine requests stored (the full sweep is roughly 67,000 or more).")
-        val others = i.modules.filter { it != ENGINE }
-        if (others.isEmpty()) {
-            appendLine("- Step 3, the other modules: none found yet.")
+        if (cluster) {
+            appendLine("- The instrument cluster (module $CLUSTER): ${i.requestsPerModule[CLUSTER] ?: 0L} of $CLUSTER_IDENTIFIERS identifiers asked.")
+            appendLine(
+                "- Nothing is decoded: the odometer, if the cluster reports it on this port, is among the positive " +
+                    "replies in `scan_answers.csv`.",
+            )
         } else {
-            appendLine("- Step 3, the other modules (identifiers asked / planned):")
-            for (m in others) appendLine("  - $m: ${i.requestsPerModule[m] ?: 0L} / ${ScanPlan.moduleSmart(m).size}")
+            appendLine("- Step 1, finding modules: asked ${i.discoveryAsked} of $DISCOVERY_TARGETS addresses; ${i.modules.size} module(s) answered" +
+                (if (i.modules.isEmpty()) "." else ": ${i.modules.joinToString(", ")}."))
+            val engine = i.requestsPerModule[ENGINE] ?: 0L
+            appendLine("- Step 2, the engine ECU (module $ENGINE): $engine requests stored (the full sweep is roughly 67,000 or more).")
+            val others = i.modules.filter { it != ENGINE }
+            if (others.isEmpty()) {
+                appendLine("- Step 3, the other modules: none found yet.")
+            } else {
+                appendLine("- Step 3, the other modules (identifiers asked / planned):")
+                for (m in others) appendLine("  - $m: ${i.requestsPerModule[m] ?: 0L} / ${ScanPlan.moduleSmart(m).size}")
+            }
+            appendLine("- Modules the gateway does not expose on the OBD port cannot show up; that is a finding, not a failure.")
         }
-        appendLine("- Modules the gateway does not expose on the OBD port cannot show up; that is a finding, not a failure.")
         appendLine()
         appendLine("## Files")
         appendLine()
         appendLine("- `scan_replies.csv`: every request, ${i.totalRequests} rows.")
         appendLine("- `scan_answers.csv`: the interesting part, ${i.answers} rows: positive replies, and negative replies except 0x11, 0x12 and 0x31 (\"not supported\").")
-        appendLine("- `modules.csv`: the modules that answered step 1 (`22 F190`, positive or negative).")
+        appendLine(
+            if (cluster) {
+                "- `modules.csv`: the cluster, if it answered its `22 F190` request (positive or negative)."
+            } else {
+                "- `modules.csv`: the modules that answered step 1 (`22 F190`, positive or negative)."
+            },
+        )
         appendLine(
             if (i.transcriptIncluded) {
                 "- `scan_transcript.jsonl.gz`: the raw adapter transcript of the scan, one JSON object per line, gzip-compressed."
@@ -133,7 +163,7 @@ object ScanReadme {
         appendLine("## Columns of scan_replies.csv and scan_answers.csv")
         appendLine()
         appendLine("- `run_id`: the scan run in the app's database.")
-        appendLine("- `module`: the module address in hex (`0E` is the engine ECU, answering as 18DAF10E), or `func` for the functional broadcast address 18DB33F1.")
+        appendLine("- `module`: the module address in hex (`0E` is the engine ECU, answering as 18DAF10E; `60` is the instrument cluster, answering as 18DAF160), or `func` for the functional broadcast address 18DB33F1.")
         appendLine("- `service_hex`: the diagnostic service asked, in hex (22 = read data by identifier, 21 and 1A = Honda-style reads, 19 = stored trouble codes, 24 = identifier scaling).")
         appendLine("- `ident`: the identifier asked, in hex (a data identifier, PID, sub-function or parameters, depending on the service).")
         appendLine("- `time_utc`: when the request was sent, UTC, ISO 8601.")
@@ -157,6 +187,8 @@ object ScanReadme {
     }
 
     private const val ENGINE = ScanPlan.ENGINE
+    private const val CLUSTER = ScanPlan.CLUSTER
+    private const val CLUSTER_IDENTIFIERS = 0x10000
 
     private fun statusText(s: String) = when (s) {
         "done" -> "finished"

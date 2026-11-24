@@ -98,8 +98,7 @@ object WorkbookSheets {
         "trip_id", "drive_id", "start_local", "end_local", "utc_offset_min", "close_reason", "start_odometer_km", "end_odometer_km",
     )
     private val numberKeys = TripSummarizer.columnDocs.keys.toList().let { all ->
-        val textKeys = setOf("dtc_codes", "dtc_scan_status", "readiness", "flags")
-        all.filter { it !in textKeys } to all.filter { it in textKeys }
+        all.filter { it !in TripSummarizer.textKeys } to all.filter { it in TripSummarizer.textKeys }
     }
 
     /** Trip Summary columns after the summary ones, and `trip_context.csv`'s columns after trip_id and drive_id. */

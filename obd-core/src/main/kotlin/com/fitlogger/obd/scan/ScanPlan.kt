@@ -4,6 +4,22 @@ package com.fitlogger.obd.scan
 enum class ScanStep { DISCOVER, ENGINE, MODULES }
 
 /**
+ * What a scan run asks. [STANDARD] is the Honda scan (discovery, the engine sweep, the other modules);
+ * [CLUSTER_FULL] asks only the instrument cluster (module [ScanPlan.CLUSTER]) for every Mode 22 identifier, to find
+ * the odometer. [dbName] is the `scan_run.kind` value.
+ */
+enum class ScanKind(val dbName: String) {
+    STANDARD("standard"),
+    CLUSTER_FULL("cluster_full"),
+    ;
+
+    companion object {
+        /** The kind stored as [db]; null (a run from before kinds existed) and any unknown value are [STANDARD]. */
+        fun of(db: String?): ScanKind = entries.firstOrNull { it.dbName == db } ?: STANDARD
+    }
+}
+
+/**
  * One request of the scan. [header] is the ATSH argument (6 hex), [ident] the identifier part of the request
  * (DID / PID / sub-function plus parameters) and [command] the full request, upper-case hex without spaces.
  */
@@ -35,6 +51,9 @@ interface ScanPlanSource {
 
     /** Step 3: mode 22 over the common DID ranges of another module (two hex digits, e.g. "28"). */
     fun moduleSmart(module: String): List<ScanRequest>
+
+    /** Mode 22 for every identifier 0000 to FFFF of [module] (two hex digits): the [ScanKind.CLUSTER_FULL] sweep. */
+    fun moduleFull(module: String): List<ScanRequest>
 }
 
 /**
@@ -43,6 +62,9 @@ interface ScanPlanSource {
  */
 object ScanPlan : ScanPlanSource {
     const val ENGINE = "0E"
+
+    /** The instrument cluster (requests `DA60F1`, answers `18DAF160`). */
+    const val CLUSTER = "60"
     private const val ENGINE_HEADER = "DA0EF1"
     private const val FUNCTIONAL_HEADER = "DB33F1"
     private const val TESTER = 0xF1
@@ -127,15 +149,17 @@ object ScanPlan : ScanPlanSource {
     override fun engineMode24(positiveDids: List<Int>): List<ScanRequest> =
         positiveDids.map { engine(0x24, hex4(it)) }
 
-    override fun moduleSmart(module: String): List<ScanRequest> {
-        val header = "DA${module.uppercase()}F1"
+    override fun moduleSmart(module: String): List<ScanRequest> = concat(SMART_RANGES.map { moduleRange(module, it) })
+
+    override fun moduleFull(module: String): List<ScanRequest> = moduleRange(module, 0x0000..0xFFFF)
+
+    /** Mode 22 to [module] for every DID in [range], lazily. */
+    private fun moduleRange(module: String, range: IntRange): List<ScanRequest> {
         val mod = module.uppercase()
-        val ranges = SMART_RANGES.map { r ->
-            lazyList(r.last - r.first + 1) {
-                val did = hex4(r.first + it)
-                ScanRequest(ScanStep.MODULES, mod, header, 0x22, did, "22$did")
-            }
+        val header = "DA${mod}F1"
+        return lazyList(range.last - range.first + 1) {
+            val did = hex4(range.first + it)
+            ScanRequest(ScanStep.MODULES, mod, header, 0x22, did, "22$did")
         }
-        return concat(ranges)
     }
 }

@@ -10,6 +10,11 @@ object Prefs {
     /** Adapter choice: the same file and key the Phase 0 screen and [TripService] already use. */
     const val ADAPTER_FILE = TripService.ADAPTER_PREFS
     const val KEY_ADAPTER = TripService.PREF_DEVICE
+    /**
+     * String, in [ADAPTER_FILE]: name of the [com.fitlogger.app.SocketMethod] that last connected (tried first; only
+     * the order changes, so a stale value after choosing another adapter costs at most one extra socket).
+     */
+    const val KEY_LAST_SOCKET_METHOD = "last_socket_method"
 
     /** Car Bluetooth device: written here, read by the auto-start receivers. Empty or missing = off. */
     const val CAR_FILE = AutoStartState.PREFS
@@ -41,9 +46,18 @@ object Prefs {
      */
     const val KEY_DB_DAMAGED_IN_PLACE = "db_damaged_in_place"
 
+    /** Boolean: the car Bluetooth setting was cleared because it was the adapter; the Live screen shows it once. */
+    const val KEY_CAR_BT_CLEARED_NOTICE = "car_bt_cleared_notice"
+
     /** Boolean, default true: look up each trip's weather (rounded location and date go to Open-Meteo, on Wi-Fi). */
     const val KEY_WEATHER_ON = "weather_on"
     const val DEFAULT_WEATHER_ON = true
+
+    /** Boolean, default true: read the Honda data blocks during trips (applies from the next connection). */
+    const val KEY_HONDA_LEARNING = "honda_learning"
+    const val DEFAULT_HONDA_LEARNING = true
+    /** String: JSON of each Honda block's remembered class (a scheduling hint kept between trips). */
+    const val KEY_HONDA_CLASSES = "honda_block_classes"
 
     fun adapter(c: Context): SharedPreferences = c.getSharedPreferences(ADAPTER_FILE, Context.MODE_PRIVATE)
     fun car(c: Context): SharedPreferences = c.getSharedPreferences(CAR_FILE, Context.MODE_PRIVATE)
@@ -53,6 +67,7 @@ object Prefs {
     fun imperial(c: Context): Boolean = display(c).getBoolean(KEY_IMPERIAL, DEFAULT_IMPERIAL)
     fun odometerUnit(c: Context): String = display(c).getString(KEY_ODOMETER_UNIT, ODOMETER_KM) ?: ODOMETER_KM
     fun weatherOn(c: Context): Boolean = app(c).getBoolean(KEY_WEATHER_ON, DEFAULT_WEATHER_ON)
+    fun hondaLearning(c: Context): Boolean = app(c).getBoolean(KEY_HONDA_LEARNING, DEFAULT_HONDA_LEARNING)
     fun setupDone(c: Context): Boolean = app(c).getBoolean(KEY_SETUP_DONE, false)
     fun lastBackupMs(c: Context): Long? = app(c).getLong(KEY_LAST_BACKUP_MS, -1).takeIf { it >= 0 }
 }

@@ -91,4 +91,12 @@ class TripCloserTest {
         assertEquals(1, TripCloser.closeInterrupted(failing))
         assertEquals("interrupted", store.trips.getValue(b).reason)
     }
+
+    @Test
+    fun failedSummaryPutsEveryTextKeyInTexts() {
+        val r = TripCloser.failedSummary(0, 60_000)
+        assertTrue("honda_learning" in r.texts && "honda_learning" !in r.numbers)
+        for (k in com.fitlogger.obd.record.TripSummarizer.textKeys) assertTrue(k in r.texts && k !in r.numbers, k)
+        assertEquals(60.0, r.numbers["duration_s"])
+    }
 }

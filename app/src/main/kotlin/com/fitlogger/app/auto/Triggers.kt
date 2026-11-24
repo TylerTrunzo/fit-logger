@@ -226,7 +226,9 @@ class CarBluetoothReceiver : BroadcastReceiver() {
             .getString(AutoStartState.PREF_CAR_BT_ADDRESS, null)
         if (car.isNullOrEmpty()) return
         val device = IntentCompat.getParcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
-        if (!device.address.equals(car, ignoreCase = true)) return
+        val adapter = ctx.getSharedPreferences(TripService.ADAPTER_PREFS, Context.MODE_PRIVATE)
+            .getString(TripService.PREF_DEVICE, null)
+        if (!acceptCarEvent(device.address, car, adapter)) return
         runAsync { handleTrigger(ctx, trigger) }
     }
 }

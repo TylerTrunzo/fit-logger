@@ -16,31 +16,98 @@ class TripServiceLogicTest {
 
     @Test
     fun attemptsEveryIntervalUntilWindowPasses() {
-        val w = ProbeWindow(0, 60_000, 20_000)
-        assertEquals(17_000L, w.nextDelay(3_000, 0)) // attempt 0 took 3 s
-        assertEquals(0L, w.nextDelay(45_000, 20_000)) // attempt took longer than the interval: go now
+        val w = ProbeWindow(0, 60_000, 20_000, fastPhaseMs = 0)
+        assertEquals(20_000L, w.nextDelay(3_000, 3_000)) // attempt 0 ended at 3 s
+        assertEquals(17_000L, w.nextDelay(6_000, 3_000)) // asked a little after it ended
+        assertEquals(0L, w.nextDelay(45_000, 20_000)) // asked late: go now
         assertEquals(20_000L, w.nextDelay(40_000, 40_000)) // attempt at 60 s is still inside the window
         assertNull(w.nextDelay(61_000, 60_000))
     }
 
     @Test
-    fun reconnectWindowGivesSixAttempts() {
-        val w = ProbeWindow(0, 30_000, 5_000)
+    fun reconnectWindowRetriesEverySecond() {
+        val w = ProbeWindow(0, 30_000, 1_000)
         var last = 0L
         var attempts = 0
         while (true) {
             val d = w.nextDelay(last, last) ?: break
+            assertEquals(1_000L, d)
             last += d
             attempts++
         }
-        assertEquals(6, attempts) // 5, 10, ..., 30 s after the loss
+        assertEquals(30, attempts) // 1, 2, ..., 30 s after the loss (instant attempts)
+    }
+
+    @Test
+    fun fastPhaseOneSecondGaps() {
+        val w = ProbeWindow(0, 15 * 60_000, 20_000)
+        assertEquals(1_000L, w.nextDelay(0, 0))
+        assertEquals(1_000L, w.nextDelay(2_500, 2_500)) // a failed attempt that took 1.5 s
+        assertEquals(1_000L, w.nextDelay(90_000, 90_000))
+        assertEquals(1_000L, w.nextDelay(179_999, 179_999))
+    }
+
+    @Test
+    fun fastPhaseEndsAfterThreeMinutes() {
+        val w = ProbeWindow(0, 15 * 60_000, 20_000)
+        var last = 0L
+        var fast = 0
+        while (true) {
+            val d = w.nextDelay(last, last) ?: break
+            if (d == FAST_INTERVAL_MS) fast++ else assertEquals(20_000L, d)
+            if (last >= FAST_PHASE_MS) assertEquals(20_000L, d) // parked phone: no 1 s retries after 3 min
+            last += d
+        }
+        assertEquals(180, fast) // attempts ending at 0, 1, ..., 179 s
+        assertEquals(180_000L, FAST_PHASE_MS)
+        assertEquals(1_000L, FAST_INTERVAL_MS)
+    }
+
+    @Test
+    fun manualStartRestartsFastPhase() {
+        val w = ProbeWindow(0, 10 * 60_000, 20_000)
+        assertEquals(20_000L, w.nextDelay(300_000, 300_000))
+        assertTrue(w.extend(300_000, 10 * 60_000, 20_000)) // a trigger other than a manual Start: no fresh fast phase
+        assertEquals(20_000L, w.nextDelay(300_000, 300_000))
+        assertTrue(w.extend(300_000, 10 * 60_000, 20_000, restartFastPhase = true))
+        assertEquals(1_000L, w.nextDelay(300_000, 300_000))
+        assertEquals(1_000L, w.nextDelay(479_000, 479_000))
+        assertEquals(20_000L, w.nextDelay(480_000, 480_000))
+        assertNull(w.nextDelay(900_000, 900_000)) // deadline moved to 300 s + 10 min
+    }
+
+    @Test
+    fun gapCountsFromAttemptEnd() {
+        val w = ProbeWindow(0, 15 * 60_000, 20_000)
+        // An attempt started at 10 s and took 6 s (a failed RFCOMM connect): the next one starts at 17 s, never sooner.
+        assertEquals(1_000L, w.nextDelay(16_000, 16_000))
+        assertEquals(800L, w.nextDelay(16_200, 16_000))
+    }
+
+    @Test
+    fun windowStillCloses() {
+        val w = ProbeWindow(0, 60_000, 20_000) // fast phase longer than the window
+        assertEquals(1_000L, w.nextDelay(58_000, 58_000))
+        assertNull(w.nextDelay(59_500, 59_500)) // 60.5 s is past the deadline
+        assertNull(w.nextDelay(59_500, 0))
+        assertFalse(w.extend(59_500, 60_000, 20_000, restartFastPhase = true))
+        val single = ProbeWindow(0, 0, 20_000)
+        assertNull(single.nextDelay(3_000, 3_000)) // window 0 (the 15 min fallback) stays one attempt
+    }
+
+    @Test
+    fun attemptErrorIsShortReason() {
+        assertEquals("adapter not answering", attemptFailureReason(java.io.IOException("read failed, socket might closed or timeout, read ret: -1")))
+        assertEquals("adapter not answering", attemptFailureReason(java.io.IOException()))
+        assertEquals("connection refused", attemptFailureReason(java.io.IOException("Connection refused")))
+        assertEquals("Bluetooth permission missing", attemptFailureReason(SecurityException("need BLUETOOTH_CONNECT")))
     }
 
     @Test
     fun extendMovesDeadlineButNotAfterClose() {
         val w = ProbeWindow(0, 0, 20_000)
         assertTrue(w.extend(0, 600_000, 20_000))
-        assertEquals(20_000L, w.nextDelay(0, 0))
+        assertEquals(1_000L, w.nextDelay(0, 0)) // still inside the window's fast phase
         val closed = ProbeWindow(0, 0, 20_000)
         assertNull(closed.nextDelay(0, 0))
         assertFalse(closed.extend(0, 600_000, 20_000))
@@ -87,5 +154,67 @@ class TripServiceLogicTest {
         assertFalse(shouldStopForWatchEnd(RecorderStatus.Recording(0L, 0.0, emptyMap(), emptyList()), openTrip = true))
         assertFalse(shouldStopForWatchEnd(RecorderStatus.Waiting(0L), openTrip = true))
         assertFalse(shouldStopForWatchEnd(null, openTrip = false))
+    }
+
+    @Test
+    fun watchEndBeforeTripStartWins() {
+        val gate = WatchEndGate()
+        assertTrue(gate.tryEndWatch())
+        // The recorder saw the engine just after the watch-end: the sink must not open the trip.
+        assertFalse(gate.tryStartTrip())
+        assertFalse(gate.tryStartTrip())
+    }
+
+    @Test
+    fun tripStartBeforeWatchEndWins() {
+        val gate = WatchEndGate()
+        assertTrue(gate.tryStartTrip())
+        // The watch-end arrived as the trip opened: it is ignored and the trip records.
+        assertFalse(gate.tryEndWatch())
+    }
+
+    @Test
+    fun watchEndAfterTheTripEndedWins() {
+        val gate = WatchEndGate()
+        assertTrue(gate.tryStartTrip())
+        gate.tripEnded()
+        // The post-trip watch that follows can be ended again.
+        assertTrue(gate.tryEndWatch())
+        assertFalse(gate.tryStartTrip())
+    }
+
+    @Test
+    fun idleShowsStartOnly() {
+        assertEquals(LiveControls(showStart = true, showPause = false, status = "Not logging"), liveControls(ServiceState()))
+        val paused = liveControls(ServiceState(paused = true, recorder = RecorderStatus.Ended("paused")))
+        assertEquals(LiveControls(showStart = true, showPause = false, status = "Paused"), paused)
+    }
+
+    @Test
+    fun probingShowsStartAndConnectingTry() {
+        val c = liveControls(ServiceState(probing = true, attempt = 3))
+        assertEquals(LiveControls(showStart = true, showPause = false, status = "Connecting… try 3"), c)
+        assertEquals("Connecting… try 1", liveControls(ServiceState(probing = true)).status)
+    }
+
+    @Test
+    fun failedAttemptShowsReason() {
+        val c = liveControls(ServiceState(probing = true, attempt = 2, attemptError = "adapter not answering"))
+        assertEquals("Connecting… try 2 — adapter not answering", c.status)
+    }
+
+    @Test
+    fun connectedShowsPauseOnly() {
+        val waiting = liveControls(ServiceState(probing = true, attempt = 4, recorder = RecorderStatus.Waiting(0)))
+        assertEquals(LiveControls(showStart = false, showPause = true, status = "Waiting for engine"), waiting)
+        assertFalse(liveControls(ServiceState(recorder = RecorderStatus.Connecting)).showStart)
+        assertTrue(liveControls(ServiceState(recorder = RecorderStatus.Connecting)).showPause)
+    }
+
+    @Test
+    fun recordingShowsPauseOnly() {
+        val now = 10_000_000L
+        val st = ServiceState(recorder = RecorderStatus.Recording(now - 90_000, 12.34, emptyMap(), emptyList()))
+        assertEquals(LiveControls(showStart = false, showPause = true, status = "Recording 1 min, 12.3 values/s"), liveControls(st, now))
     }
 }

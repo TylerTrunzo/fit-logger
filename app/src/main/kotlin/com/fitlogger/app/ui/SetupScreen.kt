@@ -31,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.fitlogger.app.auto.carChoices
+import com.fitlogger.app.auto.clearCarIfAdapter
 import com.fitlogger.app.auto.registerAll
 
 private fun notificationsGranted(c: Context) =
@@ -158,18 +160,22 @@ private fun PickerFor(step: SetupStep, bluetoothGranted: Boolean, onChanged: () 
             Text("No paired Bluetooth devices. Pair it in Android's Bluetooth settings first, then come back.", color = MaterialTheme.colorScheme.error)
         } else {
             val suggested = if (isAdapter) bonded.devices.firstOrNull { it.name.contains("OBDLink", ignoreCase = true) }?.address else null
+            val adapterAddress = Prefs.adapter(context).getString(Prefs.KEY_ADAPTER, null)
+            val choices = if (isAdapter) bonded.devices
+            else bonded.devices.filter { it.address in carChoices(bonded.devices.map { d -> d.address }, adapterAddress) }
             DevicePicker(
-                devices = bonded.devices,
+                devices = choices,
                 selected = selected ?: suggested,
                 placeholder = if (isAdapter) "Choose adapter" else "Choose car device",
                 onSelect = {
                     selected = it
                     prefs.edit().putString(key, it).apply()
+                    if (isAdapter) clearCarIfAdapter(context)
                     onChanged()
                 },
             )
             if (isAdapter && selected.isNullOrEmpty() && suggested != null) {
-                Button(onClick = { selected = suggested; prefs.edit().putString(key, suggested).apply(); onChanged() }, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { selected = suggested; prefs.edit().putString(key, suggested).apply(); clearCarIfAdapter(context); onChanged() }, modifier = Modifier.fillMaxWidth()) {
                     Text("Use the OBDLink shown")
                 }
             }

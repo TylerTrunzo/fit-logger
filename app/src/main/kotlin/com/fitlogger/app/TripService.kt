@@ -25,7 +25,9 @@ import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.TripCloser
 import com.fitlogger.app.gps.GpsSampler
+import com.fitlogger.app.honda.PrefsBlockClassStore
 import com.fitlogger.app.scan.ScanService
+import com.fitlogger.app.ui.Prefs
 import com.fitlogger.app.warn.LiveWarnings
 import com.fitlogger.app.warn.Notifications
 import com.fitlogger.app.warn.WarningService
@@ -37,6 +39,7 @@ import com.fitlogger.obd.TranscriptEntry
 import com.fitlogger.obd.TranscriptSink
 import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.RecordSink
+import com.fitlogger.obd.record.RecorderConfig
 import com.fitlogger.obd.record.RecorderStatus
 import com.fitlogger.obd.record.TripEvent
 import com.fitlogger.obd.record.TripRecorder
@@ -93,6 +96,10 @@ class TripService : Service() {
         @Volatile var hadTrip = false
         /** A trip is open in the database (set when it starts, cleared when it ends; a link loss leaves it open). */
         @Volatile var tripOpen = false
+        /** Writes a `learning_marker` on the open trip (false when none is open); set while the session's sink lives. */
+        @Volatile var marker: ((String) -> Boolean)? = null
+        /** The post-trip-watch stop and a trip start: whichever comes first wins (never a trip opened and closed at once). */
+        val watchEnd = WatchEndGate()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -121,6 +128,7 @@ class TripService : Service() {
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL_ID, "Trip logging", NotificationManager.IMPORTANCE_LOW))
         Notifications.ensureChannels(this)
+        com.fitlogger.app.auto.clearCarIfAdapter(this) // never trust a car address that is the adapter
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         tapIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
         startNowIntent = PendingIntent.getForegroundService(
@@ -135,13 +143,20 @@ class TripService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
+        // Sent with startService from the open app (never startForegroundService): no foreground promise to keep, and
+        // the notification is left as it is.
+        if (intent?.action == ACTION_MARK) {
+            mark(intent.getStringExtra(EXTRA_MARK_DETAIL))
+            if (session == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         // startForegroundService promised a startForeground call: make it before anything can return early.
         val foreground = enterForeground()
         when (intent?.action) {
             ACTION_PROBE -> if (foreground) {
                 start(intent.getLongExtra(EXTRA_WINDOW_MS, 0), intent.getLongExtra(EXTRA_INTERVAL_MS, DEFAULT_INTERVAL_MS))
             }
-            ACTION_START_NOW -> if (foreground) start(MANUAL_WINDOW_MS, MANUAL_INTERVAL_MS, kick = true)
+            ACTION_START_NOW -> if (foreground) start(MANUAL_WINDOW_MS, MANUAL_INTERVAL_MS, manual = true)
             ACTION_PAUSE -> pause()
             ACTION_RESUME -> resume()
             ACTION_STOP -> stop(
@@ -158,7 +173,8 @@ class TripService : Service() {
 
     // ---- commands (main thread) ----
 
-    private fun start(windowMs: Long, intervalMs: Long, kick: Boolean = false) {
+    /** [manual]: a manual Start, which attempts at once and begins a fresh fast phase in a running probe window. */
+    private fun start(windowMs: Long, intervalMs: Long, manual: Boolean = false) {
         // A damaged database (or a restore swap) refuses every use in this process: no session, no crash, no restart.
         FitDatabase.unusableReason()?.let { refuseUnusableDatabase(it); return }
         clearPause()
@@ -174,8 +190,8 @@ class TripService : Service() {
         val current = session
         if (current != null && !current.cancelling && !current.done) {
             when (current.phase) {
-                Phase.PROBING -> if (current.window.extend(now, windowMs, intervalMs)) {
-                    if (kick) current.kick.trySend(Unit)
+                Phase.PROBING -> if (current.window.extend(now, windowMs, intervalMs, restartFastPhase = manual)) {
+                    if (manual) current.kick.trySend(Unit)
                     return
                 }
                 // Connected (or reconnecting): already doing what a start asks for.
@@ -186,7 +202,7 @@ class TripService : Service() {
         val run = currentRun.incrementAndGet()
         val s = Session(run, ProbeWindow(now, windowMs, intervalMs))
         session = s
-        _status.update { it.copy(recorder = null, probing = true, lastError = null) }
+        _status.update { it.copy(recorder = null, probing = true, lastError = null, attempt = 0, attemptError = null) }
         notifyState()
         val previous = lastJob
         s.job = scope.launch { runSession(s, previous) }
@@ -221,10 +237,34 @@ class TripService : Service() {
         writeEvent(TripEvent(System.currentTimeMillis(), "resumed", ""))
     }
 
+    /**
+     * Guided test marker: written as a `learning_marker` event on the open trip, in the order the marks arrive. Refused
+     * (counted in [ServiceState.markRefusals], nothing written) when no trip is open.
+     */
+    private fun mark(detail: String?) {
+        if (detail.isNullOrBlank()) return
+        val writer = session?.marker ?: return refuseMark(detail)
+        scope.launch(markDispatcher) {
+            val written = try {
+                writer(detail)
+            } catch (e: Exception) {
+                Log.e(TAG, "learning marker not written", e)
+                false
+            }
+            if (!written) refuseMark(detail)
+        }
+    }
+
+    private fun refuseMark(detail: String) {
+        Log.w(TAG, "learning marker refused (no open trip): $detail")
+        _status.update { it.copy(markRefusals = it.markRefusals + 1) }
+    }
+
     private fun stop(onlyIfProbing: Boolean, onlyIfWaiting: Boolean) {
         val s = session ?: return
         if (onlyIfProbing && s.phase != Phase.PROBING) return
-        if (onlyIfWaiting && !shouldStopForWatchEnd(_status.value.recorder, s.tripOpen)) return
+        // The recorder (on IO) may be opening a trip right now: the gate lets only one of the two happen.
+        if (onlyIfWaiting && !(shouldStopForWatchEnd(_status.value.recorder, s.tripOpen) && s.watchEnd.tryEndWatch())) return
         if (s.endReason == null) s.endReason = STOPPED
         s.cancelling = true
         s.job.cancel()
@@ -273,6 +313,8 @@ class TripService : Service() {
             }
         })
         val recSink = ServiceSink(sink, s)
+        // Stamped on the current connection's wall clock, like the recorder's own events.
+        s.marker = { detail -> sink.eventOnOpenTrip(TripEvent(wall.now(), LEARNING_MARKER, detail)) }
         // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
         val gps = GpsSampler(this, { wall.now() }, { sink.gpsSamples(it) }) { logGpsError(sink, wall.now(), it) }
         var transport: BluetoothSppTransport? = null
@@ -309,7 +351,7 @@ class TripService : Service() {
                 sink.event(TripEvent(lossMs, LINK_LOST, "retrying for ${RECONNECT_WINDOW_MS / 1000} s"))
                 s.phase = Phase.RECONNECTING
                 publish(s.run) { it.copy(probing = true) }
-                t = reconnect(device) ?: run {
+                t = reconnect(s, device) ?: run {
                     val endMs = tripId?.let { store.lastSampleMs(it) } ?: lossMs
                     sink.tripEnded(endMs, LINK_LOST, carriedStats)
                     null
@@ -322,6 +364,7 @@ class TripService : Service() {
             setError("error: ${e.message ?: e.javaClass.simpleName}", s.run)
         } finally {
             s.done = true
+            s.marker = null
             withContext(NonCancellable) {
                 runCatching { gps.stop() }
                 runCatching { transport?.close() }
@@ -373,7 +416,11 @@ class TripService : Service() {
         var ended: RecorderStatus.Ended? = null
         var gpsOn = false
         try {
-            TripRecorder.run(t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm()).collect { st ->
+            // Read once per connection: a change in Settings applies from the next connection.
+            val config = RecorderConfig(learning = Prefs.hondaLearning(this@TripService))
+            TripRecorder.run(
+                t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm(), config, PrefsBlockClassStore(this@TripService),
+            ).collect { st ->
                 if (st is RecorderStatus.Recording) {
                     if (!gpsOn) {
                         // A new trip (or a continued one) on this connection: renew the wake lock's 10 h timeout.
@@ -414,45 +461,78 @@ class TripService : Service() {
         }
     }
 
-    private suspend fun probe(s: Session, device: BluetoothDevice): BluetoothSppTransport? {
-        var lastStart: Long? = null
+    /** Looks for the adapter within the session's probe window (a manual Start kicks an attempt at once). */
+    private suspend fun probe(s: Session, device: BluetoothDevice): BluetoothSppTransport? =
+        attempts(s, device, s.window, firstNow = true, kick = s.kick)
+
+    /** After a link loss: an attempt 1 s after the previous one ended, for 30 s. */
+    private suspend fun reconnect(s: Session, device: BluetoothDevice): BluetoothSppTransport? {
+        val window = ProbeWindow(SystemClock.elapsedRealtime(), RECONNECT_WINDOW_MS, RECONNECT_INTERVAL_MS)
+        return attempts(s, device, window, firstNow = false, kick = null)
+    }
+
+    /**
+     * Connection attempts as [window] schedules them, one at a time (an attempt can take seconds: the next one waits
+     * for it to end), until one connects (returned) or the window closes (null). Publishes the attempt count of this
+     * window and the reason the last one failed. [firstNow]: the first attempt starts at once, else after one gap.
+     */
+    private suspend fun attempts(
+        s: Session,
+        device: BluetoothDevice,
+        window: ProbeWindow,
+        firstNow: Boolean,
+        kick: Channel<Unit>?,
+    ): BluetoothSppTransport? {
+        publish(s.run) { it.copy(attempt = 0, attemptError = null) }
+        var lastEnd: Long? = if (firstNow) null else SystemClock.elapsedRealtime()
+        var n = 0
         while (true) {
-            if (lastStart != null) {
-                val wait = s.window.nextDelay(SystemClock.elapsedRealtime(), lastStart) ?: return null
-                if (wait > 0) withTimeoutOrNull(wait) { s.kick.receive() }
+            if (lastEnd != null) {
+                val wait = window.nextDelay(SystemClock.elapsedRealtime(), lastEnd) ?: return null
+                if (wait > 0) {
+                    if (kick != null) withTimeoutOrNull(wait) { kick.receive() } else delay(wait)
+                }
             }
-            lastStart = SystemClock.elapsedRealtime()
-            tryConnect(device)?.let { return it }
+            n++
+            publish(s.run) { it.copy(attempt = n) }
+            val result = tryConnect(device)
+            lastEnd = SystemClock.elapsedRealtime()
+            publish(s.run) { it.copy(attemptError = result.exceptionOrNull()?.let(::attemptFailureReason)) }
+            result.getOrNull()?.let { return it }
         }
     }
 
-    /** After a link loss: an attempt every 5 s for 30 s. */
-    private suspend fun reconnect(device: BluetoothDevice): BluetoothSppTransport? {
-        val start = SystemClock.elapsedRealtime()
-        val window = ProbeWindow(start, RECONNECT_WINDOW_MS, RECONNECT_INTERVAL_MS)
-        var lastStart = start
-        while (true) {
-            val wait = window.nextDelay(SystemClock.elapsedRealtime(), lastStart) ?: return null
-            delay(wait)
-            lastStart = SystemClock.elapsedRealtime()
-            tryConnect(device)?.let { return it }
-        }
-    }
-
-    private suspend fun tryConnect(device: BluetoothDevice): BluetoothSppTransport? {
+    /**
+     * One attempt: a single round over the socket methods, the one that last connected first. Remembers the method
+     * that connected. Failure carries the IOException / SecurityException; cancellation is rethrown.
+     */
+    private suspend fun tryConnect(device: BluetoothDevice): Result<BluetoothSppTransport> {
         val t = BluetoothSppTransport(device, applicationContext)
         return try {
-            t.connect(rounds = 1)
-            t
+            t.connect(rounds = 1, preferred = lastSocketMethod())
+            t.connectedMethod?.let { rememberSocketMethod(it) }
+            Result.success(t)
         } catch (e: CancellationException) {
             t.close()
             throw e
         } catch (e: IOException) {
             t.close()
-            null
+            Result.failure(e)
         } catch (e: SecurityException) {
             t.close()
-            null
+            Result.failure(e)
+        }
+    }
+
+    private fun lastSocketMethod(): SocketMethod? {
+        val name = Prefs.adapter(this).getString(Prefs.KEY_LAST_SOCKET_METHOD, null) ?: return null
+        return SocketMethod.entries.firstOrNull { it.name == name }
+    }
+
+    private fun rememberSocketMethod(m: SocketMethod) {
+        val prefs = Prefs.adapter(this)
+        if (prefs.getString(Prefs.KEY_LAST_SOCKET_METHOD, null) != m.name) {
+            prefs.edit().putString(Prefs.KEY_LAST_SOCKET_METHOD, m.name).apply()
         }
     }
 
@@ -638,12 +718,14 @@ class TripService : Service() {
 
     /**
      * The recorder ends a trip as `stopped` when it is cancelled; for a pause that becomes `paused`, preceded by the
-     * `paused` event (so the event belongs to the trip).
+     * `paused` event (so the event belongs to the trip). A trip start that lost to the watch-end stop
+     * ([WatchEndGate]) opens nothing: it cancels the recorder, and the session ends as the watch-end asked.
      */
     private class ServiceSink(private val inner: RoomRecordSink, private val s: Session) : RecordSink by inner {
         private var pausedLogged = false
 
         override fun tripStarted(tMs: Long, report: DiscoveryReport) {
+            if (!s.watchEnd.tryStartTrip()) throw CancellationException("post-trip watch ended before the trip started")
             s.tripOpen = true
             s.hadTrip = true
             inner.tripStarted(tMs, report)
@@ -653,7 +735,11 @@ class TripService : Service() {
             s.tripOpen = false
             val r = if (reason == STOPPED) s.endReason ?: reason else reason
             if (r == PAUSED) logPaused(tMs)
-            inner.tripEnded(tMs, r, stats)
+            try {
+                inner.tripEnded(tMs, r, stats)
+            } finally {
+                s.watchEnd.tripEnded() // closed: the watch that follows may be ended again
+            }
         }
 
         @Synchronized
@@ -671,14 +757,23 @@ class TripService : Service() {
     }
 
     companion object {
-        /** Extras [EXTRA_WINDOW_MS], [EXTRA_INTERVAL_MS]: attempt every interval until connected or the window passes. */
+        /**
+         * Extras [EXTRA_WINDOW_MS], [EXTRA_INTERVAL_MS]: attempt until connected or the window passes, 1 s after the
+         * previous attempt for the window's first 3 min ([FAST_PHASE_MS]), then at the interval. Window 0 = one attempt.
+         */
         const val ACTION_PROBE = "com.fitlogger.app.action.PROBE"
-        /** Manual start: connect now, probing for 10 min at 20 s. */
+        /** Manual start: connect now, probing for 10 min (every 1 s for the first 3 min, then at 20 s). */
         const val ACTION_START_NOW = "com.fitlogger.app.action.START_NOW"
         const val ACTION_PAUSE = "com.fitlogger.app.action.PAUSE"
         const val ACTION_RESUME = "com.fitlogger.app.action.RESUME"
         /** Ends the session (an open trip ends as `stopped`). With [EXTRA_ONLY_IF_PROBING] true, only while not connected. */
         const val ACTION_STOP = "com.fitlogger.app.action.STOP"
+        /**
+         * Guided test: writes a `learning_marker` event with detail [EXTRA_MARK_DETAIL] on the open trip; refused (and
+         * counted in [ServiceState.markRefusals]) with no trip open. Send with startService, never startForegroundService.
+         */
+        const val ACTION_MARK = "com.fitlogger.app.action.MARK"
+        const val EXTRA_MARK_DETAIL = "markDetail"
         const val EXTRA_WINDOW_MS = "windowMs"
         const val EXTRA_INTERVAL_MS = "intervalMs"
         const val EXTRA_ONLY_IF_PROBING = "onlyIfProbing"
@@ -702,11 +797,12 @@ class TripService : Service() {
         private const val PAUSED = "paused"
         private const val STOPPED = "stopped"
         private const val LINK_LOST = "link_lost"
+        private const val LEARNING_MARKER = "learning_marker"
         private const val MANUAL_WINDOW_MS = 10 * 60_000L
         private const val MANUAL_INTERVAL_MS = 20_000L
         private const val DEFAULT_INTERVAL_MS = 20_000L
         private const val RECONNECT_WINDOW_MS = 30_000L
-        private const val RECONNECT_INTERVAL_MS = 5_000L
+        private const val RECONNECT_INTERVAL_MS = 1_000L
         private const val FLUSH_TICK_MS = 500L
         private const val NOTIFY_MIN_GAP_MS = 5_000L
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 60 * 1000L
@@ -720,6 +816,8 @@ class TripService : Service() {
         private val interruptedClosed = AtomicBoolean(false)
         /** Fire-and-forget event writes that must outlive the service instance (pause / resume with no session). */
         private val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        /** One marker write at a time, in arrival order (start / end pairs must not swap). */
+        private val markDispatcher = Dispatchers.IO.limitedParallelism(1)
 
         private val _status = MutableStateFlow(ServiceState())
         val status: StateFlow<ServiceState> = _status.asStateFlow()

@@ -137,7 +137,11 @@ data class NoteEntity(
     val updatedMs: Long,
 )
 
-/** One scan of the car. [status] is `"running"`, `"paused"`, `"stopped"` or `"done"`. */
+/**
+ * One scan of the car. [status] is `"running"`, `"paused"`, `"stopped"` or `"done"`. [kind] is the
+ * [com.fitlogger.obd.scan.ScanKind.dbName] (`"standard"` or `"cluster_full"`); null for a run from before v0.4.0,
+ * which was the standard scan (read it with [com.fitlogger.obd.scan.ScanKind.of]).
+ */
 @Entity(tableName = "scan_run")
 data class ScanRunEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -148,6 +152,7 @@ data class ScanRunEntity(
     val vin: String?,
     val status: String,
     val pauseReason: String?,
+    val kind: String? = null,
 )
 
 /**

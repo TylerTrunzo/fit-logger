@@ -47,6 +47,14 @@ class ScanRunnerTest {
         override fun moduleSmart(module: String) = listOf(0x0000, 0x0001, 0x0002, 0xF190).also { smartCalls += module }.map {
             ScanRequest(ScanStep.MODULES, module, "DA${module}F1", 0x22, "%04X".format(it), "22%04X".format(it))
         }
+
+        val fullCalls = mutableListOf<String>()
+
+        /** [fullDids] identifiers 0000.. plus F190, like the real 65,536-identifier sweep in small. */
+        var fullDids = 50
+        override fun moduleFull(module: String) = ((0 until fullDids) + 0xF190).also { fullCalls += module }.map {
+            ScanRequest(ScanStep.MODULES, module, "DA${module}F1", 0x22, "%04X".format(it), "22%04X".format(it))
+        }
     }
 
     /** In-memory sink that derives modules, positive DIDs and DTCs from what it stored, as the app's will. */
@@ -92,6 +100,9 @@ class ScanRunnerTest {
             header == "DA0EF1" && cmd.startsWith("19") -> ok(sf(ENG, "59" + cmd.substring(2)))
             header == "DA0EF1" && cmd.startsWith("24") -> ok(sf(ENG, "64" + cmd.substring(2) + "00"))
             (m == "28" || m == "40") && cmd.startsWith("22") -> ok(sf(resp, "7F2231"))
+            // the cluster: 0005 and F190 answer, everything else is out of range
+            m == "60" && (cmd == "220005" || cmd == "22F190") -> ok(sf(resp, "62" + cmd.substring(2) + "0102"))
+            m == "60" && cmd.startsWith("22") -> ok(sf(resp, "7F2231"))
             else -> ok("NO DATA")
         }
     }
@@ -277,6 +288,33 @@ class ScanRunnerTest {
         assertTrue(sink.stored.any { it.request == "240006" })
     }
 
+    /** Runs a plan whose engine list holds [extra], answering [cmd] on the engine with [replyPayload]; returns the stored record. */
+    private suspend fun TestScope.echoCase(extra: ScanRequest, replyPayload: String): ScanRecord {
+        val car = Car(special = { h, c, _ -> if (h == "DA0EF1" && c == extra.command) ok(sf(ENG, replyPayload)) else null })
+        val sink = MemSink()
+        ScanRunner.run(fake(car), sink, NullSink, clock(), TinyPlan(engineDids = 2, extraEngine = listOf(extra))).toList()
+        return rec(sink, "0E", extra.command)
+    }
+
+    private fun eng(service: Int, ident: String) =
+        ScanRequest(ScanStep.ENGINE, "0E", "DA0EF1", service, ident, "%02X".format(service) + ident)
+
+    @Test fun mode19SubFunctionEchoChecked() = runTest {
+        assertEquals("adapter_error", echoCase(eng(0x19, "0FFF"), "590EFF").outcome)
+        assertEquals("positive", echoCase(eng(0x19, "0FFF"), "590FFF").outcome)
+    }
+
+    @Test fun mode19DtcEchoChecked() = runTest {
+        val req = eng(0x19, "04030100FF")
+        assertEquals("adapter_error", echoCase(req, "5904C12300FF").outcome)
+        assertEquals("positive", echoCase(req, "590403010000").outcome)
+    }
+
+    @Test fun mode1AEchoChecked() = runTest {
+        assertEquals("adapter_error", echoCase(eng(0x1A, "87"), "5A88").outcome)
+        assertEquals("positive", echoCase(eng(0x1A, "87"), "5A87").outcome)
+    }
+
     @Test fun refusedCommandIsRecordedAndSkipped() = runTest {
         val forbidden = ScanRequest(ScanStep.ENGINE, "0E", "DA0EF1", 0x2E, "F190", "2EF190")
         val f = fake()
@@ -397,6 +435,54 @@ class ScanRunnerTest {
         val s = sent(f)
         assertEquals("ATZ", s.first())
         assertEquals(listOf("ATST32", "ATSHDA0EF1", "010C", "010D"), s.drop(6).take(4))
+    }
+
+    @Test fun clusterKindAsksOnlyModule60() = runTest {
+        val plan = TinyPlan()
+        val sink = MemSink()
+        val f = fake()
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), plan, ScanKind.CLUSTER_FULL).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        assertEquals(listOf("60"), plan.fullCalls)
+        // no discovery, engine sweep, DTC reads, mode 19 / 24 or smart scan
+        assertTrue(plan.smartCalls.isEmpty())
+        assertTrue(plan.mode19Calls.isEmpty())
+        assertEquals(plan.moduleFull("60").map { "DA60F1" to it.command }, scanRequests(f))
+        assertTrue(sink.stored.all { it.module == "60" && it.service == 0x22 })
+        assertEquals(51, sink.stored.size)
+        assertEquals("positive", rec(sink, "60", "220005").outcome)
+        assertEquals("positive", rec(sink, "60", "22F190").outcome)
+        assertEquals(0x31, rec(sink, "60", "220001").nrc)
+        // same preconditions as the standard scan: init, then RPM and speed from the engine before the first request
+        val s = sent(f)
+        assertEquals("ATZ", s.first())
+        assertEquals(listOf("ATST32", "ATSHDA0EF1", "010C", "010D", "ATSHDA60F1", "220000"), s.drop(6).take(6))
+        assertTrue(statuses.filterIsInstance<ScanStatus.Progress>().all { it.step == ScanStep.MODULES && it.module == "60" })
+
+        // the standard kind (the default) never asks for the full sweep
+        val standard = TinyPlan()
+        ScanRunner.run(fake(), MemSink(), NullSink, clock(), standard).toList()
+        assertTrue(standard.fullCalls.isEmpty())
+    }
+
+    @Test fun clusterKindResumes() = runTest {
+        // the car moves 30 s in: the cluster scan pauses like the standard one, keeping what it asked
+        val moving = Car(speed = { if (testScheduler.currentTime >= 30_000) 5 else 0 })
+        val sink = MemSink()
+        val first = ScanRunner.run(fake(moving, delayMs = 1_000), sink, NullSink, clock(), TinyPlan(), ScanKind.CLUSTER_FULL).toList()
+        assertEquals(ScanStatus.Paused("moving"), first.last())
+        val asked = sink.stored.map { it.request }
+        assertTrue(asked.size in 10 until 51, "${asked.size}")
+
+        // resumed parked: only the rest is asked, and the run ends with every identifier stored once
+        val f = fake()
+        val plan = TinyPlan()
+        val second = ScanRunner.run(f, sink, NullSink, clock(), plan, ScanKind.CLUSTER_FULL).toList()
+        assertEquals(ScanStatus.Finished, second.last())
+        val all = plan.moduleFull("60").map { it.command }
+        assertEquals(all.drop(asked.size), scanRequests(f).map { it.second })
+        assertEquals(all, sink.stored.map { it.request })
     }
 
     @Test fun discoveredModulesGetSmartScan() = runTest {

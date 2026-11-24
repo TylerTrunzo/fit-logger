@@ -3,10 +3,11 @@ package com.fitlogger.obd.record
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.EcuInfo
 import com.fitlogger.obd.headerName
+import com.fitlogger.obd.honda.BlockId
 import com.fitlogger.obd.pids.decodeDtcs
 import com.fitlogger.obd.record.Recorder.Companion.hex
 
-// Once-per-trip reads of the trip recorder: readiness, DTCs, Mode 06 and Mode 09.
+// Once-per-trip reads of the trip recorder: readiness, DTCs, Mode 06, Mode 09 and Honda identification.
 
 private fun Recorder.once(kind: String, code: String, value: String) = sink.oncePerTrip(OncePerTripRecord(clock(), kind, code, value))
 
@@ -41,6 +42,11 @@ internal suspend fun Recorder.onceReads(report: DiscoveryReport): List<String> {
         }
     }
     return codes.toList()
+}
+
+/** One `honda_id` record per identification block that answers: code `<module>:<DID>` (`0E:F110`), value = data hex. */
+internal suspend fun Recorder.hondaIdReads(ids: List<BlockId>) {
+    for (id in ids) readBlock(id)?.let { once("honda_id", "%s:%04X".format(id.module, id.did), hex(it)) }
 }
 
 /**
