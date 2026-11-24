@@ -57,7 +57,7 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   master-spreadsheet integration.
 
 ## Next
-1. Release v0.4.0 (see "Build and release": tag `v0.4.0`, versionCode 400) and have the owner work through
+1. v0.4.0 is released automatically when PR #3 is merged (see "Build and release"); have the owner work through
    `docs/superpowers/v0.4.0-owner-checklist.md`. Things to check from what comes back: start time ("Connecting… try N"
    to recording), whether the Live screen kept up with learning on, the storage growth (database size), and whether the
    standard readings still met about 1 per second for the fast tier.
@@ -83,16 +83,17 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   Actions secret `RELEASE_KEYSTORE_PASSWORD` (owner also has it). Never regenerate the key.
 - versionCode is derived from the version (`0.1.4` → 104, `0.2.0` → 200, `0.3.0` → 300, `0.4.0` → 400). `APP_VERSION=x.y.z` or a
   `vX.Y.Z` tag sets it.
-- **To release v0.4.0** (v0.3.0 is already out): the same steps with the tag `v0.4.0` (versionCode 400).
-  Original v0.2.0 steps: the owner opens the repository on GitHub → Releases → "Draft a new release",
-  creates the tag `v0.2.0` on the branch to release (merge `claude/bold-ritchie-hmphej` into `main`
-  first, or pick the branch as the target) and publishes it. `.github/workflows/release.yml` then
-  builds the signed APK (versionCode 200 from the tag) and attaches it to the release.
+- **Releasing is automatic (since v0.4.0):** the version is in the `VERSION` file at the repository root. When a
+  commit with a new version reaches `main`, `.github/workflows/release.yml` builds the signed APK (versionCode from that
+  version) and publishes the GitHub release `vX.Y.Z` with `fit-logger-vX.Y.Z.apk` attached. If that version is already
+  released, the run does nothing. A pushed `vX.Y.Z` tag or a manual run (workflow_dispatch) also works.
+- **Owner's standing instruction (2026-11-24):** the owner does not want to do any GitHub steps. The assistant opens the
+  pull request, waits for CI to pass, merges it into `main` itself, and watches the release run; the owner only
+  installs the APK from the release page. Bump `VERSION` in every release PR (e.g. `0.5.0`).
 - Gradle auto-installed **Build-Tools 35** into `/opt/android-sdk` during the v1 build. The
   environment setup script may want to preinstall it so a fresh session does not download it.
-- This session cannot push tags or delete remote branches (proxy refuses). Releases: the owner
-  creates the release/tag `vX.Y.Z` in the GitHub web UI, which triggers `.github/workflows/release.yml`
-  to build the signed APK. Alternatively build locally with the password and hand the APK to the owner.
+- Cloud sessions cannot push tags or delete remote branches (proxy refuses); that is why releases are triggered by
+  merging to `main` instead.
 - Stale remote branches `phase0-capture` and `fix/v0.1.1-diagnostics` can be deleted by the owner.
 
 ## Hard rules (from the spec)
