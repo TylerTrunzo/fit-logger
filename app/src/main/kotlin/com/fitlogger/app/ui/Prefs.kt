@@ -53,6 +53,10 @@ object Prefs {
     const val KEY_WEATHER_ON = "weather_on"
     const val DEFAULT_WEATHER_ON = true
 
+    /** Boolean, default true: looking for the adapter for 3 min when the phone starts charging away from Wi-Fi. */
+    const val KEY_CHARGING_START = "charging_start"
+    const val DEFAULT_CHARGING_START = true
+
     /** Boolean, default true: read the Honda data blocks during trips (applies from the next connection). */
     const val KEY_HONDA_LEARNING = "honda_learning"
     const val DEFAULT_HONDA_LEARNING = true
@@ -67,6 +71,7 @@ object Prefs {
     fun imperial(c: Context): Boolean = display(c).getBoolean(KEY_IMPERIAL, DEFAULT_IMPERIAL)
     fun odometerUnit(c: Context): String = display(c).getString(KEY_ODOMETER_UNIT, ODOMETER_KM) ?: ODOMETER_KM
     fun weatherOn(c: Context): Boolean = app(c).getBoolean(KEY_WEATHER_ON, DEFAULT_WEATHER_ON)
+    fun chargingStart(c: Context): Boolean = app(c).getBoolean(KEY_CHARGING_START, DEFAULT_CHARGING_START)
     fun hondaLearning(c: Context): Boolean = app(c).getBoolean(KEY_HONDA_LEARNING, DEFAULT_HONDA_LEARNING)
     fun setupDone(c: Context): Boolean = app(c).getBoolean(KEY_SETUP_DONE, false)
     fun lastBackupMs(c: Context): Long? = app(c).getLong(KEY_LAST_BACKUP_MS, -1).takeIf { it >= 0 }

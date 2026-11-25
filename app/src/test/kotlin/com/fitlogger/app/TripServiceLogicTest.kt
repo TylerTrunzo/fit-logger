@@ -193,8 +193,25 @@ class TripServiceLogicTest {
     @Test
     fun probingShowsStartAndConnectingTry() {
         val c = liveControls(ServiceState(probing = true, attempt = 3))
-        assertEquals(LiveControls(showStart = true, showPause = false, status = "Connecting… try 3"), c)
+        assertEquals(LiveControls(showStart = true, showPause = false, status = "Connecting… try 3", showStop = true), c)
         assertEquals("Connecting… try 1", liveControls(ServiceState(probing = true)).status)
+    }
+
+    @Test
+    fun searchingShowsStopSearching() {
+        assertTrue(liveControls(ServiceState(probing = true, attempt = 3)).showStop)
+        assertTrue(liveControls(ServiceState(probing = true, attempt = 3)).showStart)
+        assertFalse(liveControls(ServiceState()).showStop)
+        assertFalse(liveControls(ServiceState(probing = true, recorder = RecorderStatus.Waiting(0))).showStop)
+        assertFalse(liveControls(ServiceState(probing = true, recorder = RecorderStatus.Connecting)).showStop)
+        assertFalse(liveControls(ServiceState(probing = true, recorder = RecorderStatus.Recording(0, 1.0, emptyMap(), emptyList()))).showStop)
+    }
+
+    @Test
+    fun notificationActionWhileProbing() {
+        assertEquals(NotificationAction.STOP_SEARCHING, notificationContent(ServiceState(probing = true), 0).action)
+        assertEquals(NotificationAction.START_NOW, notificationContent(ServiceState(), 0).action)
+        assertEquals(NotificationAction.PAUSE, notificationContent(ServiceState(recorder = RecorderStatus.Waiting(0), probing = true), 0).action)
     }
 
     @Test

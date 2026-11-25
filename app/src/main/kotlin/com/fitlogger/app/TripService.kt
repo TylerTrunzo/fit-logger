@@ -120,6 +120,7 @@ class TripService : Service() {
     private lateinit var tapIntent: PendingIntent
     private lateinit var startNowIntent: PendingIntent
     private lateinit var pauseIntent: PendingIntent
+    private lateinit var stopSearchIntent: PendingIntent
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -136,6 +137,11 @@ class TripService : Service() {
         )
         pauseIntent = PendingIntent.getForegroundService(
             this, 2, Intent(this, TripService::class.java).setAction(ACTION_PAUSE), flags,
+        )
+        stopSearchIntent = PendingIntent.getForegroundService(
+            this, 3,
+            Intent(this, TripService::class.java).setAction(ACTION_STOP).putExtra(EXTRA_ONLY_IF_PROBING, true),
+            flags,
         )
         val paused = autoPrefs().getBoolean(PREF_PAUSED, false)
         _status.update { it.copy(paused = paused) }
@@ -611,7 +617,7 @@ class TripService : Service() {
         val last = lastNotified
         if (content == last) return
         // Recording text changes every second; only the connected/not change (the action button) is urgent.
-        if (last != null && last.connected == content.connected && now - lastNotifiedAt < NOTIFY_MIN_GAP_MS) return
+        if (last != null && last.action == content.action && now - lastNotifiedAt < NOTIFY_MIN_GAP_MS) return
         lastNotified = content
         lastNotifiedAt = now
         runCatching {
@@ -620,10 +626,10 @@ class TripService : Service() {
     }
 
     private fun buildNotification(content: NotificationContent, ongoing: Boolean): Notification {
-        val action = if (content.connected) {
-            Notification.Action.Builder(null, "Pause logging", pauseIntent).build()
-        } else {
-            Notification.Action.Builder(null, "Start logging now", startNowIntent).build()
+        val action = when (content.action) {
+            NotificationAction.PAUSE -> Notification.Action.Builder(null, "Pause logging", pauseIntent).build()
+            NotificationAction.STOP_SEARCHING -> Notification.Action.Builder(null, "Stop searching", stopSearchIntent).build()
+            NotificationAction.START_NOW -> Notification.Action.Builder(null, "Start logging now", startNowIntent).build()
         }
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)

@@ -175,15 +175,24 @@ class AutoStartPolicyTest {
 
     @Test
     fun chargingOffWifiProbes() {
-        assertEquals(Decision.Probe(minutes(15), 20_000), policy.on(Trigger.ChargingStarted(onWifi = false)))
+        assertEquals(Decision.Probe(minutes(3), 20_000), policy.on(Trigger.ChargingStarted(onWifi = false)))
         assertTrue(policy.state.probing)
         assertTrue(policy.state.chargingHandled)
     }
 
     @Test
+    fun chargingProbeWindowIsThreeMinutes() {
+        assertEquals(180_000L, AutoStartPolicy.CHARGING_PROBE_WINDOW_MS)
+        assertEquals(15 * 60_000L, AutoStartPolicy.PROBE_WINDOW_MS)
+        policy.on(Trigger.ChargingStarted(onWifi = false)) // does not shorten the in-vehicle probe
+        policy.on(Trigger.RecorderIdle())
+        assertEquals(Decision.Probe(minutes(15), 20_000), policy.on(Trigger.InVehicleEnter))
+    }
+
+    @Test
     fun chargingOffWifiProbesInQuietHour() {
         connectedIdle(hadTrip = true)
-        assertEquals(Decision.Probe(minutes(15), 20_000), policy.on(Trigger.ChargingStarted(onWifi = false)))
+        assertEquals(Decision.Probe(minutes(3), 20_000), policy.on(Trigger.ChargingStarted(onWifi = false)))
     }
 
     @Test
@@ -197,7 +206,7 @@ class AutoStartPolicyTest {
     fun wifiThenCarPlugInProbes() {
         assertEquals(Decision.Ignore, policy.on(Trigger.ChargingStarted(onWifi = true)))
         now += minutes(15)
-        assertEquals(Decision.Probe(minutes(15), 20_000), policy.on(Trigger.ChargingStarted(onWifi = false)))
+        assertEquals(Decision.Probe(minutes(3), 20_000), policy.on(Trigger.ChargingStarted(onWifi = false)))
         assertTrue(policy.state.chargingHandled)
     }
 
@@ -215,7 +224,7 @@ class AutoStartPolicyTest {
         assertEquals(Decision.Ignore, policy.on(Trigger.NotCharging))
         assertFalse(policy.state.chargingHandled)
         policy.on(Trigger.RecorderIdle())
-        assertEquals(Decision.Probe(minutes(15), 20_000), policy.on(Trigger.ChargingStarted(onWifi = false)))
+        assertEquals(Decision.Probe(minutes(3), 20_000), policy.on(Trigger.ChargingStarted(onWifi = false)))
     }
 
     @Test
