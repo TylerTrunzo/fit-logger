@@ -20,3 +20,12 @@ fun nextChargingJob(onWifi: Boolean): ChargingJob = if (onWifi) ChargingJob.Afte
 
 /** The phone was seen not charging: arm the job now; it fires at the next plug-in (the new plug-in counts again). */
 fun rearmOnNotCharging(): ChargingJob.After = ChargingJob.After(0)
+
+/** The trigger the charging job sends, or null when "Start when plugged in" is off. */
+fun chargingTrigger(onWifi: Boolean, enabled: Boolean): Trigger? = if (enabled) Trigger.ChargingStarted(onWifi) else null
+
+/**
+ * The job to arm when the triggers are registered (app open, boot): only when the phone is not charging right now.
+ * A phone already charging must be unplugged first to count as a new plug-in, so opening the app never starts a search.
+ */
+fun chargingJobOnRegister(charging: Boolean): ChargingJob = if (charging) ChargingJob.WaitForUnplug else rearmOnNotCharging()

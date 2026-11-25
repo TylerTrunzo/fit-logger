@@ -86,6 +86,7 @@ fun SettingsScreen(
     var car by remember(resumeTick) { mutableStateOf(Prefs.car(context).getString(Prefs.KEY_CAR_BT, null)) }
     var imperial by remember { mutableStateOf(Prefs.imperial(context)) }
     var odometer by remember { mutableStateOf(Prefs.odometerUnit(context)) }
+    var chargingStart by remember { mutableStateOf(Prefs.chargingStart(context)) }
     var weatherOn by remember { mutableStateOf(Prefs.weatherOn(context)) }
     var hondaLearning by remember { mutableStateOf(Prefs.hondaLearning(context)) }
 
@@ -144,6 +145,19 @@ fun SettingsScreen(
             })
         }
         Text("Saved data and exports always stay metric.", style = MaterialTheme.typography.bodyMedium)
+
+        Text("Start when plugged in", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (chargingStart) "Start when plugged in is on" else "Start when plugged in is off", Modifier.weight(1f))
+            Switch(checked = chargingStart, onCheckedChange = {
+                chargingStart = it
+                Prefs.app(context).edit().putBoolean(Prefs.KEY_CHARGING_START, it).apply()
+            })
+        }
+        Text(
+            "Looks for the OBDLink for 3 minutes when the phone starts charging away from Wi-Fi.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
 
         Text("Weather", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

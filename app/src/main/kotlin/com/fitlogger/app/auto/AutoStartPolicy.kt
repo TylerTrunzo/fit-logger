@@ -74,7 +74,7 @@ data class AutoState(
  *   ([BACKOFF_MS]: 1 h, 2 h, 4 h, then 4 h). A trip resets the back-off. Entering a vehicle, the car's Bluetooth and
  *   a fresh plug-in are not blocked by either.
  * - Leaving the vehicle / the car's Bluetooth disconnecting while connected → [Decision.EndWatch].
- * - [Trigger.ChargingStarted] off Wi-Fi → [Decision.Probe], once per plug-in (until [Trigger.NotCharging]); on Wi-Fi,
+ * - [Trigger.ChargingStarted] off Wi-Fi → [Decision.Probe] for 3 min, once per plug-in (until [Trigger.NotCharging]); on Wi-Fi,
  *   paused or scanning → ignored.
  * - [Trigger.ScanStarted] ignores every external trigger until [Trigger.ScanEnded] or [Trigger.Boot]. ScanEnded
  *   clears the quiet hour and the back-off; with `probe` (and not paused) → [Decision.Probe].
@@ -151,7 +151,7 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
                     s to Decision.Ignore // home: not a plug-in in the car, so a later off-Wi-Fi firing may still probe
                 } else {
                     s.copy(chargingHandled = true, probing = true, lastAttemptMs = now) to
-                        Decision.Probe(PROBE_WINDOW_MS, PROBE_INTERVAL_MS)
+                        Decision.Probe(CHARGING_PROBE_WINDOW_MS, PROBE_INTERVAL_MS)
                 }
             is Trigger.ScanEnded ->
                 if (t.probe) {
@@ -165,6 +165,8 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
 
     companion object {
         const val PROBE_WINDOW_MS = 15 * 60_000L
+        /** A plug-in away from Wi-Fi is a weaker signal than driving: look for 3 min only (1 s retries). */
+        const val CHARGING_PROBE_WINDOW_MS = 180_000L
         const val PROBE_INTERVAL_MS = 20_000L
         const val PERIODIC_MIN_GAP_MS = 10 * 60_000L
         const val PAUSE_MAX_MS = 4 * 60 * 60_000L

@@ -19,6 +19,15 @@ class AutoStartHelpersTest {
         assertEquals(Trigger.InVehicleEnter, newestVehicleTrigger(batch2, now, maxAge))
     }
 
+    @Test fun replayedThreeMinuteOldEventIsIgnored() {
+        assertEquals(2 * 60_000L, MAX_EVENT_AGE_MS)
+        assertNull(newestVehicleTrigger(listOf(VehicleTransition(now - 3 * 60_000 * ms, enter = true)), now, MAX_EVENT_AGE_MS))
+        assertEquals(
+            Trigger.InVehicleEnter,
+            newestVehicleTrigger(listOf(VehicleTransition(now - 60_000 * ms, enter = true)), now, MAX_EVENT_AGE_MS),
+        )
+    }
+
     @Test fun staleOrEmptyBatchesAreIgnored() {
         assertNull(newestVehicleTrigger(emptyList(), now, maxAge))
         assertNull(newestVehicleTrigger(listOf(VehicleTransition(now - (maxAge + 1) * ms, enter = true)), now, maxAge))

@@ -89,7 +89,17 @@ internal fun attemptFailureReason(e: Throwable): String = when {
 }
 
 /** Notification text and whether the adapter is connected (then the action is "Pause logging", else "Start logging now"). */
-internal data class NotificationContent(val text: String, val connected: Boolean)
+internal data class NotificationContent(val text: String, val connected: Boolean, val searching: Boolean = false) {
+    /** The one action button: Pause while connected, Stop searching while looking for the adapter, else Start. */
+    val action: NotificationAction
+        get() = when {
+            connected -> NotificationAction.PAUSE
+            searching -> NotificationAction.STOP_SEARCHING
+            else -> NotificationAction.START_NOW
+        }
+}
+
+internal enum class NotificationAction { PAUSE, STOP_SEARCHING, START_NOW }
 
 internal fun notificationContent(state: ServiceState, nowMs: Long): NotificationContent =
     when (val r = state.recorder) {
@@ -99,7 +109,7 @@ internal fun notificationContent(state: ServiceState, nowMs: Long): Notification
         }
         is RecorderStatus.Waiting, RecorderStatus.Connecting -> NotificationContent("Waiting for engine", connected = true)
         else -> when {
-            state.probing -> NotificationContent("Looking for adapter", connected = false)
+            state.probing -> NotificationContent("Looking for adapter", connected = false, searching = true)
             state.paused -> NotificationContent("Paused", connected = false)
             else -> NotificationContent("Looking for adapter", connected = false)
         }
@@ -154,7 +164,13 @@ internal class WatchEndGate {
 }
 
 /** What the Live screen shows: which of the two separate controls appear, and the big status line. */
-data class LiveControls(val showStart: Boolean, val showPause: Boolean, val status: String)
+data class LiveControls(
+    val showStart: Boolean,
+    val showPause: Boolean,
+    val status: String,
+    /** Searching for the adapter (probing, not connected, not recording): "Stop searching" ends only the search. */
+    val showStop: Boolean = false,
+)
 
 /**
  * Live screen controls for [state]. Start shows while not connected and not recording (also while probing: tapping it
@@ -177,5 +193,10 @@ fun liveControls(state: ServiceState, nowMs: Long = System.currentTimeMillis()):
         r is RecorderStatus.Ended -> "Ended: ${r.reason}"
         else -> "Not logging"
     }
-    return LiveControls(showStart = !connected && !recording, showPause = connected || recording, status = status)
+    return LiveControls(
+        showStart = !connected && !recording,
+        showPause = connected || recording,
+        status = status,
+        showStop = state.probing && !connected && !recording,
+    )
 }

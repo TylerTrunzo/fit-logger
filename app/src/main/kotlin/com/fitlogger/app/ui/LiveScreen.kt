@@ -103,6 +103,19 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit, onOpenLearningTest: () -> Uni
                 onClick = { ContextCompat.startForegroundService(context, Intent(context, TripService::class.java).setAction(TripService.ACTION_START_NOW)) },
             ) { Text("Start logging now") }
         }
+        if (controls.showStop) {
+            // Ends only the search (never a recording or an open trip); hands-free triggers keep working.
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    context.startService(
+                        Intent(context, TripService::class.java)
+                            .setAction(TripService.ACTION_STOP)
+                            .putExtra(TripService.EXTRA_ONLY_IF_PROBING, true),
+                    )
+                },
+            ) { Text("Stop searching") }
+        }
 
         if (block != null || batteryMissing) {
             Card(Modifier.fillMaxWidth()) {

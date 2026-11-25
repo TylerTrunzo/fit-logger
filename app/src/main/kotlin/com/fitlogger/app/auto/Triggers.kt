@@ -23,6 +23,7 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.fitlogger.app.TripService
+import com.fitlogger.app.ui.Prefs
 import com.google.android.gms.location.ActivityRecognition
 import com.google.android.gms.location.ActivityTransition
 import com.google.android.gms.location.ActivityTransitionRequest
@@ -41,13 +42,13 @@ private const val TAG = "AutoStart"
 private const val FALLBACK_WORK = "auto_start_fallback"
 private const val CHARGING_WORK = "charging"
 /** Transition events older than this (e.g. replayed after re-registering) are not acted on. */
-private const val MAX_EVENT_AGE_MS = 10 * 60_000L
+internal const val MAX_EVENT_AGE_MS = 2 * 60_000L
 
 private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "auto-start").apply { isDaemon = true } }
 
 /**
  * Registers the triggers that need registering: the periodic fallback (unique, KEEP, 15 min), the charging job
- * (unique "charging"; KEEP here so opening the app never disturbs a pending one) and, when
+ * (unique "charging"; KEEP here so opening the app never disturbs a pending one; armed only while not charging) and, when
  * ACTIVITY_RECOGNITION is granted, IN_VEHICLE enter/exit transitions. The car Bluetooth and boot receivers are in the
  * manifest. Idempotent: called from [BootReceiver] and MainActivity.onCreate.
  */
@@ -60,7 +61,7 @@ fun registerAll(context: Context) {
             PeriodicWorkRequestBuilder<FallbackWorker>(15, TimeUnit.MINUTES).build(),
         )
     }.onFailure { Log.w(TAG, "fallback worker not scheduled", it) }
-    runCatching { enqueueCharging(ctx, rearmOnNotCharging(), ExistingWorkPolicy.KEEP) }
+    runCatching { enqueueCharging(ctx, chargingJobOnRegister(isCharging(ctx)), ExistingWorkPolicy.KEEP) }
         .onFailure { Log.w(TAG, "charging job not scheduled", it) }
     registerActivityTransitions(ctx)
 }
@@ -264,7 +265,7 @@ class ChargingWorker(context: Context, params: WorkerParameters) : Worker(contex
         val ctx = applicationContext
         runCatching {
             val wifi = onWifi(ctx)
-            handleTrigger(ctx, Trigger.ChargingStarted(wifi))
+            chargingTrigger(wifi, Prefs.chargingStart(ctx))?.let { handleTrigger(ctx, it) }
             enqueueCharging(ctx, nextChargingJob(wifi))
         }.onFailure { Log.w(TAG, "charging trigger failed", it) }
         return Result.success()
