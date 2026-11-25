@@ -9,7 +9,9 @@ Reply payload (after `62 70 22`), 54 bytes: `EC 00 00 00 00 00 02 1E E7 00 ...`.
 Bytes 6–8 (0-based) as one 24-bit big-endian number: `0x021EE7` = **138,983**.
 The owner's manual odometer entry on 2026-11-23 (first trip) was 138,856 km, and the scan read 7022 two days later,
 so 138,983 = 127 km more. This fits an odometer in **km** (the US cluster shows miles, 138,983 km ≈ 86,360 mi).
-**Before use:** compare against the cluster display once (owner reads it in the same session), and check that the
+Cross-check: trip 1 ended at 138,866 km (owner entry; the owner confirmed the display reads km), and the logged
+distances of trips 2–16 (all before the scan) add up to 104.8 km, giving about 138,971 km; the cluster said 138,983,
+only 12 km more (some driving was not logged). **Before use:** compare against the cluster display once (owner reads it in the same session), and check that the
 value goes up with driving across two reads.
 
 ## Other positive replies (not decoded)
