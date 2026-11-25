@@ -60,20 +60,17 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   master-spreadsheet integration.
 
 ## Next
-1. **Get the owner's data in.** The owner has a Full zip (over 30 MB, too big to upload in chat) and the Full cluster
-   scan file in their Mac's Downloads folder. Ways in, easiest first:
-   - In the app: Export → choose **Last 30 days** (or one month) → leave **Include database file** unchecked → Full
-   zip. The database file is not needed (the CSVs hold everything). If still over 30 MB, export two months separately.
-   - Or the owner shares one Mac folder through the Claude desktop app (Settings → Claude Code → Remote Control), then
-   this session calls `list_computer_folders` / `request_computer_folder`. Downloads itself cannot be shared (as of
-   2026-11-25 no folder was listed); a dedicated folder such as `~/FitLogger` works.
-   Exports hold personal data (VIN, GPS): analyse them in the scratchpad, never commit them.
-2. **Honda learning, decode:** from the per-trip CSVs (`did_` rows with raw hex, `learning_marker` events from the
-   guided Learning test) match block bytes against known readings (RPM, speed, coolant, load, A/C, electrical loads,
-   steering, brake, selector). Write findings to `docs/superpowers/honda-decode-findings.md` (no personal data). Only
-   confirmed values become real readings (CVT temperature, CVT speeds, converter slip); never present a raw block as a value.
-3. Cluster scan done: odometer candidate is `22 7022` on module 60 (see `docs/superpowers/cluster-scan-findings.md`); confirm it against the display before using it.
-4. Then plan **v0.5.0**: the confirmed Honda values (Phase 2) plus fixes from `v1-known-issues.md`.
+1. Done 2026-11-25: the owner's exports (trips 1–18, events, scan) were analysed in a cloud session (data not kept).
+   - Odometer: cluster `22 7022`, bytes 6–8 = km, matches the owner's km odometer within the logged distance. See
+     `docs/superpowers/cluster-scan-findings.md`. Last check: the owner reads the display once more before v0.5.0 ships.
+   - Honda blocks: `docs/superpowers/honda-decode-findings.md` (CONFIRMED: CVT pulley speeds, ratio, converter slip,
+     selector P/R/N/D/L, brake switch, wheel speeds, electrical-load step; LIKELY: CVT fluid temp 2301 b26 − 40,
+     steering angle, brake pressure, yaw/lateral, battery current/voltage).
+2. **Plan v0.5.0** (brainstorm → design → plan → subagent build): automatic odometer from 7022, confirmed Honda values as
+   real readings (2301 and 2322 about once a second; drop never-changing blocks to the slow rate), LIKELY values
+   labelled as estimates or kept raw, plus fixes from `v1-known-issues.md`.
+3. Owner tests still wanted: A/C on a warm day (no compressor flag found at −3 °C), one CVT temperature reference
+   reading, a full-throttle / kick-down run for 2320 b8-17.
 
 ## Keeping chats small (context)
 - One chat per job: one for decoding, a new one for building v0.5.0. Start each with "Read docs/HANDOFF.md and continue".
