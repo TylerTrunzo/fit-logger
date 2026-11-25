@@ -1,6 +1,7 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-11-23: v0.4.0 is built on branch `claude/bold-ritchie-hmphej` and is **not released** (no tag yet). v0.3.0 is on the owner's phone.
+Last updated 2026-11-25: **v0.4.1 is released** (GitHub release `v0.4.1`, `fit-logger-v0.4.1.apk`) and all work is merged
+into `main`. The owner has v0.4.0 installed and is moving to v0.4.1. Next job: decode the owner's exports (see "Next").
 
 ## What this is
 An Android app (Kotlin) for the owner's **2019 Honda Fit** that logs as much real OBD-II data as
@@ -10,7 +11,8 @@ will later be merged with the owner's ChatGPT master spreadsheet (maintenance, f
 into one dataset. No AI inside the app. iPhone is out of scope.
 
 ## Read next
-00. `docs/superpowers/specs/2026-11-23-v040-design.md` — **current work**: the approved v0.4.0 design (built). The plan: `docs/superpowers/plans/2026-11-23-v040-build.md`. The owner's test steps: `docs/superpowers/v0.4.0-owner-checklist.md`.
+000. `docs/superpowers/specs/2026-11-25-v041-design.md` — v0.4.1 (released): Stop searching, 3-minute plug-in search, "Start when plugged in" switch, opening the app never starts a search.
+00. `docs/superpowers/specs/2026-11-23-v040-design.md` — the v0.4.0 design (released). The plan: `docs/superpowers/plans/2026-11-23-v040-build.md`. The owner's test steps: `docs/superpowers/v0.4.0-owner-checklist.md`.
 0. `docs/superpowers/specs/2026-11-23-v030-design.md` — the v0.3.0 design (on the phone). Decisions behind it: `2026-11-23-v030-decisions.md`. The plan: `docs/superpowers/plans/2026-11-23-v030-build.md`.
 0a. `docs/superpowers/v0.3.0-owner-checklist.md` — what the owner did to install and test v0.3.0.
 0b. `docs/superpowers/v0.2.1-backlog.md` — its items were all folded into v0.3.0.
@@ -34,12 +36,12 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   merged into `main` (or released from the branch) by the owner.
 - Owner decisions after reviewing the master workbook are at the end of the spec (metric exports,
   workbook-matching sheets, optional odometer entry, one release).
-- **v0.3.0 is built on the same branch, not released** (no tag yet). It adds: adapter sleep (quiet hour and
+- **v0.3.0 (released).** It adds: adapter sleep (quiet hour and
   back-off), start on plug-in, a 20-minute watch after a trip, `engine_off` close reason, GPS and damaged-database
   fixes, the exact read-only command guard, after-trip warnings and three live alerts, Open-Meteo weather on Wi-Fi,
   trip tags and notes, the resumable Honda scan with its zip file, and database version 2 (additive migration). All
   unit tests pass and the debug APK builds; `APP_VERSION=0.3.0` gives versionCode 300. Not yet tested on the phone.
-- **v0.4.0 is built on the same branch, not released** (no tag yet). It adds: Bluetooth retried every second at first
+- **v0.4.0 (released).** It adds: Bluetooth retried every second at first
   (3 min per probe window; 1 s through the 30 s link-loss reconnect) with the working socket method remembered,
   separate **Start logging now** and **Pause logging** buttons (Pause asks first) and a "Connecting… try N" status, the
   car-Bluetooth guard (the trigger can no longer be the OBD adapter), **Honda learning** (raw `did_XXXX` blocks from the
@@ -49,24 +51,35 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   **Full cluster scan (odometer search)** (module 60, every identifier, about 75 min), scan VIN fix, echo checks for
   Modes 19 and 1A, watch-end race fix, note flush on background, and probe after a refused scan. Database version 3
   (additive `scan_run.kind`). Trip profile now allows Mode 22 with exactly one 2-byte identifier from the committed
-  catalog (`HondaBlocks`). All unit tests pass and the debug APK builds; `APP_VERSION=0.4.0` gives versionCode 400.
-  Not yet tested on the phone (the 2 to 3 database upgrade, the service wiring and all screens are device-only checks).
+  catalog (`HondaBlocks`). `VERSION` 0.4.0 gives versionCode 400. Installed on the owner's phone and working.
+- **v0.4.1 (released).** See its design above. `VERSION` is `0.4.1` (versionCode 401).
+- Older bullets above about "not released" or "the branch still has to be merged" are history: everything is on `main`.
 - Roadmap: 1A trip recording → 1B hands-free start → 1C exports (single Excel workbook + full zip +
   README) and automatic backups with restore (**all built, v0.2.0**) → warnings, weather backfill, trip
   tags → Phase 2 Honda enhanced data (verified codes only) → Phase 3+ phone sensors →
   master-spreadsheet integration.
 
 ## Next
-1. v0.4.0 is released automatically when PR #3 is merged (see "Build and release"); have the owner work through
-   `docs/superpowers/v0.4.0-owner-checklist.md`. Things to check from what comes back: start time ("Connecting… try N"
-   to recording), whether the Live screen kept up with learning on, the storage growth (database size), and whether the
-   standard readings still met about 1 per second for the fast tier.
-2. **Honda learning, decode:** from the full zips (per-trip CSVs, `did_` rows with raw hex, `learning_marker` events
-   from the two Learning test runs) match block bytes against known readings (RPM, speed, coolant, load, A/C, electrical
-   loads, steering, brake, selector) outside the app. Only confirmed values become real readings in a later release
-   (CVT temperature, CVT speeds, converter slip); never present a raw block as a value.
+1. **Get the owner's data in.** The owner has a Full zip (over 30 MB, too big to upload in chat) and the Full cluster
+   scan file in their Mac's Downloads folder. Ways in, easiest first:
+   - In the app: Export → choose **Last 30 days** (or one month) → leave **Include database file** unchecked → Full
+   zip. The database file is not needed (the CSVs hold everything). If still over 30 MB, export two months separately.
+   - Or the owner shares one Mac folder through the Claude desktop app (Settings → Claude Code → Remote Control), then
+   this session calls `list_computer_folders` / `request_computer_folder`. Downloads itself cannot be shared (as of
+   2026-11-25 no folder was listed); a dedicated folder such as `~/FitLogger` works.
+   Exports hold personal data (VIN, GPS): analyse them in the scratchpad, never commit them.
+2. **Honda learning, decode:** from the per-trip CSVs (`did_` rows with raw hex, `learning_marker` events from the
+   guided Learning test) match block bytes against known readings (RPM, speed, coolant, load, A/C, electrical loads,
+   steering, brake, selector). Write findings to `docs/superpowers/honda-decode-findings.md` (no personal data). Only
+   confirmed values become real readings (CVT temperature, CVT speeds, converter slip); never present a raw block as a value.
 3. From the cluster scan file, look for the odometer identifier; confirm it against the real odometer before using it.
-4. Then plan the release that adds the confirmed Honda values (Phase 2) and the fixes in `v1-known-issues.md`.
+4. Then plan **v0.5.0**: the confirmed Honda values (Phase 2) plus fixes from `v1-known-issues.md`.
+
+## Keeping chats small (context)
+- One chat per job: one for decoding, a new one for building v0.5.0. Start each with "Read docs/HANDOFF.md and continue".
+- Big analysis goes into scripts in the scratchpad that print short summaries, and findings go into docs, not chat.
+- Building uses subagents (a fresh helper per task) so the main chat holds only results.
+- Before a chat ends, update this file ("Last updated" line and "Next").
 
 ## Owner preferences
 - Plain language; the owner is not a developer. Explain what to tap.
