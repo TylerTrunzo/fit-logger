@@ -72,7 +72,7 @@ into one dataset. No AI inside the app. iPhone is out of scope.
    guided Learning test) match block bytes against known readings (RPM, speed, coolant, load, A/C, electrical loads,
    steering, brake, selector). Write findings to `docs/superpowers/honda-decode-findings.md` (no personal data). Only
    confirmed values become real readings (CVT temperature, CVT speeds, converter slip); never present a raw block as a value.
-3. From the cluster scan file, look for the odometer identifier; confirm it against the real odometer before using it.
+3. Cluster scan done: odometer candidate is `22 7022` on module 60 (see `docs/superpowers/cluster-scan-findings.md`); confirm it against the display before using it.
 4. Then plan **v0.5.0**: the confirmed Honda values (Phase 2) plus fixes from `v1-known-issues.md`.
 
 ## Keeping chats small (context)
