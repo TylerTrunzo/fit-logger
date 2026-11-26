@@ -4,7 +4,7 @@ Scan by v0.4.0, module 60 (instrument cluster, request header `DA60F1`, replies 
 all 65536 identifiers, finished. 23 positive, 2 locked (0x33: `7090`, `70F0`), the rest "not supported" (0x31).
 The scan files themselves stay with the owner (not committed).
 
-## Odometer: `22 7022` (strong candidate, to confirm)
+## Odometer: `22 7022` (CONFIRMED by the owner against the display, 2026-11-26)
 Reply payload (after `62 70 22`), 54 bytes: `EC 00 00 00 00 00 02 1E E7 00 ...`.
 Bytes 6–8 (0-based) as one 24-bit big-endian number: `0x021EE7` = **138,983**.
 The owner's manual odometer entry on 2026-11-23 (first trip) was 138,856 km, and the scan read 7022 two days later,
