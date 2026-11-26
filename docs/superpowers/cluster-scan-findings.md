@@ -4,15 +4,14 @@ Scan by v0.4.0, module 60 (instrument cluster, request header `DA60F1`, replies 
 all 65536 identifiers, finished. 23 positive, 2 locked (0x33: `7090`, `70F0`), the rest "not supported" (0x31).
 The scan files themselves stay with the owner (not committed).
 
-## Odometer: `22 7022` (strong candidate, to confirm)
+## Odometer: `22 7022` (CONFIRMED by the owner against the display, 2026-11-26)
 Reply payload (after `62 70 22`), 54 bytes: `EC 00 00 00 00 00 02 1E E7 00 ...`.
 Bytes 6–8 (0-based) as one 24-bit big-endian number: `0x021EE7` = **138,983**.
 The owner's manual odometer entry on 2026-11-23 (first trip) was 138,856 km, and the scan read 7022 two days later,
-so 138,983 = 127 km more. This fits an odometer in **km** (the US cluster shows miles, 138,983 km ≈ 86,360 mi).
+so 138,983 = 127 km more. The value is in **km**, as the owner's display shows.
 Cross-check: trip 1 ended at 138,866 km (owner entry; the owner confirmed the display reads km), and the logged
 distances of trips 2–16 (all before the scan) add up to 104.8 km, giving about 138,971 km; the cluster said 138,983,
-only 12 km more (some driving was not logged). **Before use:** compare against the cluster display once (owner reads it in the same session), and check that the
-value goes up with driving across two reads.
+only 12 km more (some driving was not logged). The owner then checked the display on 2026-11-26 and confirmed it.
 
 ## Other positive replies (not decoded)
 | DID | Length | Notes |
@@ -36,5 +35,4 @@ value goes up with driving across two reads.
 ## For v0.5.0
 Read `22 7022` from the cluster (header `DA60F1`) at the start and end of each trip and fill
 `start_odometer_km` / `end_odometer_km` automatically (the manual entry stays as a fallback). That needs the
-read-only guard to allow exactly this one request to module 60 in the trip profile. Only after the owner confirms
-the value against the display.
+read-only guard to allow exactly this one request to module 60 in the trip profile.

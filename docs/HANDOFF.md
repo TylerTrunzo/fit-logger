@@ -62,7 +62,7 @@ into one dataset. No AI inside the app. iPhone is out of scope.
 ## Next
 1. Done 2026-11-25: the owner's exports (trips 1–18, events, scan) were analysed in a cloud session (data not kept).
    - Odometer: cluster `22 7022`, bytes 6–8 = km, matches the owner's km odometer within the logged distance. See
-     `docs/superpowers/cluster-scan-findings.md`. Last check: the owner reads the display once more before v0.5.0 ships.
+     `docs/superpowers/cluster-scan-findings.md`. The owner confirmed the reading against the display on 2026-11-26.
    - Honda blocks: `docs/superpowers/honda-decode-findings.md` (CONFIRMED: CVT pulley speeds, ratio, converter slip,
      selector P/R/N/D/L, brake switch, wheel speeds, electrical-load step; LIKELY: CVT fluid temp 2301 b26 − 40,
      steering angle, brake pressure, yaw/lateral, battery current/voltage).
