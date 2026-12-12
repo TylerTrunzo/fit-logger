@@ -7,6 +7,8 @@ import com.fitlogger.app.ui.normalizeNote
 import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.OdometerReading
+import com.fitlogger.obd.fuel.FillUp
+import com.fitlogger.obd.honda.HondaDecoder
 import com.fitlogger.obd.honda.withDecoded
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.PollStat
@@ -188,4 +190,24 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
     override fun context(tripId: Long) = tripContextOf(weather(tripId), tags(tripId), note(tripId), warnings(tripId))
 
     override fun odometer() = db.trips().odometer().map { OdometerReading(it.tMs, it.utcOffsetMin, it.km, it.enteredUnit) }
+
+    fun fillUps(): List<FillUp> = db.fuel().all().map { FillUp(it.id, it.tMs, it.utcOffsetMin, it.litres, it.totalPrice, it.full, it.odometerKm, it.odometerSource, it.note) }
+
+    fun addFillUp(f: FillUp): Long = db.fuel().insert(entityOf(f.copy(id = 0)))
+
+    fun updateFillUp(f: FillUp) = db.fuel().update(entityOf(f))
+
+    fun deleteFillUp(id: Long) = db.fuel().delete(id)
+
+    private fun entityOf(f: FillUp) =
+        FuelUpEntity(f.id, f.tMs, f.utcOffsetMin, f.litres, f.totalPrice, f.full, f.odometerKm, f.odometerSource, f.note)
+
+    /** The newest stored dashboard odometer sample at or before [atOrBeforeMs] and not older than [maxAgeMs]: time and km. */
+    fun latestCarOdometer(atOrBeforeMs: Long, maxAgeMs: Long): Pair<Long, Double>? {
+        val raw = db.samples().latestRaw("18DAF160", "did_7022", atOrBeforeMs, atOrBeforeMs - maxAgeMs) ?: return null
+        val hex = raw.raw ?: return null
+        val s = com.fitlogger.obd.record.Sample(raw.tMs, "18DAF160", "did_7022", null, hex)
+        val km = HondaDecoder.decode(s).firstOrNull { it.key == "odometer_car" }?.value ?: return null
+        return raw.tMs to km
+    }
 }

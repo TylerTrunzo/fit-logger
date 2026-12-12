@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 
 /** One closed trip for the Trips list. */
 data class ClosedTripRow(
@@ -118,6 +119,13 @@ interface SampleDao {
             "ORDER BY tMs, id LIMIT :limit",
     )
     fun page(tripId: Long, afterT: Long, afterId: Long, limit: Int): List<SampleEntity>
+
+    /** The newest raw sample of ([source], [key]) with a hex payload in [[minMs], [maxMs]], across all trips. */
+    @Query(
+        "SELECT * FROM sample WHERE raw IS NOT NULL AND tMs <= :maxMs AND tMs >= :minMs AND channelId IN " +
+            "(SELECT id FROM channel WHERE source = :source AND `key` = :key) ORDER BY tMs DESC, id DESC LIMIT 1",
+    )
+    fun latestRaw(source: String, key: String, maxMs: Long, minMs: Long): SampleEntity?
 
     /** The first (or, with [newest], the last) GPS reading of [key] that has a value: its time and value. */
     @Query(
@@ -269,3 +277,14 @@ data class ScanDone(val module: String, val request: String)
 
 /** One GPS reading: [tMs] and its non-null [value]. */
 data class GpsReading(val tMs: Long, val value: Double)
+
+@Dao
+interface FuelDao {
+    @Insert fun insert(f: FuelUpEntity): Long
+
+    @Update fun update(f: FuelUpEntity)
+
+    @Query("DELETE FROM fuel_up WHERE id = :id") fun delete(id: Long)
+
+    @Query("SELECT * FROM fuel_up ORDER BY tMs, id") fun all(): List<FuelUpEntity>
+}

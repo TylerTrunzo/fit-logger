@@ -172,3 +172,17 @@ data class ScanReplyEntity(
     val outcome: String,
     val nrc: Int?,
 )
+
+/** A fill-up. [odometerSource] is `car`, `typed` or `none`; money is in the owner's own currency (no conversion). */
+@Entity(tableName = "fuel_up")
+data class FuelUpEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tMs: Long,
+    val utcOffsetMin: Int,
+    val litres: Double,
+    val totalPrice: Double?,
+    val full: Boolean,
+    val odometerKm: Double?,
+    val odometerSource: String,
+    val note: String?,
+)
