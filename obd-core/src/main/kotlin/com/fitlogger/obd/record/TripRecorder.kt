@@ -309,7 +309,7 @@ internal class Recorder(
         priorityReads = if (learn) PriorityBlocks(priority) else null
         odometer = if (odometerApplies(report)) OdometerTimer() else null
         val reason = try {
-            if (learn) session.command(BLOCK_REPLY_TIMEOUT)
+            if (learn || odometer != null) session.command(BLOCK_REPLY_TIMEOUT)
             val dtcs = if (open == null) onceReads(report) else emptyList()
             if (open == null && learn) hondaIdReads(identification)
             pollUntilEnd(out, report, startedMs, dtcs)

@@ -19,8 +19,8 @@ internal const val BLOCK_STAT_BASE = 0x220000
 internal const val STOPPED_MAX_AGE_MS = 5_000L
 
 /**
- * The adapter's reply timeout on learning trips: 200 ms (0x32 × 4 ms, the adapter's default), so a silent block
- * cannot stall a round. Adaptive timing stays on and may shorten it.
+ * The adapter's reply timeout on trips that read Honda blocks or the odometer: 200 ms (0x32 × 4 ms, the adapter's
+ * default), so a silent block cannot stall a round. Adaptive timing stays on and may shorten it.
  */
 internal const val BLOCK_REPLY_TIMEOUT = "ATST32"
 
@@ -34,11 +34,12 @@ internal fun learningApplies(cfg: RecorderConfig, report: DiscoveryReport): Bool
         report.ecus.any { it.responseHeader == HondaBlocks.ENGINE_RESPONSE }
 
 /**
- * Whether this trip reads the cluster's odometer: discovery found the Honda engine ECU (29-bit CAN). Unlike
- * [learningApplies] it holds with learning off and after the slow-timing fallback: the read is once a minute.
+ * Whether this trip reads the cluster's odometer: the Honda engine ECU (29-bit CAN) was found and discovery did not
+ * need the slow reply timeout (`SLOW_TIMING`): there a silent cluster would cost about 1 s and stall the standard
+ * readings. Unlike [learningApplies] it holds with learning off.
  */
 internal fun odometerApplies(report: DiscoveryReport): Boolean =
-    report.ecus.any { it.responseHeader == HondaBlocks.ENGINE_RESPONSE }
+    "SLOW_TIMING" !in report.adapterInfo && report.ecus.any { it.responseHeader == HondaBlocks.ENGINE_RESPONSE }
 
 /**
  * Reads [id] from its module. Returns the data bytes after `62 DD DD`, or null when the module refused, stayed

@@ -46,9 +46,15 @@ private class LearningCar(
     val failAtsh: (String, Int) -> Boolean = { _, _ -> false },
     /** Mode 01 request → time beyond the 50 ms every command takes (e.g. to make a standard round slow). */
     val pollExtraMs: (String) -> Long = { 0 },
+    /**
+     * A car whose replies come late: OBD services answer only once discovery has set the longest reply timeout
+     * (ATSTFF), so discovery reports `SLOW_TIMING`, and that timeout stays in effect.
+     */
+    val slowTiming: Boolean = false,
 ) {
     private var protocol = "6"
     private var adapterTimeout = 0x32
+    private val lateRepliesHeard get() = !slowTiming || adapterTimeout == 0xFF
     var header = ""
         private set
     /** Every command with the virtual time it was answered and the header selected when it was sent. */
@@ -125,7 +131,8 @@ private class LearningCar(
                 if (payload == "NO DATA") ok(payload) else ok(*frames("18DAF1$module", payload))
             }
             header == "DA28F1" || header == "DA60F1" -> ok("NO DATA") // only the engine answers OBD services
-            cmd in bitmaps -> if (protocol == "7") ok(*frames("18DAF10E", bitmaps.getValue(cmd))) else ok("NO DATA")
+            !lateRepliesHeard -> ok("NO DATA")
+            cmd in bitmaps -> if (protocol == "7" || slowTiming) ok(*frames("18DAF10E", bitmaps.getValue(cmd))) else ok("NO DATA")
             cmd == "0600" -> ok(*frames("18DAF10E", "460080000000"))
             cmd == "0601" -> ok(*frames("18DAF10E", "46010A000A00"))
             cmd == "0900" -> ok(*frames("18DAF10E", "490040000000"))
@@ -192,7 +199,8 @@ class TripRecorderLearningTest {
         silent: Set<Int> = emptySet(),
         failAtsh: (String, Int) -> Boolean = { _, _ -> false },
         pollExtraMs: (String) -> Long = { 0 },
-    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent, failAtsh, pollExtraMs)
+        slowTiming: Boolean = false,
+    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent, failAtsh, pollExtraMs, slowTiming)
 
     private suspend fun TestScope.record(
         car: LearningCar,
@@ -517,9 +525,30 @@ class TripRecorderLearningTest {
         val engine = EcuInfo(HondaBlocks.ENGINE_RESPONSE, setOf(0x0C), emptySet(), emptySet())
         val honda = DiscoveryReport(emptyMap(), listOf(engine), null, true, 40.0)
         assertTrue(odometerApplies(honda))
-        // Learning and the slow reply timeout do not matter: the read is once a minute.
-        assertTrue(odometerApplies(honda.copy(adapterInfo = mapOf("SLOW_TIMING" to "replied: 18DAF10E"))))
+        // After the slow-timing fallback (ATSTFF) a silent cluster would cost about 1 s and stall the standard readings.
+        assertFalse(odometerApplies(honda.copy(adapterInfo = mapOf("SLOW_TIMING" to "replied: 18DAF10E"))))
         assertFalse(odometerApplies(honda.copy(ecus = listOf(engine.copy(responseHeader = 0x7E8)))))
+    }
+
+    @Test fun noOdometerOnSlowTimingTrip() = runTest {
+        val sink = FakeRecordSink()
+        val car = car(slowTiming = true, silent = setOf(0x7022))
+        record(car, sink, stop = { sink.starts.isNotEmpty() && testScheduler.currentTime >= sink.starts.single() + 20_000 })
+        val start = sink.starts.single()
+        assertTrue(car.log.any { it.third == "ATSTFF" }, "discovery needed the slow reply timeout")
+        assertTrue(car.log.none { it.third == "227022" || it.third == "ATST32" }, "${car.mode22()}")
+        val rpm = sink.samples.filter { it.key == "rpm" && it.tMs >= start }.map { it.tMs }
+        assertTrue(rpm.size >= 20 && rpm.zipWithNext { a, b -> b - a }.max() <= 1_000, "rpm at ${rpm.map { it - start }}")
+    }
+
+    @Test fun odometerOnlyTripUsesShortReplyTimeout() = runTest {
+        val sink = FakeRecordSink()
+        val car = car()
+        record(car, sink, config = RecorderConfig(), untilMs = 10_000)
+        assertEquals("off", sink.events.single { it.type == "honda_learning" }.detail)
+        val cmds = car.log.map { it.third }
+        val timeout = cmds.indexOf("ATST32")
+        assertTrue(timeout >= 0 && timeout < cmds.indexOf("227022"), "ATST32 at $timeout, first 227022 at ${cmds.indexOf("227022")}")
     }
 
     @Test fun silentClusterDoesNotStopTrip() = runTest {
