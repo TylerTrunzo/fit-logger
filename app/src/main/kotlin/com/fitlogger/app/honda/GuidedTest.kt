@@ -72,13 +72,13 @@ sealed interface Precheck {
 }
 
 /**
- * Checks before the test starts, first failure wins: a trip is recording, the Honda learning switch is on
+ * Checks before the test starts, first failure wins: a trip is recording, the Honda readings switch is on
  * ([learningOn]), the open trip really reads blocks ([tripLearning], from the recording status; the switch applies from
  * the next connection), the car stands still (speed known and 0) and the engine runs (rpm known and > 0).
  */
 fun precheck(recording: Boolean, learningOn: Boolean, tripLearning: Boolean, speedKmh: Double?, rpm: Double?): Precheck = when {
     !recording -> Precheck.Refused("Tap Start logging now first")
-    !learningOn -> Precheck.Refused("Turn on Honda learning in Settings first")
+    !learningOn -> Precheck.Refused("Turn on Honda readings in Settings first")
     !tripLearning -> Precheck.Refused("Learning starts from the next connection: stop and start logging, then try again")
     speedKmh == null || speedKmh > 0.0 -> Precheck.Refused("The car must be standing still")
     rpm == null || rpm <= 0.0 -> Precheck.Refused("Start the engine first")

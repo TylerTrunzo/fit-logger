@@ -70,8 +70,8 @@ class GuidedTestTest {
             Precheck.Refused("Tap Start logging now first"),
             precheck(recording = false, learningOn = true, tripLearning = false, speedKmh = 0.0, rpm = 750.0),
         )
-        assertEquals(Precheck.Refused("Turn on Honda learning in Settings first"), precheck(true, false, false, 0.0, 750.0))
-        assertEquals(Precheck.Refused("Turn on Honda learning in Settings first"), precheck(true, false, true, 0.0, 750.0), "switch off wins")
+        assertEquals(Precheck.Refused("Turn on Honda readings in Settings first"), precheck(true, false, false, 0.0, 750.0))
+        assertEquals(Precheck.Refused("Turn on Honda readings in Settings first"), precheck(true, false, true, 0.0, 750.0), "switch off wins")
         assertEquals(Precheck.Refused("The car must be standing still"), precheck(true, true, true, 3.0, 750.0))
         assertEquals(Precheck.Refused("The car must be standing still"), precheck(true, true, true, null, 750.0), "unknown speed is not standing still")
         assertEquals(Precheck.Refused("Start the engine first"), precheck(true, true, true, 0.0, 0.0))
