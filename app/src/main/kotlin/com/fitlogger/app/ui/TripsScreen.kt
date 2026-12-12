@@ -26,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -42,6 +43,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.fitlogger.app.data.ClosedTripRow
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.SummaryJson
+import com.fitlogger.app.data.SummaryRefresher
 import com.fitlogger.app.data.WeatherEntity
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.record.TripSummary
@@ -91,7 +93,12 @@ fun TripsScreen(
     var open by remember { mutableStateOf<TripItem?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(resumeTick) {
+    // Old trip summaries are recalculated in the background at app start; the list reloads when that ends.
+    val refresher = remember { SummaryRefresher.get(context) }
+    val refreshProgress by refresher.progress.collectAsState()
+    val refreshing = refreshProgress != null
+
+    LaunchedEffect(resumeTick, refreshing) {
         try {
             trips = withContext(Dispatchers.IO) { loadTrips(context) }
         } catch (e: Exception) {
@@ -130,6 +137,7 @@ fun TripsScreen(
     ) {
         Text("Trips", style = MaterialTheme.typography.headlineMedium)
         Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export") }
+        refreshProgress?.let { (done, total) -> Text("Updating trip summaries… $done of $total") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val list = trips

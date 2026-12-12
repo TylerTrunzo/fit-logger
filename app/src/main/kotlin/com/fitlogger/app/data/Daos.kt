@@ -16,6 +16,9 @@ data class ClosedTripRow(
     val summaryJson: String?,
 )
 
+/** A closed trip's id and its summary JSON (null when it has none). */
+data class SummaryRef(val id: Long, val json: String?)
+
 /** One closed trip for an export. */
 data class ExportTripRow(val id: Long, val startMs: Long, val endMs: Long, val utcOffsetMin: Int, val closeReason: String?)
 
@@ -63,6 +66,16 @@ interface TripDao {
             "ORDER BY t.id DESC LIMIT :limit",
     )
     fun closedBefore(beforeId: Long, limit: Int): List<ClosedTripRow>
+
+    @Query("SELECT closeReason FROM trip WHERE id = :tripId")
+    fun closeReason(tripId: Long): String?
+
+    /** Closed trips, oldest first, each with its summary JSON (null when none), for the version check. */
+    @Query(
+        "SELECT t.id AS id, s.json AS json FROM trip t LEFT JOIN trip_summary s ON s.tripId = t.id " +
+            "WHERE t.endMs IS NOT NULL ORDER BY t.startMs, t.id",
+    )
+    fun summaryRefs(): List<SummaryRef>
 
     @Query("SELECT endMs FROM trip WHERE id = :tripId")
     fun endMs(tripId: Long): Long?

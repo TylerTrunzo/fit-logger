@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
         registerAll(this) // hands-free start triggers; idempotent
         scheduleBackups(this) // daily automatic backup; idempotent
         scheduleWeather(this) // daily weather backfill on Wi-Fi; idempotent
+        com.fitlogger.app.data.SummaryRefresher.start(this) // recalculates old trip summaries once; ignored while running
         // The setup walkthrough on first run, otherwise the Live tab.
         readTagTripId(intent)
         val start = when {

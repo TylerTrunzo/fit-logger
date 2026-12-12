@@ -7,6 +7,7 @@ import com.fitlogger.app.ui.normalizeNote
 import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.OdometerReading
+import com.fitlogger.obd.honda.withDecoded
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
@@ -69,7 +70,9 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
     override fun insertOnce(tripId: Long, r: OncePerTripRecord) =
         db.events().insertOnce(OncePerTripEntity(0, tripId, r.tMs, r.kind, r.code, r.value))
 
-    override fun samples(tripId: Long): Sequence<Sample> = sequence {
+    override fun samples(tripId: Long): Sequence<Sample> = withDecoded(rawSamples(tripId))
+
+    private fun rawSamples(tripId: Long): Sequence<Sample> = sequence {
         var afterT = Long.MIN_VALUE
         var afterId = Long.MIN_VALUE
         while (true) {
@@ -115,6 +118,15 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
     override fun lastMilOn(): Boolean? = db.samples().lastMilOn()?.let { it == 1.0 }
 
     override fun lastDistanceSinceClearKm() = db.samples().lastDistanceSinceClear()
+
+    override fun closeReason(tripId: Long) = db.trips().closeReason(tripId)
+
+    override fun tripsNeedingSummary(version: Int) = db.trips().summaryRefs()
+        .filter { it.json == null || SummaryJson.version(it.json) < version }.map { it.id }
+
+    override fun replaceSummary(tripId: Long, summary: TripSummary) {
+        db.runInTransaction { db.trips().insertSummary(SummaryEntity(tripId, SummaryJson.encode(summary))) }
+    }
 
     override fun tripEndMs(tripId: Long) = db.trips().endMs(tripId)
 
