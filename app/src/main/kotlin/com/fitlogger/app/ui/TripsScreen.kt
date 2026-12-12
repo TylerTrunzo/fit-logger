@@ -43,8 +43,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.fitlogger.app.data.ClosedTripRow
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.SummaryJson
+import com.fitlogger.app.data.TripCloser
 import com.fitlogger.app.data.SummaryRefresher
 import com.fitlogger.app.data.WeatherEntity
+import com.fitlogger.obd.export.WorkbookSheets
+import com.fitlogger.obd.fuel.TankEconomy
+import com.fitlogger.obd.fuel.TankResult
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.record.TripSummary
 import com.fitlogger.obd.warn.Warning
@@ -169,14 +173,14 @@ private fun TripRowCard(item: TripItem, imperial: Boolean, onClick: () -> Unit) 
     val flags = buildList {
         if ((n["dtc_count"] ?: 0.0) > 0) add("DTC")
         if (r.shortTrip) add("short")
-        if (item.summary?.texts?.get("flags")?.contains("interrupted") == true) add("interrupted")
+        if (r.closeReason == TripCloser.REASON) add("interrupted")
     }
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(tripLocalTime(r.startMs, r.utcOffsetMin), fontSize = 20.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(Units.duration(dur))
-                n["distance_km"]?.let { Text(Units.display("distance_km", it, imperial)) }
+                (n["trip_distance_km"] ?: n["distance_km"])?.let { Text(Units.display("trip_distance_km", it, imperial)) }
                 n["economy_est_l_per_100km"]?.let { Text(Units.display("economy_est_l_per_100km", it, imperial) + " (est.)") }
             }
             if (flags.isNotEmpty()) Text(flags.joinToString(" | "), color = MaterialTheme.colorScheme.error)
@@ -193,6 +197,16 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
         value = withContext(Dispatchers.IO) { runCatching { RoomTripStore.get(context).warnings(item.row.id) }.getOrNull() }
     }
     val imperialUnits = imperial
+    // Fill-ups and typed odometer readings are blocking DB reads: load them off the main thread.
+    val tankAndOdo by produceState<Pair<TankResult, Pair<Double?, Double?>>?>(null, item.row.id) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val store = RoomTripStore.get(context)
+                TankEconomy.tankFor(item.row.startMs, store.fillUps()) to
+                    WorkbookSheets.odometerFor(item.row.startMs, item.row.endMs, store.odometer())
+            }.getOrNull()
+        }
+    }
     val tripId = item.row.id
     val scope = rememberCoroutineScope()
     val weather by produceState<List<WeatherEntity>?>(null, tripId) {
@@ -254,6 +268,15 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
     ) {
         Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to trips") }
         Text(tripLocalTime(item.row.startMs, item.row.utcOffsetMin), style = MaterialTheme.typography.titleMedium)
+        TripHeaderCard(
+            headerRows(
+                item.summary,
+                tankAndOdo?.first ?: TankResult.NoFillUps,
+                tankAndOdo?.second ?: (null to null),
+                imperial,
+                warnings?.size,
+            ),
+        )
         Text("Tags", style = MaterialTheme.typography.titleSmall)
         val currentTags = tags
         if (currentTags == null) {
@@ -309,6 +332,7 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
                 Text((if (w.live) "Live: " else "") + w.detail, fontSize = 15.sp, color = MaterialTheme.colorScheme.error)
             }
         }
+        Text("All numbers", style = MaterialTheme.typography.titleSmall)
         Text("Press and hold a row to see how it is computed.", fontSize = 14.sp)
         val s = item.summary
         if (s == null) {
