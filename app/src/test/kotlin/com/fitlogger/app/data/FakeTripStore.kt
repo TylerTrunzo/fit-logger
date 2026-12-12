@@ -7,6 +7,7 @@ import com.fitlogger.app.ui.normalizeNote
 import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.OdometerReading
+import com.fitlogger.obd.fuel.FillUp
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
@@ -180,6 +181,10 @@ class FakeTripStore : TripStore, ExportSource {
     override fun note(tripId: Long) = noteRows[tripId]
 
     // ExportSource
+
+    val fills = mutableListOf<FillUp>()
+
+    override fun fillUps(): List<FillUp> = fills.sortedWith(compareBy({ it.tMs }, { it.id }))
 
     override fun trips(fromMs: Long, toMs: Long) = trips.values
         .filter { it.endMs != null && it.startMs >= fromMs && it.startMs < toMs }

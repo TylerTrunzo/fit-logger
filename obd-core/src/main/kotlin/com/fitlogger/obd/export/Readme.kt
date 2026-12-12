@@ -1,5 +1,6 @@
 package com.fitlogger.obd.export
 
+import com.fitlogger.obd.honda.HondaDecoder
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.pids.Tier
 import com.fitlogger.obd.record.TripSummarizer
@@ -34,8 +35,8 @@ object Readme {
         add("Rules", "Timestamps", "Stored as UTC. Local times use the UTC offset stored with each trip, not the phone's current zone. Drive ID is the trip start in that local time.")
         add("Rules", "Odometer", "Entered by the owner only. A trip uses a reading within 15 min before its start (or in its first 5 min) and within 15 min after its end; otherwise the cell is empty. Never extrapolated.")
         add("Rules", "Fuel estimate", "fuel_used_est_l and economy_est_l_per_100km are estimates from MAF, commanded lambda and fuel-cut status. Check them against full-to-full fill-ups before relying on them.")
-        add("Sheets", "OBD Vehicle Health", "One row per trip, columns match the master workbook. Flags / anomalies ends with \"; warnings: \" and the trip's warning details when it has any. CVT min/avg/max C and the Steady TC gap columns (and TC gap sample count) are blank until Phase 2. Assessment is blank: the app does not interpret.")
-        add("Sheets", "Drive Context", "One row per trip, the master workbook's DriveContextTable columns. CVT end C and the Moving TC columns are blank until Phase 2. Scanner fuel used US gal is fuel_used_est_l converted to US gallons (the only non-metric value in the export) and is an estimate. Notes / source is the owner's tags and note, then the app version and trip id.")
+        add("Sheets", "OBD Vehicle Health", "One row per trip, columns match the master workbook. Flags / anomalies ends with \"; warnings: \" and the trip's warning details when it has any. Start and End odometer km are the car's own reading when the app read it, else the odometer the owner typed. Trip distance km is the wheel distance when the wheel speeds covered at least 90 % of the trip, else the vehicle-speed distance; Distance method says which. CVT min/avg/max C (CVT temperature is unconfirmed) and the Steady TC gap columns (and TC gap sample count) are blank when the trip has no Honda data. Assessment is blank: the app does not interpret.")
+        add("Sheets", "Drive Context", "One row per trip, the master workbook's DriveContextTable columns. CVT end C (unconfirmed) and the Moving TC columns are blank when the trip has no Honda data; Notes / source then says CVT temperature unconfirmed for trips that have it. Scanner fuel used US gal is fuel_used_est_l converted to US gallons (the only non-metric value in the export) and is an estimate. Notes / source is the owner's tags and note, then the app version and trip id.")
         add("Sheets", "Warnings", "One row per warning: trip_id, drive_id, time_local, rule, kind (live = raised during the drive, after_trip = worked out when the trip closed), value, threshold, detail. Rules and thresholds are under Warning rules.")
         add("Sheets", "OBD Metrics", "One row per channel per trip, columns match the master workbook. Normalized values equal raw values (metric source).")
         add("Sheets", "Trip Summary", "One row per trip with every summary column below, then the weather, tags, note and warning count columns.")
@@ -43,6 +44,7 @@ object Readme {
         add("Sheets", "Codes & Tests", "Once-per-trip reads: stored, pending and permanent DTCs, readiness, Mode 06 tests and Mode 09 info, as received.")
         add("Sheets", "Events", "Trip and connection events. Events between trips have no trip_id; their local time uses the offset of the nearest exported trip (utc_offset_min column).")
         add("Sheets", "Odometer", "Odometer readings the owner entered (km, and the unit they were typed in), for the master workbook's Settings.")
+        add("Sheets", "Fuel-ups", "Every fill-up the owner entered (not limited to the exported trips); the zip also has it as fuel_ups.csv. Columns: time_local, litres, total_price, full, odometer_km, odometer_source (car, typed or none), economy_l_per_100km and note. Economy is real full-to-full: litres since the previous full fill divided by the distance between the two odometer readings, shown on the full fill that closes the tank; empty for the first full fill, partial fills, a missing odometer or a tank under 50 km.")
         add("Sheets", "README", "This sheet.")
         add("Weather", "Source", "Weather is external model data from Open-Meteo (open-meteo.com), looked up for the trip's start and end hour at its start and end location rounded to about 1 km. It is not measured by the car or the app. Empty when weather is switched off, there was no location or the lookup failed.")
         add("Owner entries", "Tags and notes", "Tags and notes are entered by the owner in the app; the app never adds them. Tags are separated by ; in the tags column.")
@@ -55,6 +57,12 @@ object Readme {
         add("Drive profile", "Rule", "Drive profile (Drive Context sheet) is worked out from the trip's own data: Unknown when there is no speed data (moving_s empty or 0); Short warm-up when coolant never reached ${WorkbookSheets.WARM_COOLANT_C.toInt()} °C or the trip lasted under ${(WorkbookSheets.SHORT_TRIP_S / 60).toInt()} min; otherwise by the share of moving time above 80 km/h (moving_above_80_s / moving_s): ${(WorkbookSheets.HIGHWAY_SHARE * 100).toInt()} % or more is Highway, under ${(WorkbookSheets.URBAN_SHARE * 100).toInt()} % is Urban, anything between is Mixed. The owner's tags do not change it.")
         for (p in PidCatalog.all) for (c in p.channels) {
             add("Channels", c.key, "${c.label}; unit ${c.unit}; PID ${pidHex(p.pid)}; tier ${p.tier} (${rate(p.tier)}); formula ${p.formula}")
+        }
+        add("Decoded channels", "Source", "Source decoded: readings worked out from the raw Honda blocks (did_xxxx) of the same trip with the formulas below; byte numbers start at 0 after the 62 DD DD reply header. Trips recorded before v0.5.0 are decoded the same way when exported. A reading that cannot be worked out is empty, never 0.")
+        add("Decoded channels", "Wheel speed factor", "The wheel speed factor 1.60 (km/h per count) was measured against GPS; the wheel distance is checked against GPS and vehicle speed the same way.")
+        add("Decoded channels", "CVT fluid temperature", "cvt_fluid_temp is unconfirmed: the byte is believed to be the CVT fluid temperature but has not been proven.")
+        for (c in HondaDecoder.channels) {
+            add("Decoded channels", c.key, "${c.label}; unit ${c.unit}; ${c.how}; ${if (c.confirmed) "confirmed" else "unconfirmed"}")
         }
         add("Raw readings", "pid_xx (lowercase hex, e.g. pid_0c)", "An undecodable reply for that PID: the value is empty and the raw data bytes are stored as hex in the raw column. PIDs 41 and 9F are always stored this way (raw only).")
         add("Raw readings", "mode01_raw", "A Mode 01 reply that could not be split or matched to its PID (multi-PID reply or single reply): value empty, the whole reply stored as hex in the raw column.")

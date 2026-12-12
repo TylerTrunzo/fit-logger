@@ -191,7 +191,7 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
 
     override fun odometer() = db.trips().odometer().map { OdometerReading(it.tMs, it.utcOffsetMin, it.km, it.enteredUnit) }
 
-    fun fillUps(): List<FillUp> = db.fuel().all().map { FillUp(it.id, it.tMs, it.utcOffsetMin, it.litres, it.totalPrice, it.full, it.odometerKm, it.odometerSource, it.note) }
+    override fun fillUps(): List<FillUp> = db.fuel().all().map { FillUp(it.id, it.tMs, it.utcOffsetMin, it.litres, it.totalPrice, it.full, it.odometerKm, it.odometerSource, it.note) }
 
     fun addFillUp(f: FillUp): Long = db.fuel().insert(entityOf(f.copy(id = 0)))
 

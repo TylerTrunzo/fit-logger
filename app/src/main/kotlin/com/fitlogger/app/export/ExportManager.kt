@@ -13,6 +13,8 @@ import com.fitlogger.obd.export.TripMeta
 import com.fitlogger.obd.export.WorkbookSheets
 import com.fitlogger.obd.export.XlsxWriter
 import com.fitlogger.obd.export.driveId
+import com.fitlogger.obd.fuel.FillUp
+import com.fitlogger.obd.fuel.TankEconomy
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.Sample
@@ -53,6 +55,9 @@ interface ExportSource {
     /** Every odometer reading the owner entered, oldest first. */
     fun odometer(): List<OdometerReading>
 
+    /** Every fill-up the owner entered, oldest first. */
+    fun fillUps(): List<FillUp>
+
     /** The trip's weather, tags, note and warnings; empty parts where there is nothing stored. */
     fun context(tripId: Long): TripContext
 }
@@ -83,6 +88,8 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
         val contexts: Map<Long, TripContext>,
         val events: List<Pair<Long?, TripEvent>>,
         val odometer: List<OdometerReading>,
+        val fillUps: List<FillUp>,
+        val economies: Map<Long, Double?>,
         val rangeText: String,
         val exportedAtUtc: String,
     )
@@ -108,7 +115,11 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
             val b = metas.last()
             "${metas.size} trip(s), ${local(a.startMs, a.utcOffsetMin, DAY)} to ${local(b.startMs, b.utcOffsetMin, DAY)}"
         }
-        return Plan(metas, metas.associate { it.tripId to store.summary(it.tripId) }, metas.associate { it.tripId to store.context(it.tripId) }, events, odometer, rangeText, utcIso(clock()))
+        val fills = store.fillUps().sortedWith(compareBy({ it.tMs }, { it.id }))
+        return Plan(
+            metas, metas.associate { it.tripId to store.summary(it.tripId) }, metas.associate { it.tripId to store.context(it.tripId) },
+            events, odometer, fills, TankEconomy.economies(fills), rangeText, utcIso(clock()),
+        )
     }
 
     /** Rows the All Readings sheet will have, about one per second of driving. */
@@ -187,6 +198,9 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
         csv("odometer.csv", listOf("time_utc", "time_local", "utc_offset_min", "odometer_km", "entered_unit"), plan.odometer.asSequence().map { r ->
             listOf(utcIso(r.tMs), local(r.tMs, r.utcOffsetMin, MILLIS), r.utcOffsetMin, r.km, r.enteredUnit)
         })
+        csv("fuel_ups.csv", WorkbookSheets.fuelUpsHeader, plan.fillUps.asSequence().map { f ->
+            WorkbookSheets.fuelUpRow(f, plan.economies[f.id], local(f.tMs, f.utcOffsetMin, MILLIS))
+        })
         entry("README.md") { os ->
             val md = Readme.markdown(appVersion, plan.exportedAtUtc, plan.rangeText) + ZIP_README_FILES
             os.write(md.toByteArray(Charsets.UTF_8))
@@ -247,6 +261,9 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
             })
             w.sheet("Odometer", listOf("time_local", "odometer_km", "entered_unit"), plan.odometer.asSequence().map { r ->
                 listOf(ExcelDateTime(r.tMs, r.utcOffsetMin), r.km, r.enteredUnit)
+            })
+            w.sheet("Fuel-ups", WorkbookSheets.fuelUpsHeader, plan.fillUps.asSequence().map { f ->
+                WorkbookSheets.fuelUpRow(f, plan.economies[f.id], ExcelDateTime(f.tMs, f.utcOffsetMin))
             })
         }
     }
@@ -313,6 +330,7 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
 - **trip_context.csv**: Per trip: weather at start and end (external model data from Open-Meteo, not measured by the car), the owner's tags and note, and the warning count.
 - **events.csv**: The Events sheet as CSV.
 - **odometer.csv**: The owner's odometer readings.
+- **fuel_ups.csv**: The Fuel-ups sheet as CSV: every fill-up (all of them, whatever trips were exported) with its full-to-full economy.
 - **fit.db**: Only when chosen: a copy of the app's SQLite database.
 - **CSV format**: UTF-8, CRLF line ends, header row first, RFC 4180 quoting; text starting with = + - @ is prefixed with an apostrophe.
 """
