@@ -1,5 +1,6 @@
 package com.fitlogger.obd.record
 
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.max
@@ -20,7 +21,17 @@ data class TripSummary(val numbers: LinkedHashMap<String, Double?>, val texts: L
  * value at the start of each interval between consecutive samples of a channel; intervals longer than 5 s are gaps.
  */
 object TripSummarizer {
+    /** Version of the summary's columns and rules; stored with each summary so old ones can be recalculated. */
+    const val VERSION = 2
+
     private const val GAP_MS = 5_000L
+    private const val WHEEL_GAP_MS = 10_000L
+    private const val WHEEL_COVERAGE_MIN_PCT = 90.0
+    private const val STEADY_MIN_KMH = 60.0
+    private const val STEADY_DELTA_KMH = 2.0
+    private const val STEADY_LOOKBACK_MS = 5_000L
+    private const val SLIP_SPEED_AGE_MS = 2_000L
+    private const val SLIP_SMALL_RPM = 50.0
     private const val WARM_AGE_MS = 10_000L
     private const val FRESH_MS = 5_000L
     private const val LONG_GAP_MS = 30_000L
@@ -33,6 +44,31 @@ object TripSummarizer {
         "duration_s" to "s; trip end minus trip start",
         "engine_on_s" to "s; sum of intervals between consecutive rpm samples ≤ 5 s apart whose starting rpm > 0",
         "distance_km" to "km; ∫ speed dt over speed intervals ≤ 5 s (value at interval start); longer gaps not integrated",
+        "wheel_distance_km" to "km; trapezoid ∫ of wheel_speed_avg (Honda wheel block) over consecutive samples ≤ 10 s apart, plus " +
+            "fill: speed × dt of every vehicle-speed (PID 0D) interval ≤ 5 s whose midpoint lies in no wheel interval; null " +
+            "when the trip has no wheel_speed_avg sample",
+        "wheel_distance_coverage_pct" to "%; wheel part of wheel_distance_km ÷ (wheel part + fill) × 100; null when the trip has no wheel_speed_avg sample",
+        "trip_distance_km" to "km; wheel_distance_km when wheel_distance_coverage_pct ≥ 90, else distance_km (see trip_distance_source)",
+        "odometer_start_km" to "km; first odometer_car sample (the car's dashboard odometer, read from the instrument cluster)",
+        "odometer_end_km" to "km; last odometer_car sample",
+        "cvt_fluid_temp_start_c" to "°C; UNCONFIRMED (not yet checked against another source); first cvt_fluid_temp sample",
+        "cvt_fluid_temp_min_c" to "°C; UNCONFIRMED; minimum of cvt_fluid_temp samples",
+        "cvt_fluid_temp_avg_c" to "°C; UNCONFIRMED; plain mean of cvt_fluid_temp samples",
+        "cvt_fluid_temp_max_c" to "°C; UNCONFIRMED; maximum of cvt_fluid_temp samples",
+        "cvt_fluid_temp_end_c" to "°C; UNCONFIRMED; last cvt_fluid_temp sample",
+        "cvt_ratio_min" to "ratio; minimum of cvt_ratio samples (decoded only while moving)",
+        "cvt_ratio_max" to "ratio; maximum of cvt_ratio samples (decoded only while moving)",
+        "tc_slip_steady_min_rpm" to "rpm; minimum of tc_slip_rpm samples taken in steady cruise (latest speed ≤ 2 s old and ≥ 60 km/h, " +
+            "within 2 km/h of the speed sample nearest 5 s earlier)",
+        "tc_slip_steady_avg_rpm" to "rpm; plain mean of steady-cruise tc_slip_rpm samples",
+        "tc_slip_steady_max_rpm" to "rpm; maximum of steady-cruise tc_slip_rpm samples",
+        "tc_slip_steady_count" to "count; steady-cruise tc_slip_rpm samples; null if the trip has no tc_slip_rpm sample",
+        "tc_slip_moving_min_rpm" to "rpm; minimum of tc_slip_rpm samples not in steady cruise",
+        "tc_slip_moving_avg_rpm" to "rpm; plain mean of tc_slip_rpm samples not in steady cruise",
+        "tc_slip_moving_median_rpm" to "rpm; median of tc_slip_rpm samples not in steady cruise",
+        "tc_slip_moving_max_rpm" to "rpm; maximum of tc_slip_rpm samples not in steady cruise",
+        "tc_slip_moving_count" to "count; tc_slip_rpm samples not in steady cruise; null if the trip has no tc_slip_rpm sample",
+        "tc_slip_moving_le50_count" to "count; samples not in steady cruise with |tc_slip_rpm| ≤ 50; null if the trip has no tc_slip_rpm sample",
         "gps_distance_km" to "km; haversine sum between consecutive GPS fixes with accuracy ≤ 30 m, steps > 5 s apart skipped",
         "moving_s" to "s; sum of speed intervals (≤ 5 s) starting with speed > 3 km/h",
         "idle_s" to "s; sum of speed intervals (≤ 5 s) starting with speed ≤ 3 km/h and latest rpm > 0 (≤ 5 s old)",
@@ -94,7 +130,7 @@ object TripSummarizer {
             "commanded_lambda (≤ 5 s old, else 1.0); 0 g/s while latest fuel_system_1_status = 4 and λ ≥ 1.0 (fuel cut). " +
             "Check against the workbook's full-to-full fill-ups",
         "fuel_est_lambda_missing_s" to "s; part of the fuel estimate's maf_a intervals with no commanded_lambda ≤ 5 s old (λ 1.0 assumed)",
-        "economy_est_l_per_100km" to "L/100 km; ESTIMATE: fuel_used_est_l / distance_km · 100; null when distance_km < 0.5",
+        "economy_est_l_per_100km" to "L/100 km; ESTIMATE: fuel_used_est_l / trip_distance_km · 100; null when trip_distance_km < 0.5",
         "catalyst_temp_max_c" to "°C; maximum of catalyst_temp_b1s1 samples",
         "dtc_count" to "count; distinct decoded stored + pending + permanent codes from the trip-start reads and the " +
             "trip-end stored re-read (excluding none and undecodable replies); null if no DTC read answered",
@@ -106,6 +142,7 @@ object TripSummarizer {
     )
 
     private val textDocs: List<Pair<String, String>> = listOf(
+        "trip_distance_source" to "text; wheels when trip_distance_km is the wheel distance (coverage ≥ 90 %), else vehicle speed",
         "dtc_codes" to "text; distinct codes, comma-separated: trip-start codes as \"P0301 (stored)\", a code seen only " +
             "in the trip-end stored re-read as \"P0420 (stored, at trip end)\"; \"none\" if the reads answered with no " +
             "codes; undecodable replies as \"raw <hex> (kind)\" with the same trip-end marking; null if no read answered",
@@ -118,7 +155,7 @@ object TripSummarizer {
         "learning_test" to "text; the guided parked test (learning_marker events): complete when its last step final_idle " +
             "ended, partial when the trip has markers but not that one (stopped, skipped or the car moved); null when the test " +
             "was not run in this trip",
-        "flags" to "text; factual, \"; \"-separated: interrupted, short trip (engine_on_s < 60), N gaps > 30 s, " +
+        "flags" to "text; factual, \"; \"-separated: interrupted, short trip (engine_on_s < 60), N gaps > 30 s (\"1 gap > 30 s\" for one), " +
             "unlogged driving X km before this trip, GPS: no fix; null when none",
     )
 
@@ -239,6 +276,26 @@ object TripSummarizer {
         var lastLon = 0.0
         var gpsKm: Double? = null
 
+        // wheel distance (Honda wheel block) with vehicle-speed fill
+        private class Pending(val mid2: Long, val km: Double)
+        var wheelPrevT: Long? = null
+        var wheelPrevV = 0.0
+        var wheelKm: Double? = null
+        var fillKm = 0.0
+        val wheelIntervals = ArrayDeque<LongArray>()
+        val pendingFill = ArrayDeque<Pending>()
+
+        // car odometer, CVT, converter slip
+        var odoStart: Double? = null
+        var odoEnd: Double? = null
+        var cvtStart: Double? = null
+        var cvtEnd: Double? = null
+        val speedHistory = ArrayDeque<Pair<Long, Double>>()
+        val slipSteady = Stat()
+        val slipMoving = Stat()
+        val slipMovingValues = ArrayList<Double>()
+        var slipMovingLe50 = 0
+
         /** Raw Honda block samples (`did_xxxx`, no value); they count here, never in [numeric]. */
         var blockReads = 0
 
@@ -288,6 +345,17 @@ object TripSummarizer {
                     fuelLevelEnd = v
                 }
                 "maf_a" -> maf(t, v)
+                "wheel_speed_avg" -> wheel(t, v)
+                "odometer_car" -> {
+                    if (odoStart == null) odoStart = v
+                    odoEnd = v
+                }
+                "cvt_fluid_temp" -> {
+                    stat(s.key).add(v)
+                    if (cvtStart == null) cvtStart = v
+                    cvtEnd = v
+                }
+                "tc_slip_rpm" -> slip(t, v)
                 "gps_lat", "gps_lon", "gps_accuracy_m" -> gps(t, s.key, v)
                 else -> stat(s.key).add(v)
             }
@@ -297,9 +365,10 @@ object TripSummarizer {
             stat("speed").add(v)
             if (v > 3.0) movingSpeed.add(v)
             val pt = prevSpeedT
-            if (pt != null && t - pt <= GAP_MS) {
+            if (pt != null && t - pt in 0..GAP_MS) {
                 val dt = t - pt
                 distanceKm = (distanceKm ?: 0.0) + prevSpeedV * dt / 3_600_000.0
+                classifyFill(pt + t, prevSpeedV * dt / 3_600_000.0)
                 movingMs = (movingMs ?: 0L) + if (prevSpeedV > 3.0) dt else 0L
                 movingAbove80Ms = (movingAbove80Ms ?: 0L) + if (prevSpeedV > 80.0) dt else 0L
                 idleMs = (idleMs ?: 0L) + if (prevSpeedV <= 3.0 && prevSpeedIdle) dt else 0L
@@ -307,7 +376,68 @@ object TripSummarizer {
             prevSpeedT = t
             prevSpeedV = v
             prevSpeedIdle = idle(t)
+            speedHistory.addLast(t to v)
+            while (speedHistory.first().first < t - 12_000L) speedHistory.removeFirst()
         }
+
+        /** A vehicle-speed interval (midpoint ×2 = [mid2]) either lies in a wheel interval, is fill, or waits for the next wheel sample. */
+        private fun classifyFill(mid2: Long, km: Double) {
+            val wp = wheelPrevT
+            when {
+                wp == null -> fillKm += km
+                wheelIntervals.any { mid2 >= 2 * it[0] && mid2 <= 2 * it[1] } -> Unit
+                mid2 >= 2 * wp -> pendingFill.addLast(Pending(mid2, km))
+                else -> fillKm += km
+            }
+        }
+
+        private fun wheel(t: Long, v: Double) {
+            val pt = wheelPrevT
+            val valid = pt != null && t - pt in 0..WHEEL_GAP_MS
+            wheelKm = wheelKm ?: 0.0
+            if (valid && pt != null) {
+                wheelKm = wheelKm!! + (wheelPrevV + v) / 2.0 * (t - pt) / 3_600_000.0
+                wheelIntervals.addLast(longArrayOf(pt, t))
+                if (wheelIntervals.size > 16) wheelIntervals.removeFirst()
+            }
+            while (pendingFill.isNotEmpty() && pendingFill.first().mid2 <= 2 * t) {
+                val p = pendingFill.removeFirst()
+                if (!valid) fillKm += p.km
+            }
+            wheelPrevT = t
+            wheelPrevV = v
+        }
+
+        /** Speed intervals still waiting for a wheel sample that never came are fill. */
+        fun finishWheel() {
+            while (pendingFill.isNotEmpty()) fillKm += pendingFill.removeFirst().km
+        }
+
+        private fun slip(t: Long, v: Double) {
+            val sp = latest("speed", t, SLIP_SPEED_AGE_MS)
+            var steady = false
+            if (sp != null && sp >= STEADY_MIN_KMH) {
+                val target = t - STEADY_LOOKBACK_MS
+                val earlier = speedHistory.minByOrNull { abs(it.first - target) }
+                steady = earlier != null && abs(earlier.first - target) <= STEADY_LOOKBACK_MS / 2 && abs(sp - earlier.second) <= STEADY_DELTA_KMH
+            }
+            if (steady) {
+                slipSteady.add(v)
+            } else {
+                slipMoving.add(v)
+                slipMovingValues += v
+                if (abs(v) <= SLIP_SMALL_RPM) slipMovingLe50++
+            }
+        }
+
+        private fun median(values: List<Double>): Double? {
+            if (values.isEmpty()) return null
+            val sorted = values.sorted()
+            val m = sorted.size / 2
+            return if (sorted.size % 2 == 1) sorted[m] else (sorted[m - 1] + sorted[m]) / 2.0
+        }
+
+        val slipMovingMedian get() = median(slipMovingValues)
 
         private fun rpm(t: Long, v: Double) {
             stat("rpm").add(v)
@@ -318,7 +448,7 @@ object TripSummarizer {
                 longestGapMs = max(longestGapMs ?: 0L, dt)
                 gapCount = (gapCount ?: 0) + if (dt > GAP_MS) 1 else 0
                 if (dt > LONG_GAP_MS) longGaps++
-                if (dt <= GAP_MS) {
+                if (dt in 0..GAP_MS) {
                     engineOnMs = (engineOnMs ?: 0L) + if (prevRpmV > 0.0) dt else 0L
                     runningMs = (runningMs ?: 0L) + if (prevRpmV > 500.0) dt else 0L
                     if (prevRpmWarmKnown) warmMs = (warmMs ?: 0L) + if (prevRpmWarm) dt else 0L
@@ -333,7 +463,7 @@ object TripSummarizer {
         private fun maf(t: Long, v: Double) {
             stat("maf_a").add(v)
             val pt = prevMafT
-            if (pt != null && t - pt <= GAP_MS) {
+            if (pt != null && t - pt in 0..GAP_MS) {
                 val dt = t - pt
                 val lambda = prevLambda ?: 1.0
                 val gPerS = if (prevFuelCut) 0.0 else prevMafV / (STOICH_AFR * lambda)
@@ -393,10 +523,16 @@ object TripSummarizer {
         val a = Acc(startMs)
         for (s in samples) a.add(s)
         a.finishFix()
+        a.finishWheel()
 
         val durationS = (endMs - startMs) / 1000.0
         val fuelL = a.fuelGrams?.let { it / PETROL_G_PER_L }
         val distance = a.distanceKm
+        val wheelPart = a.wheelKm
+        val wheelTotal = wheelPart?.let { it + a.fillKm }
+        val coverage = if (wheelPart != null && wheelTotal != null && wheelTotal > 0.0) wheelPart / wheelTotal * 100.0 else null
+        val useWheels = coverage != null && coverage >= WHEEL_COVERAGE_MIN_PCT
+        val tripDistance = if (useWheels) wheelTotal else distance
         val engineOnS = a.engineOnMs?.let { it / 1000.0 }
         fun st(key: String) = a.stats[key] ?: Stat()
         fun sec(ms: Long?) = ms?.let { it / 1000.0 }
@@ -405,6 +541,29 @@ object TripSummarizer {
         n["duration_s"] = durationS
         n["engine_on_s"] = engineOnS
         n["distance_km"] = distance
+        n["wheel_distance_km"] = wheelTotal
+        n["wheel_distance_coverage_pct"] = coverage
+        n["trip_distance_km"] = tripDistance
+        n["odometer_start_km"] = a.odoStart
+        n["odometer_end_km"] = a.odoEnd
+        n["cvt_fluid_temp_start_c"] = a.cvtStart
+        n["cvt_fluid_temp_min_c"] = st("cvt_fluid_temp").minOrNull
+        n["cvt_fluid_temp_avg_c"] = st("cvt_fluid_temp").avgOrNull
+        n["cvt_fluid_temp_max_c"] = st("cvt_fluid_temp").maxOrNull
+        n["cvt_fluid_temp_end_c"] = a.cvtEnd
+        n["cvt_ratio_min"] = st("cvt_ratio").minOrNull
+        n["cvt_ratio_max"] = st("cvt_ratio").maxOrNull
+        val slipAny = a.slipSteady.n + a.slipMoving.n > 0
+        n["tc_slip_steady_min_rpm"] = a.slipSteady.minOrNull
+        n["tc_slip_steady_avg_rpm"] = a.slipSteady.avgOrNull
+        n["tc_slip_steady_max_rpm"] = a.slipSteady.maxOrNull
+        n["tc_slip_steady_count"] = if (slipAny) a.slipSteady.n.toDouble() else null
+        n["tc_slip_moving_min_rpm"] = a.slipMoving.minOrNull
+        n["tc_slip_moving_avg_rpm"] = a.slipMoving.avgOrNull
+        n["tc_slip_moving_median_rpm"] = a.slipMovingMedian
+        n["tc_slip_moving_max_rpm"] = a.slipMoving.maxOrNull
+        n["tc_slip_moving_count"] = if (slipAny) a.slipMoving.n.toDouble() else null
+        n["tc_slip_moving_le50_count"] = if (slipAny) a.slipMovingLe50.toDouble() else null
         n["gps_distance_km"] = a.gpsKm
         n["moving_s"] = sec(a.movingMs)
         n["idle_s"] = sec(a.idleMs)
@@ -456,7 +615,7 @@ object TripSummarizer {
         n["fuel_level_end"] = a.fuelLevelEnd
         n["fuel_used_est_l"] = fuelL
         n["fuel_est_lambda_missing_s"] = sec(a.lambdaMissingMs)
-        n["economy_est_l_per_100km"] = if (fuelL != null && distance != null && distance >= 0.5) fuelL / distance * 100 else null
+        n["economy_est_l_per_100km"] = if (fuelL != null && tripDistance != null && tripDistance >= 0.5) fuelL / tripDistance * 100 else null
         n["catalyst_temp_max_c"] = st("catalyst_temp_b1s1").maxOrNull
         val dtc = dtcSummary(once, closeReason)
         n["dtc_count"] = dtc.count?.toDouble()
@@ -470,11 +629,12 @@ object TripSummarizer {
         val flags = mutableListOf<String>()
         if (closeReason == "interrupted" || events.any { it.type == "app_restart" }) flags += "interrupted"
         if (engineOnS != null && engineOnS < 60.0) flags += "short trip"
-        if (a.longGaps > 0) flags += "${a.longGaps} gaps > 30 s"
+        if (a.longGaps == 1) flags += "1 gap > 30 s" else if (a.longGaps > 1) flags += "${a.longGaps} gaps > 30 s"
         events.filter { it.type == "unlogged_driving" }.forEach { flags += "unlogged driving ${it.detail} km before this trip" }
         if (!a.gpsSeen) flags += "GPS: no fix"
 
         val tx = LinkedHashMap<String, String?>()
+        tx["trip_distance_source"] = if (useWheels) "wheels" else "vehicle speed"
         tx["dtc_codes"] = dtc.codes
         tx["dtc_scan_status"] = dtc.status
         tx["readiness"] = once.filter { it.kind == "readiness" && base(it.code) == "raw" }

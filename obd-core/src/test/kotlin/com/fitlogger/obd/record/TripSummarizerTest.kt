@@ -315,7 +315,7 @@ class TripSummarizerTest {
             steps(60.0, 70.0).forEach { at(it, "rpm", 800.0) } // one 40 s gap
         }
         val r = summarize(s, events = listOf(TripEvent(0, "unlogged_driving", "12.5")))
-        assertEquals("short trip; 1 gaps > 30 s; unlogged driving 12.5 km before this trip; GPS: no fix", r.texts["flags"])
+        assertEquals("short trip; 1 gap > 30 s; unlogged driving 12.5 km before this trip; GPS: no fix", r.texts["flags"])
         assertEquals(1.0, r.numbers["gap_count"])
         assertEquals(40.0, r.numbers["longest_gap_s"]!!, 1e-9)
         assertEquals(30.0, r.numbers["engine_on_s"]!!, 0.01)
@@ -440,5 +440,129 @@ class TripSummarizerTest {
         assertEquals(TripSummarizer.columnDocs.keys.toList(), (r.numbers.keys + r.texts.keys).toList())
         for (k in r.numbers.keys + r.texts.keys) assertTrue(TripSummarizer.columnDocs[k]!!.isNotBlank(), k)
         assertTrue("fuel_est_lambda_missing_s" in r.numbers)
+    }
+
+    private fun Samples.dec(sec: Double, key: String, v: Double) = at(sec, key, v, "decoded")
+    private val newNumberKeys = listOf(
+        "wheel_distance_km", "wheel_distance_coverage_pct", "odometer_start_km", "odometer_end_km",
+        "cvt_fluid_temp_start_c", "cvt_fluid_temp_min_c", "cvt_fluid_temp_avg_c", "cvt_fluid_temp_max_c", "cvt_fluid_temp_end_c",
+        "cvt_ratio_min", "cvt_ratio_max", "tc_slip_steady_min_rpm", "tc_slip_steady_avg_rpm", "tc_slip_steady_max_rpm",
+        "tc_slip_steady_count", "tc_slip_moving_min_rpm", "tc_slip_moving_avg_rpm", "tc_slip_moving_median_rpm",
+        "tc_slip_moving_max_rpm", "tc_slip_moving_count", "tc_slip_moving_le50_count",
+    )
+
+    @Test fun wheelDistanceTrapezoidUpTo10s() {
+        val r = summarize(build { dec(0.0, "wheel_speed_avg", 72.0); dec(6.0, "wheel_speed_avg", 72.0); dec(12.0, "wheel_speed_avg", 72.0) })
+        assertEquals(0.24, r.numbers["wheel_distance_km"]!!, 1e-9)
+        val gap = summarize(build { dec(0.0, "wheel_speed_avg", 72.0); dec(6.0, "wheel_speed_avg", 72.0); dec(17.0, "wheel_speed_avg", 72.0) })
+        assertEquals(0.12, gap.numbers["wheel_distance_km"]!!, 1e-9, "11 s gap adds nothing from wheels")
+    }
+
+    @Test fun wheelGapsFilledFromVehicleSpeed() {
+        val r = summarize(build {
+            for (t in 0..120) {
+                at(t.toDouble(), "speed", 70.0)
+                if (t <= 60 && t % 5 == 0) dec(t.toDouble(), "wheel_speed_avg", 72.0)
+            }
+        })
+        val fill = 70.0 * 60 / 3600
+        assertEquals(1.2 + fill, r.numbers["wheel_distance_km"]!!, 1e-9)
+        assertEquals(1.2 / (1.2 + fill) * 100, r.numbers["wheel_distance_coverage_pct"]!!, 1e-9)
+        assertEquals(50.7, r.numbers["wheel_distance_coverage_pct"]!!, 0.05)
+        assertEquals(r.numbers["distance_km"], r.numbers["trip_distance_km"])
+        assertEquals("vehicle speed", r.texts["trip_distance_source"])
+    }
+
+    @Test fun tripDistanceUsesWheelsAt90Percent() {
+        val r = summarize(build {
+            for (t in 0..600) {
+                at(t.toDouble(), "speed", 60.0)
+                at(t.toDouble(), "maf_a", 10.0)
+                if (t % 5 == 0 && t <= 580) dec(t.toDouble(), "wheel_speed_avg", 63.0)
+            }
+        })
+        assertEquals("wheels", r.texts["trip_distance_source"])
+        val wheels = r.numbers["wheel_distance_km"]!!
+        assertTrue(r.numbers["wheel_distance_coverage_pct"]!! >= 90.0)
+        assertEquals(wheels, r.numbers["trip_distance_km"]!!, 1e-12)
+        assertEquals(r.numbers["fuel_used_est_l"]!! / wheels * 100, r.numbers["economy_est_l_per_100km"]!!, 1e-9)
+    }
+
+    @Test fun noHondaDataLeavesNewKeysNull() {
+        val r = summarize(build { steps(0.0, 100.0, 1.0).forEach { at(it, "speed", 50.0); at(it, "rpm", 2000.0) } })
+        newNumberKeys.forEach { assertNull(r.numbers[it], it) }
+        assertEquals("vehicle speed", r.texts["trip_distance_source"])
+        assertEquals(r.numbers["distance_km"], r.numbers["trip_distance_km"])
+        assertTrue(newNumberKeys.all { it in r.numbers } && "trip_distance_km" in r.numbers)
+        assertEquals(2, TripSummarizer.VERSION)
+    }
+
+    @Test fun odometerFirstAndLast() {
+        val r = summarize(build { dec(1.0, "odometer_car", 41000.0); dec(50.0, "odometer_car", 41000.0); dec(90.0, "odometer_car", 41012.0) })
+        assertEquals(41000.0, r.numbers["odometer_start_km"])
+        assertEquals(41012.0, r.numbers["odometer_end_km"])
+    }
+
+    @Test fun cvtTemperatureStats() {
+        val r = summarize(build { dec(1.0, "cvt_fluid_temp", 30.0); dec(2.0, "cvt_fluid_temp", 50.0); dec(3.0, "cvt_fluid_temp", 40.0) })
+        assertEquals(30.0, r.numbers["cvt_fluid_temp_start_c"])
+        assertEquals(30.0, r.numbers["cvt_fluid_temp_min_c"])
+        assertEquals(40.0, r.numbers["cvt_fluid_temp_avg_c"])
+        assertEquals(50.0, r.numbers["cvt_fluid_temp_max_c"])
+        assertEquals(40.0, r.numbers["cvt_fluid_temp_end_c"])
+        assertTrue(TripSummarizer.columnDocs.getValue("cvt_fluid_temp_avg_c").contains("UNCONFIRMED"))
+    }
+
+    @Test fun ratioMinMax() {
+        val r = summarize(build { dec(1.0, "cvt_ratio", 2.4); dec(2.0, "cvt_ratio", 0.5); dec(3.0, "cvt_ratio", 1.1) })
+        assertEquals(0.5, r.numbers["cvt_ratio_min"])
+        assertEquals(2.4, r.numbers["cvt_ratio_max"])
+    }
+
+    @Test fun slipSteadyVersusMoving() {
+        val r = summarize(build {
+            for (t in 0..20) { at(t.toDouble(), "speed", 80.0 + (t % 2)) ; if (t >= 6 && t % 3 == 0) dec(t + 0.1, "tc_slip_rpm", 10.0) }
+            for (t in 21..50) { at(t.toDouble(), "speed", 40.0 + (t - 21)); if (t % 3 == 0) dec(t + 0.1, "tc_slip_rpm", 200.0) }
+        })
+        assertEquals(5.0, r.numbers["tc_slip_steady_count"])
+        assertEquals(10.0, r.numbers["tc_slip_steady_avg_rpm"])
+        assertEquals(10.0, r.numbers["tc_slip_steady_min_rpm"])
+        assertEquals(10.0, r.numbers["tc_slip_steady_max_rpm"])
+        assertEquals(10.0, r.numbers["tc_slip_moving_count"], "accelerating 40 to 69 km/h is moving; the first 5 s lack a speed reference")
+        assertEquals(200.0, r.numbers["tc_slip_moving_avg_rpm"])
+    }
+
+    @Test fun slipMedianAndLe50() {
+        val r = summarize(build {
+            for (t in 0..10) at(t.toDouble(), "speed", 20.0 + t * 3)
+            listOf(10.0, -40.0, 300.0, 50.0, 51.0).forEachIndexed { i, v -> dec(2.0 + i, "tc_slip_rpm", v) }
+        })
+        assertEquals(5.0, r.numbers["tc_slip_moving_count"])
+        assertEquals(3.0, r.numbers["tc_slip_moving_le50_count"])
+        assertEquals(50.0, r.numbers["tc_slip_moving_median_rpm"])
+        assertEquals(-40.0, r.numbers["tc_slip_moving_min_rpm"])
+        assertEquals(300.0, r.numbers["tc_slip_moving_max_rpm"])
+        assertEquals(0.0, r.numbers["tc_slip_steady_count"])
+        assertNull(r.numbers["tc_slip_steady_avg_rpm"])
+        val even = summarize(build { for (t in 0..5) at(t.toDouble(), "speed", 10.0); dec(1.0, "tc_slip_rpm", 1.0); dec(2.0, "tc_slip_rpm", 5.0) })
+        assertEquals(3.0, even.numbers["tc_slip_moving_median_rpm"])
+    }
+
+    @Test fun negativeTimeStepIgnored() {
+        val r = summarize(build {
+            at(10.0, "speed", 72.0); at(12.0, "speed", 72.0); at(8.0, "speed", 72.0)
+            at(10.0, "maf_a", 10.0); at(9.0, "maf_a", 10.0)
+            dec(10.0, "wheel_speed_avg", 72.0); dec(5.0, "wheel_speed_avg", 72.0)
+        })
+        assertEquals(72.0 * 2 / 3600, r.numbers["distance_km"]!!, 1e-9)
+        assertNull(r.numbers["fuel_used_est_l"])
+        assertEquals(0.0, r.numbers["wheel_distance_coverage_pct"]!!, 1e-12, "no wheel km from a backwards step")
+    }
+
+    @Test fun oneGapWordedSingular() {
+        val one = summarize(build { at(1.0, "rpm", 800.0); at(40.0, "rpm", 800.0) }).texts["flags"]!!
+        assertTrue("1 gap > 30 s" in one && "1 gaps" !in one)
+        val two = summarize(build { at(1.0, "rpm", 800.0); at(40.0, "rpm", 800.0); at(80.0, "rpm", 800.0) }).texts["flags"]!!
+        assertTrue("2 gaps > 30 s" in two)
     }
 }
