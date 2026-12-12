@@ -1,5 +1,6 @@
 package com.fitlogger.obd.record
 
+import com.fitlogger.obd.honda.HondaDecoder
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.cos
@@ -59,11 +60,11 @@ object TripSummarizer {
         "cvt_ratio_min" to "ratio; minimum of cvt_ratio samples (decoded only while moving)",
         "cvt_ratio_max" to "ratio; maximum of cvt_ratio samples (decoded only while moving)",
         "tc_slip_steady_min_rpm" to "rpm; minimum of tc_slip_rpm samples taken in steady cruise (latest speed ≤ 2 s old and ≥ 60 km/h, " +
-            "within 2 km/h of the speed sample nearest 5 s earlier)",
+            "within 2 km/h of the speed sample nearest 5 s earlier, and that earlier sample must lie within 2.5 s of the 5 s mark; with no such earlier speed sample the reading is not steady)",
         "tc_slip_steady_avg_rpm" to "rpm; plain mean of steady-cruise tc_slip_rpm samples",
         "tc_slip_steady_max_rpm" to "rpm; maximum of steady-cruise tc_slip_rpm samples",
         "tc_slip_steady_count" to "count; steady-cruise tc_slip_rpm samples; null if the trip has no tc_slip_rpm sample",
-        "tc_slip_moving_min_rpm" to "rpm; minimum of tc_slip_rpm samples not in steady cruise",
+        "tc_slip_moving_min_rpm" to "rpm; minimum of tc_slip_rpm samples not in steady cruise (including samples with no recent speed reading, which count as moving)",
         "tc_slip_moving_avg_rpm" to "rpm; plain mean of tc_slip_rpm samples not in steady cruise",
         "tc_slip_moving_median_rpm" to "rpm; median of tc_slip_rpm samples not in steady cruise",
         "tc_slip_moving_max_rpm" to "rpm; maximum of tc_slip_rpm samples not in steady cruise",
@@ -134,7 +135,7 @@ object TripSummarizer {
         "catalyst_temp_max_c" to "°C; maximum of catalyst_temp_b1s1 samples",
         "dtc_count" to "count; distinct decoded stored + pending + permanent codes from the trip-start reads and the " +
             "trip-end stored re-read (excluding none and undecodable replies); null if no DTC read answered",
-        "values_per_s" to "1/s; samples with a numeric value (all sources) / duration_s",
+        "values_per_s" to "1/s; samples with a numeric value (all sources except values the app derived from raw Honda blocks) / duration_s",
         "gap_count" to "count; intervals > 5 s between consecutive rpm samples",
         "longest_gap_s" to "s; longest interval between consecutive rpm samples",
         "honda_block_reads" to "count; raw Honda block samples (keys did_xxxx, undecoded) stored in the trip; 0 when learning was on " +
@@ -304,7 +305,7 @@ object TripSummarizer {
             if (s.key.startsWith("did_")) blockReads++
             val v = s.value ?: return
             val t = s.tMs
-            numeric++
+            if (s.source != HondaDecoder.SOURCE) numeric++
             latestV[s.key] = v
             latestT[s.key] = t
             when (s.key) {

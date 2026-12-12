@@ -46,6 +46,16 @@ class TripSummarizerTest {
         assertEquals(0.0, summarize(build { at(1.0, "rpm", 800.0) }, events = listOf(TripEvent(0, "honda_learning", "on"))).numbers["honda_block_reads"])
     }
 
+    @Test fun valuesPerSecondIgnoresDecodedValues() {
+        val s = build {
+            at(1.0, "rpm", 800.0)
+            at(2.0, "rpm", 800.0)
+            at(1.0, "cvt_ratio", 2.0, "decoded")
+            at(2.0, "cvt_ratio", 2.0, "decoded")
+        }
+        assertEquals(2.0 / 200.0, summarize(s).numbers["values_per_s"]!!, 1e-9)
+    }
+
     @Test fun learningTextFromEvent() {
         val r = summarize(build { at(1.0, "rpm", 800.0) }, events = listOf(TripEvent(0, "honda_learning", "off")))
         assertEquals("off", r.texts["honda_learning"])

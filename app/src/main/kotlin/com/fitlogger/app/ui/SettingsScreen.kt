@@ -182,7 +182,7 @@ fun SettingsScreen(
             })
         }
         Text(
-            "Records the car's Honda data blocks on every drive so they can be decoded. Standard readings update about half as often while this is on.",
+            "Records the car's Honda data blocks on every drive so they can be decoded. Standard readings update about half as often while this is on. The car's own odometer is read on every trip even when this switch is off.",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)

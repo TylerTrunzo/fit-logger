@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,7 @@ import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.obd.fuel.FillUp
 import java.util.Calendar
 import java.util.TimeZone
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,15 +53,17 @@ fun FillUpScreen(editId: Long?, onDone: () -> Unit) {
     val editing = editId != null
     BackHandler { onDone() }
 
-    var loaded by remember { mutableStateOf(!editing) }
+    // Typed values survive rotation and process death; `loaded` says the fields already hold the stored fill-up (or the
+    // owner's edits of it), so a reload never overwrites them.
+    var loaded by rememberSaveable { mutableStateOf(!editing) }
     var original by remember { mutableStateOf<FillUp?>(null) }
-    var amount by remember { mutableStateOf("") }
-    var price by remember { mutableStateOf("") }
-    var full by remember { mutableStateOf(true) }
-    var note by remember { mutableStateOf("") }
-    var tMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    var offsetMin by remember { mutableStateOf(TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000) }
-    var typedOdo by remember { mutableStateOf("") }
+    var amount by rememberSaveable { mutableStateOf("") }
+    var price by rememberSaveable { mutableStateOf("") }
+    var full by rememberSaveable { mutableStateOf(true) }
+    var note by rememberSaveable { mutableStateOf("") }
+    var tMs by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
+    var offsetMin by rememberSaveable { mutableStateOf(TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000) }
+    var typedOdo by rememberSaveable { mutableStateOf("") }
     var carReading by remember { mutableStateOf<Pair<Long, Double>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var askDelete by remember { mutableStateOf(false) }
@@ -73,6 +77,7 @@ fun FillUpScreen(editId: Long?, onDone: () -> Unit) {
                 error = "That fill-up could not be found."
             } else {
                 original = f
+                if (!loaded) {
                 amount = fmt(if (usGallons) f.litres / L_PER_GAL else f.litres)
                 price = f.totalPrice?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: ""
                 full = f.full
@@ -82,7 +87,10 @@ fun FillUpScreen(editId: Long?, onDone: () -> Unit) {
                 if (f.odometerSource == "typed") {
                     f.odometerKm?.let { km -> typedOdo = String.format(java.util.Locale.US, "%.0f", if (odoUnit == Prefs.ODOMETER_MI) km / 1.609344 else km) }
                 }
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = "Could not load the fill-up: ${e.message ?: e.javaClass.simpleName}"
         }
@@ -93,16 +101,27 @@ fun FillUpScreen(editId: Long?, onDone: () -> Unit) {
     // Cleared first so a reading found for an earlier time is never shown or saved; Save waits for the lookup.
     val timeChanged = editing && original != null && tMs != original?.tMs
     var lookingUp by remember { mutableStateOf(false) }
+    val lookupSeq = remember { IntArray(1) }
     LaunchedEffect(tMs, editing, loaded, timeChanged) {
         carReading = null
-        if (!loaded || (editing && !timeChanged)) return@LaunchedEffect
-        lookingUp = true
-        carReading = try {
-            withContext(Dispatchers.IO) { RoomTripStore.get(context).latestCarOdometer(tMs, AUTO_ODOMETER_MAX_AGE_MS) }
-        } catch (e: Exception) {
-            null
+        val mine = ++lookupSeq[0]
+        // Only the newest lookup may change the flag, so a cancelled one can never clear a newer one's wait.
+        if (!loaded || (editing && !timeChanged)) {
+            lookingUp = false
+            return@LaunchedEffect
         }
-        lookingUp = false
+        lookingUp = true
+        try {
+            carReading = try {
+                withContext(Dispatchers.IO) { RoomTripStore.get(context).latestCarOdometer(tMs, AUTO_ODOMETER_MAX_AGE_MS) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        } finally {
+            if (lookupSeq[0] == mine) lookingUp = false
+        }
     }
 
     fun pickDate() {

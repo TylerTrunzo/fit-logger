@@ -62,6 +62,14 @@ class ReadmeTest {
     }
 
     @Test
+    fun readmeOdometerRuleMentionsCarReading() {
+        val md = Readme.markdown("0.5.0", "2026-12-12T00:00:00Z", "No trips")
+        assertTrue("Entered by the owner only" !in md)
+        assertTrue("car's own odometer reading" in md)
+        assertTrue("even with Honda learning off" in md)
+    }
+
+    @Test
     fun readmeListsDecodedChannelsWithStatus() {
         val md = Readme.markdown("0.5.0", "2026-12-12T00:00:00Z", "No trips")
         for (c in com.fitlogger.obd.honda.HondaDecoder.channels) {

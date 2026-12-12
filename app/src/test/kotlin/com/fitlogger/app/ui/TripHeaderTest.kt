@@ -23,6 +23,11 @@ class TripHeaderTest {
         mapOf("trip_distance_source" to "wheels"),
     )
 
+    @Test fun cvtSummaryKeysAreLabelledUnconfirmed() {
+        assertEquals("cvt_fluid_temp_max_c (unconfirmed)", summaryKeyLabel("cvt_fluid_temp_max_c"))
+        assertEquals("cvt_ratio_min", summaryKeyLabel("cvt_ratio_min"))
+    }
+
     @Test fun fullTripRowsInOrder() {
         val rows = headerRows(full, TankResult.Closed(6.0), none, false, 2)
         assertEquals(
