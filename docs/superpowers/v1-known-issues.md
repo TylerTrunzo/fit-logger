@@ -17,9 +17,9 @@ build notes (the v1 build ledger).
 
 ## Trip summary (obd-core)
 - Two readings with the same timestamp: the summary only sees the ones already processed at that moment.
-- A clock that jumps backwards (negative time step) is not guarded in the distance and fuel totals.
+- ~~A clock that jumps backwards (negative time step) is not guarded in the distance and fuel totals.~~ Fixed in v0.5.0.
 - "Voltage before start" on a trip where the engine never started shows the last voltage seen; this is not yet documented.
-- Wording: "1 gaps > 30 s" (plural for one).
+- ~~Wording: "1 gaps > 30 s" (plural for one).~~ Fixed in v0.5.0.
 - The waiting-time voltage kept for "voltage before start" has no age limit, so it can be hours old.
 - Data-quality request counts cover only the last connection of a trip that reconnected, and are missing on interrupted trips.
 
@@ -47,10 +47,11 @@ build notes (the v1 build ledger).
 - "Delete all data" checks that logging is idle, but an auto-start in the same moment can race it.
 - Some screens catch cancellation as an error and can show a stale error message.
 - Status message colour is chosen by matching text; the delete confirmation could say more clearly what is kept.
-- The "interrupted" flag on Trips is found by text matching instead of the stored close reason.
+- ~~The "interrupted" flag on Trips is found by text matching instead of the stored close reason.~~ Fixed in v0.5.0.
 - Possible double padding at the screen edges on some phones (check on the device).
 - The Trips list is not lazy; a very long list loads all at once.
-- Live screen: buttons and odometer come before "All values"; the whole screen redraws every second; some keys (`_pct`, `_ratio`) show no unit.
+- Live screen: buttons and odometer come before "All values"; the whole screen redraws every second.
+- ~~Live screen: some keys (`_pct`, `_ratio`) show no unit.~~ Struck in v0.5.0: `_pct` is handled in Units; `cvt_ratio` is shown with 2 decimals in the Car group; the general display helper still has no `_ratio` rule (no live reading uses it today).
 - Back from Setup after "Fix" goes to Settings rather than where you came from.
 
 ## Excel and CSV export
@@ -59,7 +60,8 @@ build notes (the v1 build ledger).
 - A CSV line containing an Excel date value writes the object's text form.
 - A leading tab is not treated as a formula start in the formula-injection guard.
 - If reading data fails exactly at a sheet boundary, the export is not marked as failed.
-- Health sheet: "; codes:" can start with a separator when the scan status is missing; the start-odometer window can run past the end of a trip shorter than 5 minutes.
+- Health sheet: "; codes:" can start with a separator when the scan status is missing.
+- ~~Health sheet: the start-odometer window can run past the end of a trip shorter than 5 minutes.~~ Fixed in v0.5.0.
 - The list of non-PID channel keys is kept in two places.
 - Tapping Excel before the size estimate is ready skips the per-month offer; the partial per-month export message can be clearer.
 - Not covered by tests yet: local time in "All Readings", events between trips.
