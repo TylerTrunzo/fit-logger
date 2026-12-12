@@ -94,8 +94,7 @@ fun TripsScreen(
     var notice by remember { mutableStateOf<String?>(null) }
 
     // Old trip summaries are recalculated in the background at app start; the list reloads when that ends.
-    val refresher = remember { SummaryRefresher.get(context) }
-    val refreshProgress by refresher.progress.collectAsState()
+    val refreshProgress by SummaryRefresher.sharedProgress.collectAsState()
     val refreshing = refreshProgress != null
 
     LaunchedEffect(resumeTick, refreshing) {

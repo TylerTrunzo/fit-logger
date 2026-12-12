@@ -92,7 +92,7 @@ class FakeTripStore : TripStore, ExportSource {
     val writes = mutableListOf<String>()
 
     /** Runs after each [replaceSummary] (tests use it to cancel mid-run). */
-    var afterReplace: ((Long) -> Unit)? = null
+    @Volatile var afterReplace: ((Long) -> Unit)? = null
 
     /** Trip ids whose [replaceSummary] throws. */
     val replaceFailures = mutableMapOf<Long, RuntimeException>()

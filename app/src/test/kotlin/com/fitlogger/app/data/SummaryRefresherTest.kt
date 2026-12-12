@@ -17,7 +17,7 @@ class SummaryRefresherTest {
     private val report = DiscoveryReport(emptyMap(), emptyList(), null, false, null)
     private val store = FakeTripStore()
     private val events = mutableListOf<Pair<Long, String>>()
-    private val refresher = SummaryRefresher(store) { id, d -> events += id to d }
+    private val refresher = SummaryRefresher(store, onEvent = { id, d -> events += id to d })
 
     private fun closedTrip(startMs: Long, version: Int = TripSummarizer.VERSION, reason: String = "engine_off"): Long {
         val id = store.openTrip(startMs, 0, "UTC", report, "1.0.0")
@@ -58,8 +58,10 @@ class SummaryRefresherTest {
     @Test fun secondRunAfterInterruptionFinishesTheRest() = runBlocking {
         val a = closedTrip(0, version = 1)
         val b = closedTrip(100_000, version = 1)
-        val job = launch(kotlinx.coroutines.Dispatchers.Default) { refresher.run() }
+        lateinit var job: kotlinx.coroutines.Job
         store.afterReplace = { job.cancel() }
+        job = launch(kotlinx.coroutines.Dispatchers.Default, start = kotlinx.coroutines.CoroutineStart.LAZY) { refresher.run() }
+        job.start()
         job.join()
         assertEquals(listOf(b), store.tripsNeedingSummary(TripSummarizer.VERSION))
         store.afterReplace = null
@@ -67,6 +69,12 @@ class SummaryRefresherTest {
         assertTrue(store.tripsNeedingSummary(TripSummarizer.VERSION).isEmpty())
         assertEquals(TripSummarizer.VERSION, store.trips.getValue(a).summaryVersion)
         assertNull(refresher.progress.value)
+    }
+
+    @Test fun failureEventIsStoredOnTheTrip() {
+        val id = closedTrip(0)
+        SummaryRefresher.recordFailure(store, id, "summary_refresh_failed: boom", 5L)
+        assertEquals(listOf(TripEvent(5L, "summary_refresh_failed", "summary_refresh_failed: boom")), store.trips.getValue(id).events)
     }
 
     @Test fun openTripNotTouched() = runBlocking {
