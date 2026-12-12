@@ -198,13 +198,13 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
     }
     val imperialUnits = imperial
     // Fill-ups and typed odometer readings are blocking DB reads: load them off the main thread.
-    val tankAndOdo by produceState<Pair<TankResult, Pair<Double?, Double?>>?>(null, item.row.id) {
+    val tankAndOdo by produceState<Result<Pair<TankResult, Pair<Double?, Double?>>>?>(null, item.row.id) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 val store = RoomTripStore.get(context)
                 TankEconomy.tankFor(item.row.startMs, store.fillUps()) to
                     WorkbookSheets.odometerFor(item.row.startMs, item.row.endMs, store.odometer())
-            }.getOrNull()
+            }
         }
     }
     val tripId = item.row.id
@@ -271,10 +271,11 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
         TripHeaderCard(
             headerRows(
                 item.summary,
-                tankAndOdo?.first ?: TankResult.NoFillUps,
-                tankAndOdo?.second ?: (null to null),
+                tankAndOdo?.getOrNull()?.first ?: TankResult.NoFillUps,
+                tankAndOdo?.getOrNull()?.second ?: (null to null),
                 imperial,
                 warnings?.size,
+                loadFailed = tankAndOdo?.isFailure == true,
             ),
         )
         Text("Tags", style = MaterialTheme.typography.titleSmall)

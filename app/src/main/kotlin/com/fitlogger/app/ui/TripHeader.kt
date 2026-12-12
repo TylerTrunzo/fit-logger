@@ -18,6 +18,8 @@ import com.fitlogger.obd.record.TripSummary
  * The rows of the trip header card, in display order. A row whose data is missing is left out.
  * [typedOdo] is the owner-typed odometer (start, end) for this trip; used only when the car gave none.
  * [warningCount] is null while unknown (the row is then left out).
+ * [loadFailed] means the fill-up / typed-odometer read failed: [tank] and [typedOdo] are then not real data, and the
+ * rows that depend on them say "could not load" rather than disappearing.
  */
 fun headerRows(
     s: TripSummary?,
@@ -25,6 +27,7 @@ fun headerRows(
     typedOdo: Pair<Double?, Double?>,
     imperial: Boolean,
     warningCount: Int? = null,
+    loadFailed: Boolean = false,
 ): List<Pair<String, String>> {
     val n = s?.numbers.orEmpty()
     val rows = ArrayList<Pair<String, String>>()
@@ -34,7 +37,8 @@ fun headerRows(
         rows += "Fuel (estimate)" to Units.display("economy_est_l_per_100km", eco, imperial) + used
     }
 
-    when (tank) {
+    if (loadFailed) rows += "Tank (real)" to "could not load"
+    else when (tank) {
         is TankResult.Closed -> rows += "Tank (real)" to
             (tank.lPer100km?.let { Units.display("economy_est_l_per_100km", it, imperial) } ?: "not enough data")
         TankResult.Waiting -> rows += "Tank (real)" to "waiting for the next full fill-up"
@@ -47,7 +51,8 @@ fun headerRows(
     }
 
     odometerText(n["odometer_start_km"], n["odometer_end_km"], imperial)?.let { rows += "Odometer" to it }
-        ?: odometerText(typedOdo.first, typedOdo.second, imperial)?.let { rows += "Odometer" to "$it (typed)" }
+        ?: if (loadFailed) rows += "Odometer" to "could not load typed odometer"
+        else odometerText(typedOdo.first, typedOdo.second, imperial)?.let { rows += "Odometer" to "$it (typed)" }
 
     n["cvt_fluid_temp_start_c"]?.let { start ->
         val end = n["cvt_fluid_temp_end_c"]

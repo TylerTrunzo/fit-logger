@@ -79,4 +79,13 @@ class TripHeaderTest {
         assertTrue(m["Avg speed"]!!.startsWith("18.6 mph"))
         assertFalse(m.values.any { it.contains("km") })
     }
+
+    @Test fun loadFailureIsShownNotHidden() {
+        val s = summary(mapOf("trip_distance_km" to 5.0))
+        val m = headerRows(s, TankResult.NoFillUps, none, false, loadFailed = true).toMap()
+        assertEquals("could not load", m["Tank (real)"])
+        assertEquals("could not load typed odometer", m["Odometer"])
+        // The car's own odometer is still shown.
+        assertEquals("1000.0 km → 1010.0 km", headerRows(full, TankResult.NoFillUps, none, false, loadFailed = true).toMap()["Odometer"])
+    }
 }
