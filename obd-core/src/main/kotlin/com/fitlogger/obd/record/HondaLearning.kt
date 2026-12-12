@@ -5,9 +5,12 @@ import com.fitlogger.obd.headerName
 import com.fitlogger.obd.honda.BlockId
 import com.fitlogger.obd.honda.BlockScheduler
 import com.fitlogger.obd.honda.HondaBlocks
+import com.fitlogger.obd.honda.OdometerTimer
+import com.fitlogger.obd.honda.PriorityBlocks
 import com.fitlogger.obd.honda.learningBudgetMs
 
-// Honda learning in the trip recorder: raw Mode 22 block reads in the time the standard polling leaves.
+// Honda learning in the trip recorder: raw Mode 22 block reads in the time the standard polling leaves, and the
+// cluster's odometer.
 
 /** `poll_stat` pid of a Honda block: `0x220000 or did`. */
 internal const val BLOCK_STAT_BASE = 0x220000
@@ -31,6 +34,13 @@ internal fun learningApplies(cfg: RecorderConfig, report: DiscoveryReport): Bool
         report.ecus.any { it.responseHeader == HondaBlocks.ENGINE_RESPONSE }
 
 /**
+ * Whether this trip reads the cluster's odometer: discovery found the Honda engine ECU (29-bit CAN). Unlike
+ * [learningApplies] it holds with learning off and after the slow-timing fallback: the read is once a minute.
+ */
+internal fun odometerApplies(report: DiscoveryReport): Boolean =
+    report.ecus.any { it.responseHeader == HondaBlocks.ENGINE_RESPONSE }
+
+/**
  * Reads [id] from its module. Returns the data bytes after `62 DD DD`, or null when the module refused, stayed
  * silent, or answered something other than a positive reply echoing [id] with at least one data byte.
  */
@@ -44,45 +54,79 @@ internal suspend fun Recorder.readBlock(id: BlockId): ByteArray? {
 }
 
 /**
- * One learning turn after a standard round that took [standardMs]: reads the blocks [scheduler] picks, then addresses
- * the engine again. Before each read, with the time actually spent so far (slow replies and switches included):
- * - share: one more [BlockScheduler.EST_READ_MS] must fit the budget (90 % share when [isStopped], else 50 %);
+ * One learning turn after a standard round that took [standardMs]: reads the due [priority] blocks, then the blocks
+ * [scheduler] picks with what is left of the share, then addresses the engine again. Before each read, with the time
+ * actually spent so far (slow replies and switches included):
+ * - share (scheduler picks only): one more [BlockScheduler.EST_READ_MS] must fit the budget (90 % share when
+ *   [isStopped], else 50 %); priority reads use it up first;
  * - floor: the standard round, plus that read, plus one estimate per header switch it needs (to its module and back
  *   to the engine), must fit [BlockScheduler.FAST_TIER_TARGET_MS].
  * Switches are reserved against the floor only: against a small moving share a VSA block would never fit and starve.
  * A block that misses the floor only because of its switches is skipped (it keeps its turn); the round goes on.
  * Each answer is stored as a raw `did_xxxx` sample; every read is counted in `poll_stat`.
  */
-internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, standardMs: Long) {
+internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, priority: PriorityBlocks, standardMs: Long) {
     val start = clock()
     val budget = learningBudgetMs(standardMs, isStopped(start))
-    val est = BlockScheduler.EST_READ_MS
-    val floor = BlockScheduler.FAST_TIER_TARGET_MS
-    for (id in scheduler.next(start, budget)) {
-        val h = HondaBlocks.responseHeader(id.module)
-        val spent = clock() - start
-        if (spent + est > budget) break
-        val switches = (if (lastHeader != h) 1 else 0) + (if (h != HondaBlocks.ENGINE_RESPONSE) 1 else 0)
-        if (standardMs + spent + est * (1 + switches) > floor) {
-            // Too long only because of its header switches: skip it, a block on the current header may still fit
-            // (else a leading VSA block would stop every round once standard rounds take over 650 ms).
-            if (standardMs + spent + est <= floor) continue
-            break
-        }
-        // A failed header switch: the request is not sent, not counted, and the block keeps its turn.
-        if (!select(h)) break
-        val s = stat(h, BLOCK_STAT_BASE or id.did)
-        s.requests++
-        val data = readBlock(id)
-        val t = clock()
-        scheduler.onRead(id, t, data)
-        if (data != null) {
-            s.answered++
-            addRaw(t, headerName(h), "did_%04x".format(id.did), data)
+    var outcome = ReadOutcome.READ
+    for (id in priority.due(start)) {
+        outcome = readFitting(id, standardMs + clock() - start) { t, data -> priority.onRead(id, t, data != null) }
+        if (outcome.stops) break
+    }
+    if (!outcome.stops) {
+        val now = clock()
+        for (id in scheduler.next(now, (budget - (now - start)).coerceAtLeast(0))) {
+            val spent = clock() - start
+            if (spent + BlockScheduler.EST_READ_MS > budget) break
+            if (readFitting(id, standardMs + spent) { t, data -> scheduler.onRead(id, t, data) }.stops) break
         }
     }
     // Switch back here so the switch counts as learning time, not as the next standard round's.
     select(HondaBlocks.ENGINE_RESPONSE)
+}
+
+/**
+ * The odometer turn, after the learning turn of a round that started at [roundStart]: reads [HondaBlocks.ODOMETER]
+ * when [timer] says so and it fits the floor like a block (else it stays due for the next round), stores the answer
+ * as a raw `did_7022` sample, counts it in `poll_stat`, and addresses the engine again.
+ */
+internal suspend fun Recorder.odometerTurn(timer: OdometerTimer, roundStart: Long) {
+    if (!timer.due(clock())) return
+    readFitting(HondaBlocks.ODOMETER, clock() - roundStart) { t, data -> timer.onRead(t, data != null) }
+    select(HondaBlocks.ENGINE_RESPONSE)
+}
+
+/** What [readFitting] did; [stops]: nothing more fits this round, or a header switch failed. */
+private enum class ReadOutcome(val stops: Boolean) { READ(false), SKIPPED(false), NO_TIME(true), SWITCH_FAILED(true) }
+
+/**
+ * Reads [id] if the round so far ([usedMs]), that read and its header switches (to its module and back to the engine)
+ * fit [BlockScheduler.FAST_TIER_TARGET_MS] at [BlockScheduler.EST_READ_MS] each. SKIPPED: it misses only because of
+ * its switches, so a block on the current header may still fit. A failed header switch sends and counts nothing.
+ * After a read, [onRead] gets its time and data (null when refused or silent).
+ */
+private suspend fun Recorder.readFitting(id: BlockId, usedMs: Long, onRead: (Long, ByteArray?) -> Unit): ReadOutcome {
+    val est = BlockScheduler.EST_READ_MS
+    val floor = BlockScheduler.FAST_TIER_TARGET_MS
+    val h = HondaBlocks.responseHeader(id.module)
+    val switches = (if (lastHeader != h) 1 else 0) + (if (h != HondaBlocks.ENGINE_RESPONSE) 1 else 0)
+    if (usedMs + est * (1 + switches) > floor) {
+        // Too long only because of its header switches: skip it, a block on the current header may still fit
+        // (else a leading VSA block would stop every round once standard rounds take over 650 ms).
+        return if (usedMs + est <= floor) ReadOutcome.SKIPPED else ReadOutcome.NO_TIME
+    }
+    // A failed header switch: the request is not sent, not counted, and the block keeps its turn.
+    if (!select(h)) return ReadOutcome.SWITCH_FAILED
+    val s = stat(h, BLOCK_STAT_BASE or id.did)
+    s.requests++
+    val data = readBlock(id)
+    val t = clock()
+    onRead(t, data)
+    if (data != null) {
+        s.answered++
+        addRaw(t, headerName(h), "did_%04x".format(id.did), data)
+    }
+    return ReadOutcome.READ
 }
 
 /** Standing still: the latest speed reading is 0 and at most [STOPPED_MAX_AGE_MS] old. */
