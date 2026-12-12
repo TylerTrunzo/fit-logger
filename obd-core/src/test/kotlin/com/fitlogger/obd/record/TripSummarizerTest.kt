@@ -565,4 +565,32 @@ class TripSummarizerTest {
         val two = summarize(build { at(1.0, "rpm", 800.0); at(40.0, "rpm", 800.0); at(80.0, "rpm", 800.0) }).texts["flags"]!!
         assertTrue("2 gaps > 30 s" in two)
     }
+
+    @Test fun wheelGapInMiddleFilledFromVehicleSpeed() {
+        // wheels every 5 s over 0-30 and 50-80 (a 20 s gap), speed 70 every second throughout
+        val r = summarize(build {
+            for (t in 0..80) {
+                at(t.toDouble(), "speed", 70.0)
+                if ((t <= 30 || t >= 50) && t % 5 == 0) dec(t.toDouble(), "wheel_speed_avg", 72.0)
+            }
+        })
+        val wheels = 72.0 * 60 / 3600
+        val fill = 70.0 * 20 / 3600
+        assertEquals(wheels + fill, r.numbers["wheel_distance_km"]!!, 1e-9)
+        assertEquals(wheels / (wheels + fill) * 100, r.numbers["wheel_distance_coverage_pct"]!!, 1e-9)
+    }
+
+    @Test fun wheelsStopEarlyFillStaysExactAndPendingBounded() {
+        // Pending fill is only queued within 10 s of the last wheel sample, so it cannot grow over the 1 h of speed samples.
+        val r = summarize(build {
+            for (t in 0..3600) {
+                at(t.toDouble(), "speed", 70.0)
+                if (t <= 60 && t % 5 == 0) dec(t.toDouble(), "wheel_speed_avg", 72.0)
+            }
+        }, endSec = 3600.0)
+        val wheels = 72.0 * 60 / 3600
+        val fill = 70.0 * 3540 / 3600
+        assertEquals(wheels + fill, r.numbers["wheel_distance_km"]!!, 1e-9)
+        assertEquals(wheels / (wheels + fill) * 100, r.numbers["wheel_distance_coverage_pct"]!!, 1e-9)
+    }
 }

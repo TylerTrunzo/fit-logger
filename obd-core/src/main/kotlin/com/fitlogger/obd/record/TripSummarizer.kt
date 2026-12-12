@@ -386,7 +386,8 @@ object TripSummarizer {
             when {
                 wp == null -> fillKm += km
                 wheelIntervals.any { mid2 >= 2 * it[0] && mid2 <= 2 * it[1] } -> Unit
-                mid2 >= 2 * wp -> pendingFill.addLast(Pending(mid2, km))
+                // only a wheel interval ending within WHEEL_GAP_MS of the last wheel sample can still cover it
+                mid2 >= 2 * wp && mid2 - 2 * wp <= 2 * WHEEL_GAP_MS -> pendingFill.addLast(Pending(mid2, km))
                 else -> fillKm += km
             }
         }
