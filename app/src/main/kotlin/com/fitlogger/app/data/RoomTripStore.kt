@@ -202,12 +202,21 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
     private fun entityOf(f: FillUp) =
         FuelUpEntity(f.id, f.tMs, f.utcOffsetMin, f.litres, f.totalPrice, f.full, f.odometerKm, f.odometerSource, f.note)
 
-    /** The newest stored dashboard odometer sample at or before [atOrBeforeMs] and not older than [maxAgeMs]: time and km. */
+    /**
+     * The newest stored dashboard odometer sample at or before [atOrBeforeMs] and not older than [maxAgeMs]: time and km.
+     * Only trips whose time span overlaps the window are searched, so the (tripId, tMs) index is used.
+     */
     fun latestCarOdometer(atOrBeforeMs: Long, maxAgeMs: Long): Pair<Long, Double>? {
         val raw = db.samples().latestRaw("18DAF160", "did_7022", atOrBeforeMs, atOrBeforeMs - maxAgeMs) ?: return null
-        val hex = raw.raw ?: return null
-        val s = com.fitlogger.obd.record.Sample(raw.tMs, "18DAF160", "did_7022", null, hex)
-        val km = HondaDecoder.decode(s).firstOrNull { it.key == "odometer_car" }?.value ?: return null
+        val km = carOdometerKm(raw.raw ?: return null) ?: return null
         return raw.tMs to km
     }
+}
+
+/** Kilometres from a stored `did_7022` hex payload; null when the hex is malformed or too short. */
+internal fun carOdometerKm(raw: String): Double? {
+    if (raw.length % 2 != 0) return null
+    val bytes = ByteArray(raw.length / 2)
+    for (i in bytes.indices) bytes[i] = (raw.substring(2 * i, 2 * i + 2).toIntOrNull(16) ?: return null).toByte()
+    return HondaDecoder.decode("60", 0x7022, bytes).firstOrNull { it.first == "odometer_car" }?.second
 }

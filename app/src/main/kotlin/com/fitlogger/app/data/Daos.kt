@@ -120,9 +120,10 @@ interface SampleDao {
     )
     fun page(tripId: Long, afterT: Long, afterId: Long, limit: Int): List<SampleEntity>
 
-    /** The newest raw sample of ([source], [key]) with a hex payload in [[minMs], [maxMs]], across all trips. */
+    /** The newest raw sample of ([source], [key]) with a hex payload in [[minMs], [maxMs]]; only trips overlapping that window are searched (index use). */
     @Query(
-        "SELECT * FROM sample WHERE raw IS NOT NULL AND tMs <= :maxMs AND tMs >= :minMs AND channelId IN " +
+        "SELECT * FROM sample WHERE raw IS NOT NULL AND tMs <= :maxMs AND tMs >= :minMs AND tripId IN " +
+            "(SELECT id FROM trip WHERE startMs <= :maxMs AND (endMs IS NULL OR endMs >= :minMs)) AND channelId IN " +
             "(SELECT id FROM channel WHERE source = :source AND `key` = :key) ORDER BY tMs DESC, id DESC LIMIT 1",
     )
     fun latestRaw(source: String, key: String, maxMs: Long, minMs: Long): SampleEntity?

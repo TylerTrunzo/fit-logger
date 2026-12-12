@@ -81,6 +81,8 @@ private val noteSaves = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedP
 fun TripsScreen(
     resumeTick: Int,
     onExport: () -> Unit,
+    onLogFillUp: () -> Unit,
+    onOpenFillUps: () -> Unit,
     onRestore: () -> Unit,
     /** A trip whose detail to open as soon as the list has loaded (from the after-trip notification), or null. */
     openTripId: Long? = null,
@@ -136,6 +138,8 @@ fun TripsScreen(
     ) {
         Text("Trips", style = MaterialTheme.typography.headlineMedium)
         Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export") }
+        Button(onClick = onLogFillUp, modifier = Modifier.fillMaxWidth()) { Text("Log fill-up") }
+        Button(onClick = onOpenFillUps, modifier = Modifier.fillMaxWidth()) { Text("Fill-ups") }
         refreshProgress?.let { (done, total) -> Text("Updating trip summaries… $done of $total") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
