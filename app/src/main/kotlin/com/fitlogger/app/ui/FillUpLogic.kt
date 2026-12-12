@@ -32,3 +32,15 @@ fun odometerLine(reading: Pair<Long, Double>?, nowMs: Long): String? {
     val ago = if (mins < 1) "just now" else "$mins min ago"
     return String.format(Locale.US, "%,d km, read %s from the car", Math.round(km), ago)
 }
+
+/**
+ * Which odometer a fill-up is saved with: the stored car reading of an edit whose time did not change
+ * ([keepStoredCarKm]), else a car reading found for the fill-up's time, else a typed value, else none.
+ * Returns kilometres and the source ("car", "typed" or "none").
+ */
+fun chooseOdometer(keepStoredCarKm: Double?, car: Pair<Long, Double>?, typedKm: Double?): Pair<Double?, String> = when {
+    keepStoredCarKm != null -> keepStoredCarKm to "car"
+    car != null -> car.second to "car"
+    typedKm != null -> typedKm to "typed"
+    else -> null to "none"
+}

@@ -89,14 +89,20 @@ fun FillUpScreen(editId: Long?, onDone: () -> Unit) {
         loaded = true
     }
 
-    // New fill-up: pick up the dashboard odometer for the chosen time, if the car gave one recently enough.
-    LaunchedEffect(tMs, editing) {
-        if (editing) return@LaunchedEffect
+    // Look up the dashboard odometer for the chosen time (new fill-up, or an edit whose time was changed).
+    // Cleared first so a reading found for an earlier time is never shown or saved; Save waits for the lookup.
+    val timeChanged = editing && original != null && tMs != original?.tMs
+    var lookingUp by remember { mutableStateOf(false) }
+    LaunchedEffect(tMs, editing, loaded, timeChanged) {
+        carReading = null
+        if (!loaded || (editing && !timeChanged)) return@LaunchedEffect
+        lookingUp = true
         carReading = try {
             withContext(Dispatchers.IO) { RoomTripStore.get(context).latestCarOdometer(tMs, AUTO_ODOMETER_MAX_AGE_MS) }
         } catch (e: Exception) {
             null
         }
+        lookingUp = false
     }
 
     fun pickDate() {
@@ -129,23 +135,13 @@ fun FillUpScreen(editId: Long?, onDone: () -> Unit) {
             error = "The price is not a number. Leave it blank if you do not want to record it."
             return
         }
-        var odoKm: Double? = null
-        var source = "none"
-        val car = if (editing) null else carReading
-        if (editing && original?.odometerSource == "car") {
-            odoKm = original?.odometerKm
-            source = "car"
-        } else if (car != null) {
-            odoKm = car.second
-            source = "car"
-        } else if (typedOdo.isNotBlank()) {
-            odoKm = odometerKm(typedOdo, odoUnit)
-            if (odoKm == null) {
-                error = "The odometer reading is not a number I can use. Leave it blank to skip it."
-                return
-            }
-            source = "typed"
+        val keepStored = if (editing && !timeChanged && original?.odometerSource == "car") original?.odometerKm else null
+        val typedKm = if (keepStored == null && carReading == null && typedOdo.isNotBlank()) odometerKm(typedOdo, odoUnit) else null
+        if (keepStored == null && carReading == null && typedOdo.isNotBlank() && typedKm == null) {
+            error = "The odometer reading is not a number I can use. Leave it blank to skip it."
+            return
         }
+        val (odoKm, source) = chooseOdometer(keepStored, carReading, typedKm)
         val fill = FillUp(
             id = editId ?: 0L,
             tMs = tMs,
@@ -209,7 +205,7 @@ fun FillUpScreen(editId: Long?, onDone: () -> Unit) {
                 OutlinedButton(onClick = { pickTime() }) { Text("Change time") }
             }
             Text("Odometer", style = MaterialTheme.typography.titleMedium)
-            val shownCar = if (editing) {
+            val shownCar = if (editing && !timeChanged) {
                 original?.takeIf { it.odometerSource == "car" }?.odometerKm?.let { "${odometerText(it, odoUnit)}, read from the car" }
             } else {
                 odometerLine(carReading, System.currentTimeMillis().coerceAtLeast(tMs))
@@ -234,7 +230,7 @@ fun FillUpScreen(editId: Long?, onDone: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Button(onClick = { save() }, enabled = !busy && (!editing || original != null), modifier = Modifier.fillMaxWidth()) { Text("Save") }
+            Button(onClick = { save() }, enabled = !busy && !lookingUp && (!editing || original != null), modifier = Modifier.fillMaxWidth()) { Text("Save") }
             if (editing) {
                 OutlinedButton(onClick = { askDelete = true }, enabled = !busy && original != null, modifier = Modifier.fillMaxWidth()) { Text("Delete") }
             }

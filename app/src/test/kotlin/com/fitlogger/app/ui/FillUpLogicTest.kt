@@ -37,3 +37,17 @@ class FillUpLogicTest {
         assertEquals("139,427 km, read just now from the car", odometerLine(now - 20_000L to 139427.2, now))
     }
 }
+
+class ChooseOdometerTest {
+    @Test
+    fun unchangedEditKeepsStoredCarValue() {
+        assertEquals(100.0 to "car", chooseOdometer(100.0, 200L to 150.0, 90.0))
+    }
+
+    @Test
+    fun changedTimeUsesNewCarReadingElseTypedElseNone() {
+        assertEquals(150.0 to "car", chooseOdometer(null, 200L to 150.0, 90.0))
+        assertEquals(90.0 to "typed", chooseOdometer(null, null, 90.0))
+        assertEquals(null to "none", chooseOdometer(null, null, null))
+    }
+}
