@@ -301,4 +301,47 @@ class AutoStartPolicyTest {
         assertFalse(policy.state.scanning)
         assertEquals(null, policy.state.periodicNotBeforeMs)
     }
+
+    @Test
+    fun linkLostProbesAgainWithoutQuietHour() {
+        policy.on(Trigger.InVehicleEnter)
+        policy.on(Trigger.AdapterConnected)
+        val step = policy.state.backoffStep
+        assertEquals(
+            Decision.Probe(minutes(15), 20_000),
+            policy.on(Trigger.RecorderIdle(connected = true, hadTrip = true, linkLost = true)),
+        )
+        assertTrue(policy.state.probing)
+        assertFalse(policy.state.connected)
+        assertEquals(step, policy.state.backoffStep)
+        assertEquals(null, policy.state.periodicNotBeforeMs)
+        // Once that probe has ended, a periodic attempt is not held back by a quiet hour.
+        now += minutes(20)
+        policy.on(Trigger.RecorderIdle(connected = false, hadTrip = false))
+        assertEquals(Decision.SingleAttempt, policy.on(Trigger.Periodic))
+    }
+
+    @Test
+    fun linkLostIgnoredWhilePausedOrScanning() {
+        policy.on(Trigger.Pause)
+        assertEquals(
+            Decision.Ignore,
+            policy.on(Trigger.RecorderIdle(connected = true, hadTrip = true, linkLost = true)),
+        )
+        assertFalse(policy.state.probing)
+        policy.on(Trigger.Resume)
+        policy.on(Trigger.ScanStarted)
+        assertEquals(
+            Decision.Ignore,
+            policy.on(Trigger.RecorderIdle(connected = true, hadTrip = true, linkLost = true)),
+        )
+        assertFalse(policy.state.probing)
+    }
+
+    @Test
+    fun idleAfterTripWithoutLinkLossKeepsQuietHour() {
+        assertEquals(Decision.Ignore, policy.on(Trigger.RecorderIdle(connected = true, hadTrip = true)))
+        assertEquals(now + minutes(60), policy.state.periodicNotBeforeMs)
+        assertFalse(policy.state.probing)
+    }
 }

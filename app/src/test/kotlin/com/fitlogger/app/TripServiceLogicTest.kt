@@ -123,6 +123,10 @@ class TripServiceLogicTest {
     @Test
     fun otherTexts() {
         assertEquals("Looking for adapter", notificationContent(ServiceState(probing = true), 0).text)
+        assertEquals(
+            "Adapter lost – looking again",
+            notificationContent(ServiceState(probing = true, lastError = ADAPTER_LOST_NOTE), 0).text,
+        )
         assertEquals("Waiting for engine", notificationContent(ServiceState(recorder = RecorderStatus.Waiting(0)), 0).text)
         assertTrue(notificationContent(ServiceState(recorder = RecorderStatus.Connecting), 0).connected)
         val paused = notificationContent(ServiceState(paused = true, recorder = RecorderStatus.Ended("paused")), 0)

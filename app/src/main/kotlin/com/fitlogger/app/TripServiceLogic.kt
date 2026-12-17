@@ -4,6 +4,12 @@ import com.fitlogger.app.ui.Units
 import com.fitlogger.obd.record.RecorderStatus
 import java.util.Locale
 
+/** [ServiceState.lastError] while the search that follows a lost link runs; cleared when the adapter connects. */
+internal const val ADAPTER_LOST_NOTE = "adapter lost – looking again"
+
+/** How soon after a lost link the follow-up search has to start for [ADAPTER_LOST_NOTE] to apply. */
+internal const val ADAPTER_LOST_NOTE_MS = 30_000L
+
 /**
  * What [TripService] is doing. [recorder] is the latest recorder status of the current (or last) connection;
  * [probing] is true while looking for the adapter (including the 30 s reconnect window after a link loss);
@@ -109,7 +115,11 @@ internal fun notificationContent(state: ServiceState, nowMs: Long): Notification
         }
         is RecorderStatus.Waiting, RecorderStatus.Connecting -> NotificationContent("Waiting for engine", connected = true)
         else -> when {
-            state.probing -> NotificationContent("Looking for adapter", connected = false, searching = true)
+            state.probing -> NotificationContent(
+                if (state.lastError == ADAPTER_LOST_NOTE) "Adapter lost – looking again" else "Looking for adapter",
+                connected = false,
+                searching = true,
+            )
             state.paused -> NotificationContent("Paused", connected = false)
             else -> NotificationContent("Looking for adapter", connected = false)
         }

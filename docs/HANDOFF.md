@@ -5,6 +5,7 @@ GitHub billing is still unfixed; CI and releases run because the repository is p
 
 ## Dashboard (v0.5.1)
 First tab: status bar, this trip's fuel estimate, tank / distance / time, coolant / battery / CVT. Code: `ui/DashboardScreen.kt` (screen) and `ui/DashboardLogic.kt` (status rules, texts, staleness). Live totals come from `TripSummarizer.Live` through `LiveTotalsKeeper`, so they use the same arithmetic as the trip card. Owner steps: `docs/superpowers/v0.5.1-owner-checklist.md`.
+After a lost link (reconnect window passed, trip closed as `link_lost`) the policy gets `RecorderIdle(linkLost = true)` and asks for a normal 15 min probe; the Live screen and notification say `adapter lost – looking again` until it connects.
 
 ## What this is
 An Android app (Kotlin) for the owner's **2019 Honda Fit** that logs as much real OBD-II data as

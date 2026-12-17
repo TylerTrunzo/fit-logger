@@ -90,7 +90,12 @@ private fun registerActivityTransitions(ctx: Context) {
 /** Runs [t] through the policy and carries out the decision. Blocking (prefs, maybe a DB write): not on the main thread. */
 internal fun handleTrigger(context: Context, t: Trigger) {
     val ctx = context.applicationContext
-    when (val d = AutoStartState.apply(ctx, t)) {
+    executeDecision(ctx, AutoStartState.apply(ctx, t))
+}
+
+/** Carries out what the policy decided: starts or stops the probe in TripService. */
+internal fun executeDecision(ctx: Context, decision: Decision) {
+    when (val d = decision) {
         is Decision.Probe -> startProbe(ctx, d.windowMs, d.intervalMs)
         Decision.SingleAttempt -> startProbe(ctx, 0, AutoStartPolicy.PROBE_INTERVAL_MS)
         Decision.StopProbe -> stopProbe(ctx)

@@ -94,6 +94,8 @@ class TripService : Service() {
         @Volatile var connected = false
         /** Some connection of the session recorded a trip (a post-trip watch counts). */
         @Volatile var hadTrip = false
+        /** The link dropped mid-trip and the reconnect window passed: the trip was closed as lost. */
+        @Volatile var linkLost = false
         /** A trip is open in the database (set when it starts, cleared when it ends; a link loss leaves it open). */
         @Volatile var tripOpen = false
         /** Writes a `learning_marker` on the open trip (false when none is open); set while the session's sink lives. */
@@ -110,6 +112,8 @@ class TripService : Service() {
     private var session: Session? = null
     private var lastStartId = 0
     private var destroyed = false
+    /** Elapsed-realtime ms when a session ended with a lost link, for the follow-up search's note; main thread only. */
+    private var adapterLostAtMs: Long? = null
     /** Foreground service type mask in effect, or null while not in the foreground. */
     private var foregroundMask: Int? = null
 
@@ -208,7 +212,11 @@ class TripService : Service() {
         val run = currentRun.incrementAndGet()
         val s = Session(run, ProbeWindow(now, windowMs, intervalMs))
         session = s
-        _status.update { it.copy(recorder = null, probing = true, lastError = null, attempt = 0, attemptError = null) }
+        // The follow-up search right after a lost link says so (until it connects); any other start clears it.
+        val lostAt = adapterLostAtMs
+        adapterLostAtMs = null
+        val lostNote = if (lostAt != null && now - lostAt <= ADAPTER_LOST_NOTE_MS) ADAPTER_LOST_NOTE else null
+        _status.update { it.copy(recorder = null, probing = true, lastError = lostNote, attempt = 0, attemptError = null) }
         notifyState()
         val previous = lastJob
         s.job = scope.launch { runSession(s, previous) }
@@ -279,15 +287,17 @@ class TripService : Service() {
     private fun onSessionFinished(s: Session) {
         if (destroyed || session !== s) return // superseded by a newer START, or the instance is gone
         session = null
-        reportIdle(s)
+        if (s.linkLost) adapterLostAtMs = SystemClock.elapsedRealtime()
+        // Before stopSelf: the follow-up search (after a lost link) is a start queued behind lastStartId, so it keeps the service.
+        reportIdle(s, s.linkLost)
         if (s.endReason == PAUSED) showFinalNotification("Paused") else removeNotification()
         // Only stops when no command arrived after the last one handled; a queued START keeps the service.
         stopSelf(lastStartId)
     }
 
     /** Tells the policy how the session went, then re-arms the charging start if the phone is not charging. */
-    private fun reportIdle(s: Session) {
-        runCatching { AutoStartState.onIdle(applicationContext, s.connected, s.hadTrip) }
+    private fun reportIdle(s: Session, linkLost: Boolean = false) {
+        runCatching { AutoStartState.onIdle(applicationContext, s.connected, s.hadTrip, linkLost) }
         runCatching { noteNotChargingIfUnplugged(applicationContext) }
     }
 
@@ -343,6 +353,7 @@ class TripService : Service() {
                 transport = t
                 s.phase = Phase.CONNECTED
                 s.connected = true
+                publish(s.run) { if (it.lastError == ADAPTER_LOST_NOTE) it.copy(lastError = null) else it }
                 runCatching { AutoStartState.onConnected(applicationContext) }
                 wall = newWallClock()
                 acquireWakeLock() // renews the timeout for each connection
@@ -360,6 +371,7 @@ class TripService : Service() {
                 t = reconnect(s, device) ?: run {
                     val endMs = tripId?.let { store.lastSampleMs(it) } ?: lossMs
                     sink.tripEnded(endMs, LINK_LOST, carriedStats)
+                    s.linkLost = true
                     null
                 } ?: break
             }
