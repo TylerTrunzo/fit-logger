@@ -1,6 +1,6 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-12: **v0.5.0 is built and waiting in PR #9** (branch `claude/exciting-shannon-9pwb56`, `VERSION` 0.5.0).
+Last updated 2026-12-17: **v0.5.0 is released** (PR #9 merged into `main`, `VERSION` 0.5.0). The repository is public.
 It is not merged or released yet: CI and the release workflow cannot run because GitHub reports the owner's account
 payments failed / spending limit. v0.4.1 is the latest release and is on the owner's phone. See "Next".
 
@@ -78,9 +78,10 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   master-spreadsheet integration.
 
 ## Next
-1. **Owner fixes GitHub billing → CI runs → merge PR #9 → release v0.5.0 runs.** GitHub Settings → Billing and plans
-   (the account's payments failed / spending limit). Then the PR's checks run, the assistant merges and watches the
-   release (owner's standing instruction: they do no GitHub steps).
+1. Done 2026-12-17: **v0.5.0 released** (PR #9 merged). GitHub billing was not fixed; the owner made the repository
+   **public** instead (Actions are free on public repos), and CI and the release ran. Nothing personal is in the repo
+   (exports and the workbook were never committed); the signing keystore is in the repo but protected by its secret
+   password. The repository is public now: never commit personal details (location, travel plans, VIN, exports).
 2. Owner checks from `docs/superpowers/v0.5.0-owner-checklist.md`: confirm the CVT temperature against a known reference
    so it can lose "unconfirmed"; compare the car odometer on the trip with the dashboard.
 3. Done 2026-11-25: the owner's exports (trips 1–18, events, scan) were analysed in a cloud session (data not kept).
