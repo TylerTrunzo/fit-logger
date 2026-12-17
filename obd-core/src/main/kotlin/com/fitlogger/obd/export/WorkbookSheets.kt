@@ -1,5 +1,6 @@
 package com.fitlogger.obd.export
 
+import com.fitlogger.obd.fuel.FillUp
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.record.TripSummary
@@ -30,7 +31,8 @@ private fun localTime(ms: Long, offsetMin: Int, pattern: String): String =
 fun driveId(startMs: Long, utcOffsetMin: Int): String = localTime(startMs, utcOffsetMin, "yyyy-MM-dd HH-mm-ss")
 
 object WorkbookSheets {
-    private const val DISTANCE_METHOD = "Speed integration (PID 0D), gaps > 5 s excluded"
+    private const val METHOD_SPEED = "Speed integration (PID 0D), gaps > 5 s excluded"
+    private const val METHOD_WHEELS = "Wheel speeds (VSA 4004), PID 0D speed in gaps"
     private const val MIN_MS = 60_000L
 
     val healthHeader: List<String> = listOf(
@@ -55,17 +57,18 @@ object WorkbookSheets {
         }
         return listOf(
             driveId(meta.startMs, meta.utcOffsetMin), ExcelDate(meta.startMs, meta.utcOffsetMin),
-            meta.startOdometerKm, meta.endOdometerKm, num("duration_s")?.let { it / 60.0 }, num("distance_km"),
+            num("odometer_start_km") ?: meta.startOdometerKm, num("odometer_end_km") ?: meta.endOdometerKm,
+            num("duration_s")?.let { it / 60.0 }, num("trip_distance_km") ?: num("distance_km"),
             num("coolant_min_c"), num("coolant_avg_c"), num("coolant_max_c"),
-            null, null, null,
+            num("cvt_fluid_temp_min_c"), num("cvt_fluid_temp_avg_c"), num("cvt_fluid_temp_max_c"),
             num("rpm_min"), num("rpm_avg"), num("rpm_max"),
             num("speed_min_kmh"), num("speed_avg_kmh"), num("speed_max_kmh"),
             num("adapter_voltage_min"), num("adapter_voltage_avg"), num("adapter_voltage_max"),
             num("running_voltage_min"), num("running_samples_below_11v"),
             num("warm_stft_min"), num("warm_stft_avg"), num("warm_stft_max"),
             num("warm_ltft_min"), num("warm_ltft_avg"), num("warm_ltft_max"),
-            null, null, null, null,
-            DISTANCE_METHOD, null, flagsWithWarnings(s.texts["flags"], c.warnings), meta.sourceFile, dtcStatus(),
+            num("tc_slip_steady_min_rpm"), num("tc_slip_steady_avg_rpm"), num("tc_slip_steady_max_rpm"), num("tc_slip_steady_count"),
+            if (s.texts["trip_distance_source"] == "wheels") METHOD_WHEELS else METHOD_SPEED, null, flagsWithWarnings(s.texts["flags"], c.warnings), meta.sourceFile, dtcStatus(),
             num("maf_min_gs"), num("maf_avg_gs"), num("maf_max_gs"),
             num("map_min_kpa"), num("map_avg_kpa"), num("map_max_kpa"),
             num("load_min"), num("load_avg"), num("load_max"),
@@ -184,24 +187,36 @@ object WorkbookSheets {
         }
     }
 
-    /** CVT and torque-converter columns stay blank until Phase 2. */
+    /** CVT and torque-converter columns are blank for trips without Honda data. */
     fun driveContextRow(meta: TripMeta, s: TripSummary, c: TripContext, appVersion: String): List<Any?> {
         fun num(k: String): Double? = s.numbers[k]
-        val notes = listOfNotNull(c.tags.joinToString(";").ifEmpty { null }, c.note, "Fit Logger $appVersion, trip ${meta.tripId}")
+        val notes = listOfNotNull(
+            c.tags.joinToString(";").ifEmpty { null }, c.note,
+            if (num("cvt_fluid_temp_end_c") != null || num("cvt_fluid_temp_max_c") != null) "CVT temperature unconfirmed" else null,
+            "Fit Logger $appVersion, trip ${meta.tripId}",
+        )
         return listOf(
-            driveId(meta.startMs, meta.utcOffsetMin), driveProfile(s), num("coolant_end_c"), null,
+            driveId(meta.startMs, meta.utcOffsetMin), driveProfile(s), num("coolant_end_c"), num("cvt_fluid_temp_end_c"),
             num("module_voltage_min"), num("module_voltage_avg"), num("module_voltage_max"),
-            null, null, null, num("fuel_used_est_l")?.let { it / LITRES_PER_US_GALLON }, notes.joinToString("; "),
+            num("tc_slip_moving_median_rpm"), num("tc_slip_moving_count"), num("tc_slip_moving_le50_count"), num("fuel_used_est_l")?.let { it / LITRES_PER_US_GALLON }, notes.joinToString("; "),
         )
     }
 
     /**
-     * Start = latest reading within 15 min before the trip start (or during its first 5 min); end = earliest reading
+     * Start = latest reading within 15 min before the trip start (or during its first 5 min, never past the trip end); end = earliest reading
      * within 15 min after the trip end. Never extrapolated.
      */
     fun odometerFor(tripStartMs: Long, tripEndMs: Long, readings: List<OdometerReading>): Pair<Double?, Double?> {
-        val start = readings.filter { it.tMs in (tripStartMs - 15 * MIN_MS)..(tripStartMs + 5 * MIN_MS) }.maxByOrNull { it.tMs }
+        val start = readings.filter { it.tMs in (tripStartMs - 15 * MIN_MS)..(minOf(tripStartMs + 5 * MIN_MS, tripEndMs)) }.maxByOrNull { it.tMs }
         val end = readings.filter { it.tMs in tripEndMs..(tripEndMs + 15 * MIN_MS) }.minByOrNull { it.tMs }
         return start?.km to end?.km
     }
+
+    val fuelUpsHeader: List<String> = listOf(
+        "time_local", "litres", "total_price", "full", "odometer_km", "odometer_source", "economy_l_per_100km", "note",
+    )
+
+    /** One Fuel-ups row; [local] is the fill-up's local time in the caller's format. [economy] is null when it cannot be worked out. */
+    fun fuelUpRow(f: FillUp, economy: Double?, local: Any): List<Any?> =
+        listOf(local, f.litres, f.totalPrice, f.full, f.odometerKm, f.odometerSource, economy, f.note)
 }

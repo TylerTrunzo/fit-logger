@@ -13,6 +13,9 @@ import com.fitlogger.obd.headerName
 import com.fitlogger.obd.honda.BlockId
 import com.fitlogger.obd.honda.BlockScheduler
 import com.fitlogger.obd.honda.HondaBlocks
+import com.fitlogger.obd.honda.HondaDecoder
+import com.fitlogger.obd.honda.OdometerTimer
+import com.fitlogger.obd.honda.PriorityBlocks
 import com.fitlogger.obd.parseCanLines
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.pids.learnLength
@@ -46,9 +49,12 @@ object TripRecorder {
         config: RecorderConfig = RecorderConfig(),
         blockStore: BlockClassStore? = null,
     ): Flow<RecorderStatus> =
-        run(transport, sink, transcript, clock, previousDistanceSinceClearKm, config, blockStore, HondaBlocks.data, HondaBlocks.identification)
+        run(
+            transport, sink, transcript, clock, previousDistanceSinceClearKm, config, blockStore,
+            HondaBlocks.data, HondaBlocks.identification, HondaBlocks.priority,
+        )
 
-    /** [blocks] and [identification] replace the Honda catalog in tests; production always reads [HondaBlocks]. */
+    /** [blocks], [identification] and [priority] replace the Honda catalog in tests; production always reads [HondaBlocks]. */
     internal fun run(
         transport: Transport,
         sink: RecordSink,
@@ -59,8 +65,9 @@ object TripRecorder {
         blockStore: BlockClassStore?,
         blocks: List<BlockId>,
         identification: List<BlockId>,
+        priority: List<BlockId>,
     ): Flow<RecorderStatus> = flow {
-        val r = Recorder(transport, sink, transcript, clock, previousDistanceSinceClearKm, config, blockStore, blocks, identification)
+        val r = Recorder(transport, sink, transcript, clock, previousDistanceSinceClearKm, config, blockStore, blocks, identification, priority)
         // `catch` sees upstream exceptions only, so an IOException thrown by the collector is never swallowed.
         emitAll(
             flow { r.run(this) }.catch { e ->
@@ -94,6 +101,7 @@ internal class Recorder(
     private val blockStore: BlockClassStore?,
     private val blocks: List<BlockId>,
     private val identification: List<BlockId>,
+    private val priority: List<BlockId>,
 ) {
     private val start = clock()
     private val gate = GatedTranscript(transcript)
@@ -120,6 +128,10 @@ internal class Recorder(
     internal val latest = HashMap<String, Pair<Double, Long>>()
     /** The Honda learning scheduler of the current trip; null when learning is off (or before the first trip). */
     private var learner: BlockScheduler? = null
+    /** The current trip's priority blocks; set together with [learner]. */
+    private var priorityReads: PriorityBlocks? = null
+    /** The current trip's odometer schedule; null when discovery did not find the Honda engine ECU. */
+    private var odometer: OdometerTimer? = null
     private var valuesSinceEmit = 0
     private var lastAnswerAt = 0L
     private var rpmOffSince: Long? = null
@@ -293,9 +305,11 @@ internal class Recorder(
         } else {
             event("reconnect", "continuing trip started at $open")
         }
-        learner = if (learn) BlockScheduler(blocks, blockStore?.load().orEmpty()) else null
+        learner = if (learn) BlockScheduler(blocks, blockStore?.load().orEmpty(), priority) else null
+        priorityReads = if (learn) PriorityBlocks(priority) else null
+        odometer = if (odometerApplies(report)) OdometerTimer() else null
         val reason = try {
-            if (learn) session.command(BLOCK_REPLY_TIMEOUT)
+            if (learn || odometer != null) session.command(BLOCK_REPLY_TIMEOUT)
             val dtcs = if (open == null) onceReads(report) else emptyList()
             if (open == null && learn) hondaIdReads(identification)
             pollUntilEnd(out, report, startedMs, dtcs)
@@ -368,7 +382,10 @@ internal class Recorder(
                 delay(ERROR_BACKOFF_MS)
             } else if (rpmOffSince == null) {
                 // Blocks only while the engine runs (RPM above 0 this round), in the time the standard round leaves.
-                learner?.let { learnRound(it, now - roundStart) }
+                val l = learner
+                val p = priorityReads
+                if (l != null && p != null) learnRound(l, p, now - roundStart)
+                odometer?.let { odometerTurn(it, roundStart) }
                 flushIfDue()
             }
         }
@@ -461,8 +478,11 @@ internal class Recorder(
         def.channels.zip(values).forEach { (ch, v) -> if (v != null) addValue(t, source, ch.key, v) }
     }
 
+    /** Stores a raw sample; a Honda block's decoded readings also go into [latest] for the live screen, never stored. */
     internal fun addRaw(t: Long, source: String, key: String, bytes: ByteArray) {
-        buffer += Sample(t, source, key, null, hex(bytes))
+        val s = Sample(t, source, key, null, hex(bytes))
+        buffer += s
+        for (d in HondaDecoder.decode(s)) d.value?.let { latest[d.key] = it to t }
     }
 
     private fun addValue(t: Long, source: String, key: String, v: Double) {

@@ -42,4 +42,18 @@ class HondaBlocksTest {
         assertEquals("222610", HondaBlocks.command(BlockId("0E", 0x2610)))
         assertEquals("2200AB", HondaBlocks.command(BlockId("28", 0x00AB)))
     }
+
+    @Test
+    fun clusterAndOdometer() {
+        assertEquals(0x18DAF160, HondaBlocks.responseHeader("60"))
+        assertEquals(BlockId("60", 0x7022), HondaBlocks.ODOMETER)
+        assertTrue(HondaBlocks.ODOMETER !in HondaBlocks.data)
+    }
+
+    @Test
+    fun neverChangedAndPriorityAreCatalogBlocks() {
+        assertEquals(43, HondaBlocks.neverChanged.size)
+        assertTrue(HondaBlocks.neverChanged.all { it in HondaBlocks.data })
+        assertTrue(HondaBlocks.priority.all { it in HondaBlocks.data })
+    }
 }

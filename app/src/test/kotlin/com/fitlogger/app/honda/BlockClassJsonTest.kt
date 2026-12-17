@@ -35,4 +35,13 @@ class BlockClassJsonTest {
             decodeClasses("""{"0E:2610":"STEADY","0E:9999":"MOVING","0E:2682":"MOVING","77:2610":"MOVING"}"""),
         )
     }
+
+    @Test
+    fun rareRoundTripsAndUnknownClassNamesDropped() {
+        val m = mapOf(rpm to BlockClass.RARE, vsa to BlockClass.MOVING)
+        assertEquals("""{"0E:2610":"RARE","28:4000":"MOVING"}""", encodeClasses(m))
+        assertEquals(m, decodeClasses(encodeClasses(m)))
+        // A class name from another version is dropped, the rest kept.
+        assertEquals(mapOf(vsa to BlockClass.RARE), decodeClasses("""{"0E:2610":"SELDOM","28:4000":"RARE"}"""))
+    }
 }

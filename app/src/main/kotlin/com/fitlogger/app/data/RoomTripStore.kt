@@ -7,6 +7,9 @@ import com.fitlogger.app.ui.normalizeNote
 import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.OdometerReading
+import com.fitlogger.obd.fuel.FillUp
+import com.fitlogger.obd.honda.HondaDecoder
+import com.fitlogger.obd.honda.withDecoded
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
@@ -69,7 +72,9 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
     override fun insertOnce(tripId: Long, r: OncePerTripRecord) =
         db.events().insertOnce(OncePerTripEntity(0, tripId, r.tMs, r.kind, r.code, r.value))
 
-    override fun samples(tripId: Long): Sequence<Sample> = sequence {
+    override fun samples(tripId: Long): Sequence<Sample> = withDecoded(rawSamples(tripId))
+
+    private fun rawSamples(tripId: Long): Sequence<Sample> = sequence {
         var afterT = Long.MIN_VALUE
         var afterId = Long.MIN_VALUE
         while (true) {
@@ -115,6 +120,15 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
     override fun lastMilOn(): Boolean? = db.samples().lastMilOn()?.let { it == 1.0 }
 
     override fun lastDistanceSinceClearKm() = db.samples().lastDistanceSinceClear()
+
+    override fun closeReason(tripId: Long) = db.trips().closeReason(tripId)
+
+    override fun tripsNeedingSummary(version: Int) = db.trips().summaryRefs()
+        .filter { it.json == null || SummaryJson.version(it.json) < version }.map { it.id }
+
+    override fun replaceSummary(tripId: Long, summary: TripSummary) {
+        db.runInTransaction { db.trips().insertSummary(SummaryEntity(tripId, SummaryJson.encode(summary))) }
+    }
 
     override fun tripEndMs(tripId: Long) = db.trips().endMs(tripId)
 
@@ -176,4 +190,33 @@ class RoomTripStore(private val db: FitDatabase, private val pageSize: Int = 5_0
     override fun context(tripId: Long) = tripContextOf(weather(tripId), tags(tripId), note(tripId), warnings(tripId))
 
     override fun odometer() = db.trips().odometer().map { OdometerReading(it.tMs, it.utcOffsetMin, it.km, it.enteredUnit) }
+
+    override fun fillUps(): List<FillUp> = db.fuel().all().map { FillUp(it.id, it.tMs, it.utcOffsetMin, it.litres, it.totalPrice, it.full, it.odometerKm, it.odometerSource, it.note) }
+
+    fun addFillUp(f: FillUp): Long = db.fuel().insert(entityOf(f.copy(id = 0)))
+
+    fun updateFillUp(f: FillUp) = db.fuel().update(entityOf(f))
+
+    fun deleteFillUp(id: Long) = db.fuel().delete(id)
+
+    private fun entityOf(f: FillUp) =
+        FuelUpEntity(f.id, f.tMs, f.utcOffsetMin, f.litres, f.totalPrice, f.full, f.odometerKm, f.odometerSource, f.note)
+
+    /**
+     * The newest stored dashboard odometer sample at or before [atOrBeforeMs] and not older than [maxAgeMs]: time and km.
+     * Only trips whose time span overlaps the window are searched, so the (tripId, tMs) index is used.
+     */
+    fun latestCarOdometer(atOrBeforeMs: Long, maxAgeMs: Long): Pair<Long, Double>? {
+        val raw = db.samples().latestRaw("18DAF160", "did_7022", atOrBeforeMs, atOrBeforeMs - maxAgeMs) ?: return null
+        val km = carOdometerKm(raw.raw ?: return null) ?: return null
+        return raw.tMs to km
+    }
+}
+
+/** Kilometres from a stored `did_7022` hex payload; null when the hex is malformed or too short. */
+internal fun carOdometerKm(raw: String): Double? {
+    if (raw.length % 2 != 0) return null
+    val bytes = ByteArray(raw.length / 2)
+    for (i in bytes.indices) bytes[i] = (raw.substring(2 * i, 2 * i + 2).toIntOrNull(16) ?: return null).toByte()
+    return HondaDecoder.decode("60", 0x7022, bytes).firstOrNull { it.first == "odometer_car" }?.second
 }

@@ -60,4 +60,27 @@ class ReadmeTest {
         assertTrue(HondaBlocks.identification.none { it.did == did }, "DID ${m.groupValues[1]} is an identification block")
         assertEquals(BLOCK_STAT_BASE or did, m.groupValues[2].toInt(16))
     }
+
+    @Test
+    fun readmeOdometerRuleMentionsCarReading() {
+        val md = Readme.markdown("0.5.0", "2026-12-12T00:00:00Z", "No trips")
+        assertTrue("Entered by the owner only" !in md)
+        assertTrue("car's own odometer reading" in md)
+        assertTrue("even with Honda learning off" in md)
+    }
+
+    @Test
+    fun readmeListsDecodedChannelsWithStatus() {
+        val md = Readme.markdown("0.5.0", "2026-12-12T00:00:00Z", "No trips")
+        for (c in com.fitlogger.obd.honda.HondaDecoder.channels) {
+            val line = md.lines().firstOrNull { it.startsWith("- **${c.key}**") && c.how in it }
+            assertTrue(line != null, "decoded channel ${c.key} missing")
+            assertTrue(c.unit in line!!, c.key)
+            assertTrue((if (c.confirmed) "confirmed" else "unconfirmed") in line, c.key)
+        }
+        assertTrue("blank until Phase 2" !in md)
+        assertTrue("Phase 2" !in md)
+        assertTrue("fuel_ups.csv" in md)
+        assertTrue("1.60" in md && "GPS" in md)
+    }
 }

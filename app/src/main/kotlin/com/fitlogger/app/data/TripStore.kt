@@ -82,4 +82,16 @@ interface TripStore {
     fun setNote(tripId: Long, text: String, nowMs: Long)
 
     fun note(tripId: Long): String?
+
+    /** Why a trip was closed, or null when it is open or missing. */
+    fun closeReason(tripId: Long): String?
+
+    /**
+     * Closed trips whose stored summary version is below [version], or that have no summary, oldest first.
+     * A summary with no version field counts as version 1.
+     */
+    fun tripsNeedingSummary(version: Int): List<Long>
+
+    /** Replaces the trip's summary row and nothing else (no end time, flags, tags, notes or weather). */
+    fun replaceSummary(tripId: Long, summary: TripSummary)
 }

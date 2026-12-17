@@ -30,7 +30,7 @@ class SchemaV3Test {
 
     @Test
     fun v2TablesUnchangedExceptScanRunKind() {
-        assertEquals(3, FitDatabase.SCHEMA_VERSION)
+        assertTrue(FitDatabase.SCHEMA_VERSION >= 3)
         val v2 = schema(2)
         val v3 = schema(3)
         assertEquals(3, v3["version"]!!.jsonPrimitive.content.toInt())

@@ -25,11 +25,11 @@ import java.io.IOException
         TripEntity::class, ChannelEntity::class, SampleEntity::class, EventEntity::class, OncePerTripEntity::class,
         PollStatEntity::class, SummaryEntity::class, OdometerEntity::class,
         WarningEntity::class, WeatherEntity::class, TagEntity::class, NoteEntity::class,
-        ScanRunEntity::class, ScanReplyEntity::class,
+        ScanRunEntity::class, ScanReplyEntity::class, FuelUpEntity::class,
     ],
-    // 1 -> 2 only adds tables, 2 -> 3 only adds the nullable `scan_run.kind`; Room generates both migrations from the
+    // 1 -> 2 only adds tables, 2 -> 3 only adds the nullable `scan_run.kind`, 3 -> 4 only adds the `fuel_up` table; Room generates both migrations from the
     // committed schemas (never destructive) and chains them for an older file.
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
     version = FitDatabase.SCHEMA_VERSION,
     exportSchema = true,
 )
@@ -41,6 +41,7 @@ abstract class FitDatabase : RoomDatabase() {
     abstract fun warnings(): WarningDao
     abstract fun context(): ContextDao
     abstract fun scans(): ScanDao
+    abstract fun fuel(): FuelDao
 
     /**
      * Writes a consistent copy of the open database to [file] with `VACUUM INTO` (an existing [file] is replaced).
@@ -66,7 +67,7 @@ abstract class FitDatabase : RoomDatabase() {
         private const val TAG = "FitDatabase"
 
         /** Room schema version; also what a backup's manifest records and what a restore compares against. */
-        const val SCHEMA_VERSION = 3
+        const val SCHEMA_VERSION = 4
         const val NAME = "fitlogger.db"
 
         @Volatile private var instance: FitDatabase? = null

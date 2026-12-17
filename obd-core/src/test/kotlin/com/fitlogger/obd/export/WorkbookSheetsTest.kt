@@ -1,5 +1,6 @@
 package com.fitlogger.obd.export
 
+import com.fitlogger.obd.fuel.FillUp
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.record.TripSummary
 import com.fitlogger.obd.warn.Warning
@@ -200,5 +201,88 @@ class WorkbookSheetsTest {
         val w = Warning("ltft", false, start, 12.0, 10.0, "d")
         assertEquals(listOf<Any?>(7L, "2026-11-08 06-38-08", "2026-11-08 06:38:08.000", "ltft", "after_trip", 12.0, 10.0, "d"), WorkbookSheets.warningRow(meta(), w, "2026-11-08 06:38:08.000"))
         assertEquals("live", WorkbookSheets.warningRow(meta(), w.copy(live = true), "t")[4])
+    }
+
+    private fun sumOf(vararg n: Pair<String, Double?>, texts: Map<String, String?> = emptyMap()) =
+        TripSummary(LinkedHashMap<String, Double?>().apply { n.forEach { put(it.first, it.second) } }, LinkedHashMap(texts))
+
+    private fun health(s: TripSummary, m: TripMeta = meta()): (String) -> Any? {
+        val row = WorkbookSheets.healthRow(m, s, TripContext.EMPTY)
+        return { k -> row[WorkbookSheets.healthHeader.indexOf(k)] }
+    }
+
+    @Test
+    fun healthRowPrefersCarOdometer() {
+        val at = health(sumOf("odometer_start_km" to 50_000.0, "odometer_end_km" to 50_012.0))
+        assertEquals(50_000.0, at("Start odometer km"))
+        assertEquals(50_012.0, at("End odometer km"))
+    }
+
+    @Test
+    fun healthRowTypedOdometerFallback() {
+        val at = health(sumOf("odometer_start_km" to null))
+        assertEquals(100.0, at("Start odometer km"))
+        assertEquals(105.0, at("End odometer km"))
+    }
+
+    @Test
+    fun healthDistanceAndMethodFollowSource() {
+        val w = health(sumOf("trip_distance_km" to 7.5, "distance_km" to 7.0, texts = mapOf("trip_distance_source" to "wheels")))
+        assertEquals(7.5, w("Trip distance km"))
+        assertEquals("Wheel speeds (VSA 4004), PID 0D speed in gaps", w("Distance method"))
+        val v = health(sumOf("trip_distance_km" to 7.0, "distance_km" to 7.0, texts = mapOf("trip_distance_source" to "vehicle speed")))
+        assertEquals("Speed integration (PID 0D), gaps > 5 s excluded", v("Distance method"))
+    }
+
+    @Test
+    fun healthCvtAndSteadyGapColumns() {
+        val at = health(sumOf(
+            "cvt_fluid_temp_min_c" to 40.0, "cvt_fluid_temp_avg_c" to 60.0, "cvt_fluid_temp_max_c" to 80.0,
+            "tc_slip_steady_min_rpm" to 1.0, "tc_slip_steady_avg_rpm" to 2.0, "tc_slip_steady_max_rpm" to 3.0, "tc_slip_steady_count" to 99.0,
+        ))
+        assertEquals(listOf<Any?>(40.0, 60.0, 80.0), listOf("CVT min C", "CVT avg C", "CVT max C").map(at))
+        assertEquals(listOf<Any?>(1.0, 2.0, 3.0, 99.0), listOf("Steady TC gap min rpm", "Steady TC gap avg rpm", "Steady TC gap max rpm", "TC gap sample count").map(at))
+    }
+
+    @Test
+    fun driveContextMovingGapColumns() {
+        val s = sumOf("cvt_fluid_temp_end_c" to 71.0, "tc_slip_moving_median_rpm" to 12.0, "tc_slip_moving_count" to 500.0, "tc_slip_moving_le50_count" to 480.0)
+        val row = WorkbookSheets.driveContextRow(meta(), s, TripContext.EMPTY, "0.5.0")
+        fun at(k: String) = row[WorkbookSheets.driveContextHeader.indexOf(k)]
+        assertEquals(71.0, at("CVT end C"))
+        assertEquals(12.0, at("Moving TC median gap rpm"))
+        assertEquals(500.0, at("Moving TC sample count"))
+        assertEquals(480.0, at("Moving samples <=50 rpm"))
+        assertEquals("CVT temperature unconfirmed; Fit Logger 0.5.0, trip 7", at("Notes / source"))
+    }
+
+    @Test
+    fun noHondaDataLeavesCellsBlank() {
+        val s = sumOf("duration_s" to 600.0, "distance_km" to 5.5)
+        val none = TripMeta(7, start, start + 600_000, 60, "engine_off", null, null, "t.csv")
+        val at = health(s, none)
+        for (k in listOf("Start odometer km", "End odometer km", "CVT min C", "CVT avg C", "CVT max C", "Steady TC gap min rpm", "TC gap sample count")) assertNull(at(k), k)
+        val row = WorkbookSheets.driveContextRow(none, s, TripContext.EMPTY, "0.5.0")
+        for (k in listOf("CVT end C", "Moving TC median gap rpm", "Moving TC sample count", "Moving samples <=50 rpm")) assertNull(row[WorkbookSheets.driveContextHeader.indexOf(k)], k)
+        assertEquals("Fit Logger 0.5.0, trip 7", row.last())
+    }
+
+    @Test
+    fun odometerWindowStopsAtShortTripEnd() {
+        val r = listOf(OdometerReading(start + 120_000, 0, 999.0, "km"), OdometerReading(start - 60_000, 0, 500.0, "km"))
+        // Trip is 60 s long: the reading 2 min in is after its end, so it is not a start reading (it is the end reading).
+        assertEquals(500.0 to 999.0, WorkbookSheets.odometerFor(start, start + 60_000, r))
+    }
+
+    @Test
+    fun fuelUpRowValues() {
+        assertEquals(
+            listOf("time_local", "litres", "total_price", "full", "odometer_km", "odometer_source", "economy_l_per_100km", "note"),
+            WorkbookSheets.fuelUpsHeader,
+        )
+        val f = FillUp(3, start, 60, 31.5, 45.0, true, 51_000.0, "car", "Shell")
+        assertEquals(listOf<Any?>("T", 31.5, 45.0, true, 51_000.0, "car", 6.2, "Shell"), WorkbookSheets.fuelUpRow(f, 6.2, "T"))
+        val bare = FillUp(4, start, 60, 10.0, null, false, null, "none", null)
+        assertEquals(listOf<Any?>("T", 10.0, null, false, null, "none", null, null), WorkbookSheets.fuelUpRow(bare, null, "T"))
     }
 }

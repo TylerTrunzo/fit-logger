@@ -27,7 +27,10 @@ private val CATALOG: Set<BlockId> by lazy { HondaBlocks.data.toSet() }
 fun encodeClasses(m: Map<BlockId, BlockClass>): String =
     m.entries.joinToString(",", "{", "}") { (id, c) -> "\"${id.module}:%04X\":\"${c.name}\"".format(id.did) }
 
-/** Reads [encodeClasses] output; malformed entries, unknown classes and blocks outside the committed catalog are dropped. */
+/**
+ * Reads [encodeClasses] output (every [BlockClass], `RARE` included); malformed entries, class names this version does
+ * not know and blocks outside the committed catalog are dropped.
+ */
 fun decodeClasses(s: String?): Map<BlockId, BlockClass> {
     if (s.isNullOrBlank()) return emptyMap()
     val out = LinkedHashMap<BlockId, BlockClass>()

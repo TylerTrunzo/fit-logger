@@ -1,7 +1,8 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-11-25: **v0.4.1 is released** (GitHub release `v0.4.1`, `fit-logger-v0.4.1.apk`) and all work is merged
-into `main`. The owner has v0.4.0 installed and is moving to v0.4.1. Next job: decode the owner's exports (see "Next").
+Last updated 2026-12-12: **v0.5.0 is built and waiting in PR #9** (branch `claude/exciting-shannon-9pwb56`, `VERSION` 0.5.0).
+It is not merged or released yet: CI and the release workflow cannot run because GitHub reports the owner's account
+payments failed / spending limit. v0.4.1 is the latest release and is on the owner's phone. See "Next".
 
 ## What this is
 An Android app (Kotlin) for the owner's **2019 Honda Fit** that logs as much real OBD-II data as
@@ -11,6 +12,7 @@ will later be merged with the owner's ChatGPT master spreadsheet (maintenance, f
 into one dataset. No AI inside the app. iPhone is out of scope.
 
 ## Read next
+0000. `docs/superpowers/specs/2026-12-12-v050-design.md` — v0.5.0 design (built; two changes made during the build are marked in it). The owner's test steps: `docs/superpowers/v0.5.0-owner-checklist.md`.
 000. `docs/superpowers/specs/2026-11-25-v041-design.md` — v0.4.1 (released): Stop searching, 3-minute plug-in search, "Start when plugged in" switch, opening the app never starts a search.
 00. `docs/superpowers/specs/2026-11-23-v040-design.md` — the v0.4.0 design (released). The plan: `docs/superpowers/plans/2026-11-23-v040-build.md`. The owner's test steps: `docs/superpowers/v0.4.0-owner-checklist.md`.
 0. `docs/superpowers/specs/2026-11-23-v030-design.md` — the v0.3.0 design (on the phone). Decisions behind it: `2026-11-23-v030-decisions.md`. The plan: `docs/superpowers/plans/2026-11-23-v030-build.md`.
@@ -53,6 +55,22 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   (additive `scan_run.kind`). Trip profile now allows Mode 22 with exactly one 2-byte identifier from the committed
   catalog (`HondaBlocks`). `VERSION` 0.4.0 gives versionCode 400. Installed on the owner's phone and working.
 - **v0.4.1 (released).** See its design above. `VERSION` is `0.4.1` (versionCode 401).
+- **v0.5.0 (built, PR #9, not yet released).** `VERSION` 0.5.0 (versionCode 500). It adds:
+  - Honda decoder (`HondaDecoder.kt` in `obd-core`): CVT fluid temperature (**unconfirmed**), CVT pulley speeds and ratio,
+    torque-converter slip, input shaft speed, converter speed ratio, four wheel speeds + average (raw × 1.60, measured
+    against GPS), selector P/R/N/D/L, and the car odometer from the cluster (module 60, `22 7022`). Decoding happens from
+    the stored raw blocks whenever they are used, so old trips gain the values too.
+  - Reading: priority blocks 2301, 2322, 4004 about every 1 s; the car odometer is read at trip start then every 60 s
+    (not on slow-timing trips); a RARE block class (never-changing blocks are read every 10 minutes).
+  - Trip summary v2 (wheel distance, trip distance with its method, odometer start/end, CVT temperatures, ratio range, TC
+    slip steady/moving). Old trips' summaries are recalculated at app start ("Updating trip summaries… N of M" on Trips).
+  - Fill-ups in the app: database v4 (additive table `fuel_up`), "Log fill-up" and "Fill-ups" on the Trips screen, odometer
+    filled from the car automatically when a recent reading exists, real full-to-full economy ("Tank (real)").
+    **Owner decision 2026-12-12:** this reverses the 2026-11-21 rule that fill-ups live only in the master spreadsheet.
+  - Trip screen leads with a header card (Fuel (estimate), Tank (real), Distance, Odometer, CVT fluid (unconfirmed), Avg
+    speed, Warnings), then "All numbers". Live screen has a "Car" group; the typed entry is "Odometer (type it in)".
+  - Exports: Health / Drive Context columns filled, a "Fuel-ups" sheet and `fuel_ups.csv`, README decoder table.
+  - The owner dropped the "Send to Claude" export idea; it was not built.
 - Older bullets above about "not released" or "the branch still has to be merged" are history: everything is on `main`.
 - Roadmap: 1A trip recording → 1B hands-free start → 1C exports (single Excel workbook + full zip +
   README) and automatic backups with restore (**all built, v0.2.0**) → warnings, weather backfill, trip
@@ -60,17 +78,16 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   master-spreadsheet integration.
 
 ## Next
-1. Done 2026-11-25: the owner's exports (trips 1–18, events, scan) were analysed in a cloud session (data not kept).
-   - Odometer: cluster `22 7022`, bytes 6–8 = km, matches the owner's km odometer within the logged distance. See
-     `docs/superpowers/cluster-scan-findings.md`. The owner confirmed the reading against the display on 2026-11-26.
-   - Honda blocks: `docs/superpowers/honda-decode-findings.md` (CONFIRMED: CVT pulley speeds, ratio, converter slip,
-     selector P/R/N/D/L, brake switch, wheel speeds, electrical-load step; LIKELY: CVT fluid temp 2301 b26 − 40,
-     steering angle, brake pressure, yaw/lateral, battery current/voltage).
-2. **Plan v0.5.0** (brainstorm → design → plan → subagent build): automatic odometer from 7022, confirmed Honda values as
-   real readings (2301 and 2322 about once a second; drop never-changing blocks to the slow rate), LIKELY values
-   labelled as estimates or kept raw, plus fixes from `v1-known-issues.md`.
-3. Owner tests still wanted: A/C on a warm day (no compressor flag found at −3 °C), one CVT temperature reference
-   reading, a full-throttle / kick-down run for 2320 b8-17.
+1. **Owner fixes GitHub billing → CI runs → merge PR #9 → release v0.5.0 runs.** GitHub Settings → Billing and plans
+   (the account's payments failed / spending limit). Then the PR's checks run, the assistant merges and watches the
+   release (owner's standing instruction: they do no GitHub steps).
+2. Owner checks from `docs/superpowers/v0.5.0-owner-checklist.md`: confirm the CVT temperature against a known reference
+   so it can lose "unconfirmed"; compare the car odometer on the trip with the dashboard.
+3. Done 2026-11-25: the owner's exports (trips 1–18, events, scan) were analysed in a cloud session (data not kept).
+   Odometer `22 7022` bytes 6–8 = km (`docs/superpowers/cluster-scan-findings.md`); Honda blocks in
+   `docs/superpowers/honda-decode-findings.md`. The CONFIRMED values are now built (v0.5.0).
+4. Owner tests still wanted: A/C on a warm day (no compressor flag found at −3 °C), a full-throttle / kick-down run for
+   2320 b8-17. LIKELY values not yet built (steering angle, brake pressure, yaw/lateral, battery current/voltage) stay raw.
 
 ## Keeping chats small (context)
 - One chat per job: one for decoding, a new one for building v0.5.0. Start each with "Read docs/HANDOFF.md and continue".
@@ -91,7 +108,7 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   :app:testDebugUnitTest :app:assembleDebug`.
 - Signing: keystore `release/fitlogger-release.jks` (alias `fitlogger`); password is the GitHub
   Actions secret `RELEASE_KEYSTORE_PASSWORD` (owner also has it). Never regenerate the key.
-- versionCode is derived from the version (`0.1.4` → 104, `0.2.0` → 200, `0.3.0` → 300, `0.4.0` → 400). `APP_VERSION=x.y.z` or a
+- versionCode is derived from the version (`0.1.4` → 104, `0.2.0` → 200, `0.3.0` → 300, `0.4.0` → 400, `0.5.0` → 500). `APP_VERSION=x.y.z` or a
   `vX.Y.Z` tag sets it.
 - **Releasing is automatic (since v0.4.0):** the version is in the `VERSION` file at the repository root. When a
   commit with a new version reaches `main`, `.github/workflows/release.yml` builds the signed APK (versionCode from that
@@ -99,7 +116,7 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   released, the run does nothing. A pushed `vX.Y.Z` tag or a manual run (workflow_dispatch) also works.
 - **Owner's standing instruction (2026-11-24):** the owner does not want to do any GitHub steps. The assistant opens the
   pull request, waits for CI to pass, merges it into `main` itself, and watches the release run; the owner only
-  installs the APK from the release page. Bump `VERSION` in every release PR (e.g. `0.5.0`).
+  installs the APK from the release page. Bump `VERSION` in every release PR (e.g. `0.5.1`).
 - Gradle auto-installed **Build-Tools 35** into `/opt/android-sdk` during the v1 build. The
   environment setup script may want to preinstall it so a fresh session does not download it.
 - Cloud sessions cannot push tags or delete remote branches (proxy refuses); that is why releases are triggered by
@@ -107,7 +124,7 @@ into one dataset. No AI inside the app. iPhone is out of scope.
 - Stale remote branches `phase0-capture` and `fix/v0.1.1-diagnostics` can be deleted by the owner.
 
 ## Hard rules (from the spec)
-- Read-only toward the car: trip logging uses only modes 01, 03, 06, 07, 09, 0A and 22 with exactly one 2-byte identifier from the committed Honda catalog (learning); the Honda scan also uses
+- Read-only toward the car: trip logging uses only modes 01, 03, 06, 07, 09, 0A and 22 with exactly one 2-byte identifier from the committed Honda catalog (learning; the catalog now also includes module 60 identifier `7022`, request header `DA60F1`, reply `18DAF160`); the Honda scan also uses
   02, 19, 1A, 21, 22, 24. Adapter commands are an exact allowlist. The guard in `ElmSession` enforces it. Never clear codes.
 - Store SI/native units; convert only for display/export.
 - Every update must install over the old version (same key, higher versionCode, no destructive DB

@@ -70,6 +70,8 @@ import com.fitlogger.app.honda.GuidedTests
 import com.fitlogger.app.ui.BackupsScreen
 import com.fitlogger.app.ui.Bonded
 import com.fitlogger.app.ui.ExportScreen
+import com.fitlogger.app.ui.FillUpScreen
+import com.fitlogger.app.ui.FillUpsScreen
 import com.fitlogger.app.ui.LearningTestScreen
 import com.fitlogger.app.ui.LiveScreen
 import com.fitlogger.app.ui.TripsScreen
@@ -95,7 +97,7 @@ private val LargeTypography = Typography(
 )
 
 /** Top-level screens shown by [MainActivity]; Live, Trips and Settings are the bottom-navigation tabs. */
-enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups, Scan, LearningTest }
+enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups, Scan, LearningTest, FillUps, FillUp }
 
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
@@ -114,6 +116,7 @@ class MainActivity : ComponentActivity() {
         registerAll(this) // hands-free start triggers; idempotent
         scheduleBackups(this) // daily automatic backup; idempotent
         scheduleWeather(this) // daily weather backfill on Wi-Fi; idempotent
+        com.fitlogger.app.data.SummaryRefresher.start(this) // recalculates old trip summaries once; ignored while running
         // The setup walkthrough on first run, otherwise the Live tab.
         readTagTripId(intent)
         val start = when {
@@ -133,7 +136,10 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = screen == Screen.Diagnostic || screen == Screen.Scan || (screen == Screen.Setup && Prefs.setupDone(this))) {
                 screen = Screen.Settings
             }
-            BackHandler(enabled = screen == Screen.Export) { screen = Screen.Trips }
+            BackHandler(enabled = screen == Screen.Export || screen == Screen.FillUps) { screen = Screen.Trips }
+            // Fill-up form: -1 means a new fill-up; it returns to the list, or to Trips when opened from the Trips button.
+            var fillUpId by rememberSaveable { mutableStateOf(-1L) }
+            var fillUpFromList by rememberSaveable { mutableStateOf(false) }
             BackHandler(enabled = screen == Screen.Backups) { screen = backupsFrom }
             // While the learning test runs, its screen asks before stopping it.
             val guided by GuidedTests.controller.view.collectAsState()
@@ -199,6 +205,8 @@ class MainActivity : ComponentActivity() {
                             Screen.Trips -> TripsScreen(
                                 resumeTick.intValue,
                                 onExport = { screen = Screen.Export },
+                                onLogFillUp = { fillUpId = -1L; fillUpFromList = false; screen = Screen.FillUp },
+                                onOpenFillUps = { screen = Screen.FillUps },
                                 onRestore = { backupsFrom = Screen.Trips; screen = Screen.Backups },
                                 openTripId = pendingTripId.value,
                                 onOpenTripHandled = { pendingTripId.value = null },
@@ -212,6 +220,16 @@ class MainActivity : ComponentActivity() {
                                 onOpenLearningTest = { learningFrom = Screen.Settings; screen = Screen.LearningTest },
                             )
                             Screen.Backups -> BackupsScreen(resumeTick.intValue, onBack = { screen = backupsFrom })
+                            Screen.FillUps -> FillUpsScreen(
+                                resumeTick.intValue,
+                                onAdd = { fillUpId = -1L; fillUpFromList = true; screen = Screen.FillUp },
+                                onEdit = { fillUpId = it; fillUpFromList = true; screen = Screen.FillUp },
+                                onBack = { screen = Screen.Trips },
+                            )
+                            Screen.FillUp -> FillUpScreen(
+                                editId = fillUpId.takeIf { it >= 0 },
+                                onDone = { screen = if (fillUpFromList) Screen.FillUps else Screen.Trips },
+                            )
                             Screen.Export -> ExportScreen(onBack = { screen = Screen.Trips })
                             Screen.Diagnostic -> CaptureScreen(resumeTick.intValue) { screen = Screen.Settings }
                             Screen.Scan -> ScanScreen(resumeTick.intValue) { screen = Screen.Settings }

@@ -27,7 +27,8 @@ object Units {
             key.endsWith("_l") -> "L"
             key.endsWith("_s") -> "s"
             key.contains("voltage") -> "V"
-            key.startsWith("rpm_") || key == "rpm" -> "rpm"
+            key.startsWith("rpm_") || key.endsWith("_rpm") || key == "rpm" -> "rpm"
+            key.endsWith("_pct") -> "%"
             isPercentLike(key) -> "%"
             else -> ""
         }

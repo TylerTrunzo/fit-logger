@@ -143,6 +143,15 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit, onOpenLearningTest: () -> Uni
             }
         }
 
+        val car = carRows(latest, now, imperial)
+        Text("Car", style = MaterialTheme.typography.titleMedium)
+        car.forEach { (label, text) ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(label, Modifier.weight(1f), fontSize = 16.sp)
+                Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
         val dtcs = (recorder as? RecorderStatus.Recording)?.dtcs.orEmpty()
         Text(if (dtcs.isEmpty()) "No trouble codes" else "Trouble codes: " + dtcs.joinToString(", "), fontSize = 22.sp)
 
@@ -152,7 +161,7 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit, onOpenLearningTest: () -> Uni
         val unit = remember(resumeTick) { Prefs.odometerUnit(context) }
         var typed by remember { mutableStateOf("") }
         var message by remember { mutableStateOf<String?>(null) }
-        Text("Odometer now", style = MaterialTheme.typography.titleMedium)
+        Text("Odometer (type it in)", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = typed,

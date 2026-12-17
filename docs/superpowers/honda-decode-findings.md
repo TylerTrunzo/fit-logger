@@ -213,3 +213,11 @@ Still needs a dedicated test:
 - **Electrical load and battery current scale:** a clamp meter on the battery lead during the load steps.
 - **Lock-up flags:** a steady 60-80 km/h cruise with gentle throttle changes, logged with 2322 at ~1 s.
 - **2320 pairs:** a full-throttle pull and a kick-down from cruise (CVT pressures should spike).
+
+## Trips 19 and 20 (decoded 2026-12-12)
+
+Two more ~108 km drives with learning on, no special tests. Everything above held: CVT fluid temperature 9 → 78 °C and
+5 → 84 °C (levels at 72–78 °C), 2301 engine rpm r 0.9997 vs PID 0C, ratio 0.41–2.8 while moving (up to 4.1 only below
+6 km/h, so use the ratio only when the driven pulley turns ≥ 300 rpm), converter gap at cruise median 3–4 rpm, wheel
+speed GPS ÷ raw 1.594 / 1.596, VSA selector P/R/N/D as expected. Block reads ran at about 8.4 a second (2301/2322 every
+~5.7 s, 4004 every ~6.5 s with 30 s holes after a missed VSA read). Details: `specs/2026-12-12-v050-design.md`.

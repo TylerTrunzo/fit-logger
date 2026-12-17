@@ -145,4 +145,5 @@ object PidCatalog {
     fun tierOf(pid: Int): Tier = byPid[pid]?.tier ?: Tier.MEDIUM
 
     fun channel(key: String): Channel? = byKey[key]
+        ?: com.fitlogger.obd.honda.HondaDecoder.channel(key)?.let { Channel(it.key, it.unit, it.label) }
 }

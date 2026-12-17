@@ -1,25 +1,38 @@
 package com.fitlogger.obd.honda
 
-/** How often a Honda data block changes, as far as the scheduler has seen. A scheduling hint only, never data. */
-enum class BlockClass { UNKNOWN, MOVING, STEADY }
+/**
+ * How often a Honda data block changes, as far as the scheduler has seen. A scheduling hint only, never data.
+ * RARE: a block that never changed in the owner's trips ([HondaBlocks.neverChanged]), read every
+ * [BlockScheduler.RARE_EVERY_MS].
+ */
+enum class BlockClass { UNKNOWN, MOVING, STEADY, RARE }
 
 /**
  * Decides which Honda data blocks to read in each polling round. Pure and deterministic: time is passed in.
  *
  * Priority: overdue MOVING blocks (oldest first), then UNKNOWN blocks with fewer than [UNKNOWN_READS] reads
  * (round-robin), then UNKNOWN blocks past their [UNKNOWN_READS] but not yet classified (at the moving cadence),
- * then retries of MOVING blocks whose last read failed, then overdue STEADY blocks. After a refused or silent read a
- * block waits [STEADY_EVERY_MS]; after 3 in a row it waits [NULL_BACKOFF_MS]; a successful read clears that.
+ * then retries of MOVING blocks whose last read failed, then overdue STEADY blocks, then overdue RARE blocks. After a
+ * refused or silent read a block waits [STEADY_EVERY_MS] (RARE: [RARE_EVERY_MS]); after 3 in a row it waits
+ * [NULL_BACKOFF_MS] (RARE: [RARE_EVERY_MS]); a successful read clears that.
+ *
+ * Every [HondaBlocks.neverChanged] block starts RARE unless remembered as MOVING; a RARE block whose bytes change
+ * becomes MOVING, and one that stays the same stays RARE. [priority] blocks are read by [PriorityBlocks], never here.
  *
  * So that many moving blocks cannot starve the rest, everything but plain MOVING reads is "non-moving work" and gets
  * reserved slots, which lead the batch: at least 1 in every [NON_MOVING_EVERY] slots of a batch, at least 1 in any
  * batch with room for 2 reads, and 1 whenever the last [NON_MOVING_EVERY] − 1 reads were all moving (this covers
  * one-read batches). Moving blocks keep oldest-first round-robin in the remaining slots.
  */
-class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass> = emptyMap()) {
+class BlockScheduler(
+    blocks: List<BlockId>,
+    remembered: Map<BlockId, BlockClass> = emptyMap(),
+    priority: List<BlockId> = emptyList(),
+) {
     companion object {
         const val MOVING_EVERY_MS = 1_000L
         const val STEADY_EVERY_MS = 30_000L
+        const val RARE_EVERY_MS = 600_000L
         const val UNKNOWN_READS = 3
         const val STEADY_AFTER_SAME = 5
         const val EST_READ_MS = 50L
@@ -44,8 +57,9 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
         var nulls = 0 // consecutive refused/silent reads
     }
 
-    private val states: List<State> = blocks.mapIndexed { i, id ->
-        State(id, i, remembered[id] ?: BlockClass.UNKNOWN)
+    private val states: List<State> = blocks.filter { it !in priority }.mapIndexed { i, id ->
+        val cls = remembered[id]
+        State(id, i, if (id in HondaBlocks.neverChanged && cls != BlockClass.MOVING) BlockClass.RARE else cls ?: BlockClass.UNKNOWN)
     }
     private val byId: Map<BlockId, State> = states.associateBy { it.id }
     /** Plain MOVING reads since the last non-moving one. */
@@ -68,8 +82,9 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
         }.sortedWith(byAge)
         val steady = states.filter { it.cls == BlockClass.STEADY && due(it, nowMs, STEADY_EVERY_MS) }
             .sortedWith(byAge)
+        val rare = states.filter { it.cls == BlockClass.RARE && due(it, nowMs, RARE_EVERY_MS) }.sortedWith(byAge)
 
-        val nonMoving = unknown + unfinished + retries + steady
+        val nonMoving = unknown + unfinished + retries + steady + rare
         val owed = if (movingRun >= NON_MOVING_EVERY - 1) 1 else 0
         val reserved = minOf(nonMoving.size, maxOf(max / NON_MOVING_EVERY, if (max >= 2) 1 else 0, owed))
         val chosen = (nonMoving.take(reserved) + moving + nonMoving.drop(reserved)).take(max)
@@ -95,7 +110,7 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
             s.sameRun = 1
         } else {
             s.sameRun++
-            if (s.sameRun >= STEADY_AFTER_SAME) s.cls = BlockClass.STEADY
+            if (s.sameRun >= STEADY_AFTER_SAME && s.cls != BlockClass.RARE) s.cls = BlockClass.STEADY
         }
         s.last = data.copyOf()
     }
@@ -111,11 +126,68 @@ class BlockScheduler(blocks: List<BlockId>, remembered: Map<BlockId, BlockClass>
     private fun due(s: State, nowMs: Long, everyMs: Long): Boolean {
         if (s.lastReadMs == Long.MIN_VALUE) return true
         val every = when {
-            s.nulls >= 3 -> NULL_BACKOFF_MS
+            s.nulls >= NULL_BACKOFF_AFTER -> maxOf(everyMs, NULL_BACKOFF_MS)
             s.nulls > 0 -> maxOf(everyMs, STEADY_EVERY_MS)
             else -> everyMs
         }
         return nowMs - s.lastReadMs >= every
+    }
+}
+
+/**
+ * The blocks that carry the CVT and wheel-speed readings ([HondaBlocks.priority]), read before the scheduler's picks:
+ * each is due once it has not been read for [PRIORITY_EVERY_MS], oldest first. After [MISSES_TO_BACKOFF] refused or
+ * silent reads in a row a block waits [PRIORITY_BACKOFF_MS]; a successful read clears that. Time is passed in.
+ */
+class PriorityBlocks(private val ids: List<BlockId>) {
+    companion object {
+        const val PRIORITY_EVERY_MS = 1_000L
+        const val PRIORITY_BACKOFF_MS = 5_000L
+        const val MISSES_TO_BACKOFF = 3
+    }
+
+    private val lastReadMs = HashMap<BlockId, Long>()
+    private val misses = HashMap<BlockId, Int>()
+
+    /** The blocks to read now, the longest unread first (never-read ones first, in catalog order). */
+    fun due(nowMs: Long): List<BlockId> = ids
+        .filter { id ->
+            val last = lastReadMs[id] ?: return@filter true
+            val every = if ((misses[id] ?: 0) >= MISSES_TO_BACKOFF) PRIORITY_BACKOFF_MS else PRIORITY_EVERY_MS
+            nowMs - last >= every
+        }
+        .sortedBy { lastReadMs[it] ?: Long.MIN_VALUE }
+
+    /** Records a read attempt; [ok] is false when the module refused or did not answer. */
+    fun onRead(id: BlockId, nowMs: Long, ok: Boolean) {
+        lastReadMs[id] = nowMs
+        misses[id] = if (ok) 0 else (misses[id] ?: 0) + 1
+    }
+}
+
+/**
+ * When to read the cluster's odometer ([HondaBlocks.ODOMETER]): due at once, then every [ODOMETER_EVERY_MS]; after
+ * [MISSES_TO_BACKOFF] refused or silent reads in a row every [ODOMETER_BACKOFF_MS]; a successful read clears that.
+ */
+class OdometerTimer {
+    companion object {
+        const val ODOMETER_EVERY_MS = 60_000L
+        const val ODOMETER_BACKOFF_MS = 300_000L
+        const val MISSES_TO_BACKOFF = 3
+    }
+
+    private var lastReadMs: Long? = null
+    private var misses = 0
+
+    fun due(nowMs: Long): Boolean {
+        val last = lastReadMs ?: return true
+        return nowMs - last >= if (misses >= MISSES_TO_BACKOFF) ODOMETER_BACKOFF_MS else ODOMETER_EVERY_MS
+    }
+
+    /** Records a read attempt; [ok] is false when the cluster refused or did not answer. */
+    fun onRead(nowMs: Long, ok: Boolean) {
+        lastReadMs = nowMs
+        misses = if (ok) 0 else misses + 1
     }
 }
 

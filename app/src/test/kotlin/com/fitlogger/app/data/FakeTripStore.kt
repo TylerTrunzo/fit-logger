@@ -7,6 +7,7 @@ import com.fitlogger.app.ui.normalizeNote
 import com.fitlogger.app.ui.requireKnownTags
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.OdometerReading
+import com.fitlogger.obd.fuel.FillUp
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.PollStat
 import com.fitlogger.obd.record.Sample
@@ -28,6 +29,7 @@ class FakeTripStore : TripStore, ExportSource {
         var endMs: Long? = null
         var reason: String? = null
         var summary: TripSummary? = null
+        var summaryVersion: Int = com.fitlogger.obd.record.TripSummarizer.VERSION
         var stats: List<PollStat> = emptyList()
         var shortTrip: Boolean = false
         val samples = mutableListOf<Sample>()
@@ -82,8 +84,33 @@ class FakeTripStore : TripStore, ExportSource {
         t.endMs = endMs
         t.reason = reason
         t.summary = summary
+        t.summaryVersion = com.fitlogger.obd.record.TripSummarizer.VERSION
         t.stats = stats
         t.shortTrip = shortTrip
+    }
+
+    /** Every write method that ran, in order, so tests can prove a refresh touched only the summary. */
+    val writes = mutableListOf<String>()
+
+    /** Runs after each [replaceSummary] (tests use it to cancel mid-run). */
+    @Volatile var afterReplace: ((Long) -> Unit)? = null
+
+    /** Trip ids whose [replaceSummary] throws. */
+    val replaceFailures = mutableMapOf<Long, RuntimeException>()
+
+    override fun closeReason(tripId: Long) = trips[tripId]?.reason
+
+    override fun tripsNeedingSummary(version: Int) = trips.values
+        .filter { it.endMs != null && (it.summary == null || it.summaryVersion < version) }
+        .sortedWith(compareBy({ it.startMs }, { it.id })).map { it.id }
+
+    override fun replaceSummary(tripId: Long, summary: TripSummary) {
+        replaceFailures[tripId]?.let { throw it }
+        val t = trips.getValue(tripId)
+        t.summary = summary
+        t.summaryVersion = com.fitlogger.obd.record.TripSummarizer.VERSION
+        writes += "replaceSummary:$tripId"
+        afterReplace?.invoke(tripId)
     }
 
     override fun insertWarnings(tripId: Long, w: List<Warning>) {
@@ -125,6 +152,7 @@ class FakeTripStore : TripStore, ExportSource {
     }
 
     override fun insertWeather(rows: List<WeatherEntity>) {
+        writes += "insertWeather"
         for (r in rows) {
             weather.removeAll { it.tripId == r.tripId && it.which == r.which }
             weather += r
@@ -137,6 +165,7 @@ class FakeTripStore : TripStore, ExportSource {
     private val noteRows = mutableMapOf<Long, String>()
 
     override fun setTags(tripId: Long, tags: Set<String>) {
+        writes += "setTags"
         requireKnownTags(tags)
         tagRows[tripId] = tags
     }
@@ -144,6 +173,7 @@ class FakeTripStore : TripStore, ExportSource {
     override fun tags(tripId: Long) = tagRows[tripId].orEmpty()
 
     override fun setNote(tripId: Long, text: String, nowMs: Long) {
+        writes += "setNote"
         val note = normalizeNote(text)
         if (note == null) noteRows.remove(tripId) else noteRows[tripId] = note
     }
@@ -151,6 +181,10 @@ class FakeTripStore : TripStore, ExportSource {
     override fun note(tripId: Long) = noteRows[tripId]
 
     // ExportSource
+
+    val fills = mutableListOf<FillUp>()
+
+    override fun fillUps(): List<FillUp> = fills.sortedWith(compareBy({ it.tMs }, { it.id }))
 
     override fun trips(fromMs: Long, toMs: Long) = trips.values
         .filter { it.endMs != null && it.startMs >= fromMs && it.startMs < toMs }

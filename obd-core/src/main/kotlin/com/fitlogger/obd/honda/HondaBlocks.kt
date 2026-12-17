@@ -10,8 +10,10 @@ data class BlockId(val module: String, val did: Int)
 object HondaBlocks {
     const val ENGINE = "0E"
     const val VSA = "28"
+    const val CLUSTER = "60"
     val ENGINE_RESPONSE = 0x18DAF10E
     val VSA_RESPONSE = 0x18DAF128
+    val CLUSTER_RESPONSE = 0x18DAF160
 
     private val ENGINE_DATA = (
         "2300 2301 2311 2320 2321 2322 2323 2330 2331 2332 2333 2340 2341 2342 23E0 23E1 23E2 23E3 23E4 2600 2601 " +
@@ -27,6 +29,19 @@ object HondaBlocks {
     /** 83 engine data blocks followed by 23 VSA data blocks. */
     val data: List<BlockId> = ENGINE_DATA + VSA_DATA
 
+    /** The instrument cluster's odometer block (module 60). Read on its own schedule, so not part of [data]. */
+    val ODOMETER: BlockId = BlockId(CLUSTER, 0x7022)
+
+    /** Blocks that never changed a byte in trips 10-18 (see the decode findings): candidates for the slow rate. */
+    val neverChanged: Set<BlockId> = (
+        "2300 2311 2330 2331 2332 2333 2341 2342 23E1 23E2 23E3 23E4 2600 2601 2615 2620 2621 2622 2623 2625 2630 " +
+            "2676 267E 267F 2688 3000 3001 3008 300C E5FF"
+        ).dids(ENGINE).toSet() +
+        "4000 4002 4003 4006 4030 4031 4032 4034 4035 4036 4037 4038 4039".dids(VSA).toSet()
+
+    /** The blocks that carry the CVT and wheel-speed readings; read first and most often. */
+    val priority: List<BlockId> = listOf(BlockId(ENGINE, 0x2301), BlockId(ENGINE, 0x2322), BlockId(VSA, 0x4004))
+
     /** Identification blocks, read once per trip. */
     val identification: List<BlockId> =
         "F190 F100 F110 F112 F181 F806 E800 E801 E80E".dids(ENGINE) + "F100 F110 F112 F181".dids(VSA)
@@ -38,6 +53,7 @@ object HondaBlocks {
     fun responseHeader(module: String): Int = when (module) {
         ENGINE -> ENGINE_RESPONSE
         VSA -> VSA_RESPONSE
+        CLUSTER -> CLUSTER_RESPONSE
         else -> throw IllegalArgumentException("unknown module $module")
     }
 

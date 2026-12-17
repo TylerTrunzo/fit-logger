@@ -7,6 +7,7 @@ import com.fitlogger.obd.RecordingSink
 import com.fitlogger.obd.honda.BlockClass
 import com.fitlogger.obd.honda.BlockId
 import com.fitlogger.obd.honda.HondaBlocks
+import com.fitlogger.obd.honda.HondaDecoder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transformWhile
@@ -21,11 +22,15 @@ import org.junit.jupiter.api.Test
 /** 54 data bytes: with `62 26 11` a 57-byte reply, 9 frames, the size of the car's longest blocks. */
 private val LONG_BLOCK = (0 until 54).joinToString("") { "%02X".format(it) }
 
+/** The cluster's `7022` data: bytes 6-8 are the odometer, 0x01E240 = 123456 km. */
+private const val ODOMETER_DATA = "00000000000001E240"
+
 /**
- * A 29-bit Honda with an engine ECU (requests `DA0EF1`, answers `18DAF10E`) and a VSA module (`DA28F1` / `18DAF128`).
- * Mode 01 is answered by the engine only (never while the VSA header is selected). Mode 22: the engine answers any
- * identifier outside 40xx, the VSA answers 40xx and F1xx; anything else is refused with `7F2231`. Block 2611 is
- * the constant [LONG_BLOCK] (multi-frame), 4000 a constant short one; every other block changes with time.
+ * A 29-bit Honda with an engine ECU (requests `DA0EF1`, answers `18DAF10E`), a VSA module (`DA28F1` / `18DAF128`)
+ * and the instrument cluster (`DA60F1` / `18DAF160`). Mode 01 is answered by the engine only (never while another
+ * header is selected). Mode 22: the engine answers any identifier outside 40xx, the VSA answers 40xx and F1xx, the
+ * cluster answers 7022 ([ODOMETER_DATA]); anything else is refused with `7F2231`. Block 2611 is the constant
+ * [LONG_BLOCK] (multi-frame), 4000 a constant short one; every other block changes with time.
  * Every command takes 50 ms; a [slow] block 120 ms; a [silent] block gets NO DATA after the adapter's reply timeout
  * (`ATST` × 4 ms, default `32` = 200 ms).
  */
@@ -41,9 +46,15 @@ private class LearningCar(
     val failAtsh: (String, Int) -> Boolean = { _, _ -> false },
     /** Mode 01 request → time beyond the 50 ms every command takes (e.g. to make a standard round slow). */
     val pollExtraMs: (String) -> Long = { 0 },
+    /**
+     * A car whose replies come late: OBD services answer only once discovery has set the longest reply timeout
+     * (ATSTFF), so discovery reports `SLOW_TIMING`, and that timeout stays in effect.
+     */
+    val slowTiming: Boolean = false,
 ) {
     private var protocol = "6"
     private var adapterTimeout = 0x32
+    private val lateRepliesHeard get() = !slowTiming || adapterTimeout == 0xFF
     var header = ""
         private set
     /** Every command with the virtual time it was answered and the header selected when it was sent. */
@@ -84,9 +95,14 @@ private class LearningCar(
 
     private fun block(module: String, did: Int, t: Long): String {
         val vsaDid = did in 0x4000..0x40FF
-        val answers = if (module == "28") vsaDid || did in 0xF100..0xF1FF else !vsaDid
+        val answers = when (module) {
+            "28" -> vsaDid || did in 0xF100..0xF1FF
+            "60" -> did == 0x7022
+            else -> !vsaDid
+        }
         if (!answers) return "7F2231"
         val data = when (did) {
+            0x7022 -> ODOMETER_DATA
             0x2611 -> LONG_BLOCK
             0x4000 -> "1234"
             0xF110 -> "3337383035"
@@ -109,13 +125,14 @@ private class LearningCar(
             cmd == "ATRV" -> ok("12.4V")
             cmd.startsWith("AT") -> ok("OK")
             cmd.startsWith("22") && cmd.length == 6 -> {
-                val module = when (header) { "DA0EF1" -> "0E"; "DA28F1" -> "28"; else -> return ok("NO DATA") }
+                val module = when (header) { "DA0EF1" -> "0E"; "DA28F1" -> "28"; "DA60F1" -> "60"; else -> return ok("NO DATA") }
                 val did = cmd.drop(2).toInt(16)
                 val payload = override(cmd) ?: if (did in silent) "NO DATA" else block(module, did, t)
                 if (payload == "NO DATA") ok(payload) else ok(*frames("18DAF1$module", payload))
             }
-            header == "DA28F1" -> ok("NO DATA") // the VSA module does not answer OBD services
-            cmd in bitmaps -> if (protocol == "7") ok(*frames("18DAF10E", bitmaps.getValue(cmd))) else ok("NO DATA")
+            header == "DA28F1" || header == "DA60F1" -> ok("NO DATA") // only the engine answers OBD services
+            !lateRepliesHeard -> ok("NO DATA")
+            cmd in bitmaps -> if (protocol == "7" || slowTiming) ok(*frames("18DAF10E", bitmaps.getValue(cmd))) else ok("NO DATA")
             cmd == "0600" -> ok(*frames("18DAF10E", "460080000000"))
             cmd == "0601" -> ok(*frames("18DAF10E", "46010A000A00"))
             cmd == "0900" -> ok(*frames("18DAF10E", "490040000000"))
@@ -182,7 +199,8 @@ class TripRecorderLearningTest {
         silent: Set<Int> = emptySet(),
         failAtsh: (String, Int) -> Boolean = { _, _ -> false },
         pollExtraMs: (String) -> Long = { 0 },
-    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent, failAtsh, pollExtraMs)
+        slowTiming: Boolean = false,
+    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent, failAtsh, pollExtraMs, slowTiming)
 
     private suspend fun TestScope.record(
         car: LearningCar,
@@ -191,10 +209,11 @@ class TripRecorderLearningTest {
         store: BlockClassStore? = null,
         blocks: List<BlockId> = catalog,
         identification: List<BlockId> = ids,
+        priority: List<BlockId> = HondaBlocks.priority,
         untilMs: Long = Long.MAX_VALUE,
         stop: () -> Boolean = { false },
     ): List<RecorderStatus> =
-        TripRecorder.run(car.adapter, sink, RecordingSink(), clock(), null, config, store, blocks, identification)
+        TripRecorder.run(car.adapter, sink, RecordingSink(), clock(), null, config, store, blocks, identification, priority)
             .transformWhile { emit(it); testScheduler.currentTime < untilMs && !stop() }
             .toList()
 
@@ -262,10 +281,11 @@ class TripRecorderLearningTest {
         val store = MemoryStore()
         val car = car()
         record(car, sink, config = RecorderConfig(), store = store, untilMs = 30_000)
-        assertTrue(car.log.none { it.third.startsWith("22") || it.third == "ATSHDA28F1" }, "${car.mode22()}")
+        // Only the odometer, which does not depend on learning.
+        assertTrue(car.log.none { (it.third.startsWith("22") && it.third != "227022") || it.third == "ATSHDA28F1" }, "${car.mode22()}")
         assertEquals("off", sink.events.single { it.type == "honda_learning" }.detail)
         assertTrue(sink.once.none { it.kind == "honda_id" })
-        assertTrue(sink.samples.none { it.key.startsWith("did_") })
+        assertTrue(sink.samples.none { it.key.startsWith("did_") && it.key != "did_7022" })
         assertEquals(0, store.loads)
         assertTrue(store.saved.isEmpty())
 
@@ -326,10 +346,10 @@ class TripRecorderLearningTest {
         assertEquals("engine_off", sink.ends.single().reason)
         assertEquals(1, store.loads)
         assertEquals(
-            listOf(mapOf(engineA to BlockClass.MOVING, engineB to BlockClass.STEADY, vsaA to BlockClass.STEADY)),
+            listOf(mapOf(engineA to BlockClass.MOVING, engineB to BlockClass.STEADY, vsaA to BlockClass.RARE)),
             store.saved,
         )
-        // The remembered class is used from the start: a steady block is read once, not three times.
+        // A block that never changed starts RARE (even if remembered STEADY): read once, not three times.
         assertEquals(1, car.mode22().count { it.third == "224000" })
     }
 
@@ -339,7 +359,8 @@ class TripRecorderLearningTest {
      */
     private suspend fun TestScope.largestRpmGap(speedKmh: Int) {
         val sink = FakeRecordSink()
-        val silent = setOf(0x2620, 0x2630, 0x4005)
+        // Not blocks that never changed: those start RARE and may wait past this run for their one read.
+        val silent = setOf(0x2610, 0x2612, 0x4005)
         val car = car(speedKmh = speedKmh, slow = { it % 3 == 0 }, silent = silent)
         record(car, sink, blocks = HondaBlocks.data, identification = HondaBlocks.identification, untilMs = 70_000)
         val start = sink.starts.single()
@@ -360,16 +381,20 @@ class TripRecorderLearningTest {
 
     @Test fun silentBlockRetriedEventuallyUnderLoad() = runTest {
         val sink = FakeRecordSink()
-        // Every block moves, far more than the moving budget reads per second; 2620 never answers.
-        val car = car(speedKmh = 50, silent = setOf(0x2620))
+        // Every block moves, far more than the moving budget reads per second; 2610 never answers.
+        val car = car(speedKmh = 50, silent = setOf(0x2610))
         record(car, sink, blocks = HondaBlocks.data, untilMs = 100_000)
-        val silent = car.mode22().filter { it.third == "222620" }.map { it.first }
+        val silent = car.mode22().filter { it.third == "222610" }.map { it.first }
         assertTrue(silent.size >= 3, "silent block read at $silent")
         assertTrue(silent.zipWithNext { a, b -> b - a }.all { it >= 30_000 }, "backed off between retries: $silent")
-        // Classification progresses for every block, VSA included (each needs at least 3 reads).
+        // Classification progresses for every block, VSA included (each needs at least 3 reads); blocks that never
+        // changed in the owner's trips start RARE and are read once.
         val reads = car.mode22().groupingBy { it.third }.eachCount()
-        val few = HondaBlocks.data.map { HondaBlocks.command(it) }.filter { it != "222620" && (reads[it] ?: 0) < 3 }
+        val (rare, others) = HondaBlocks.data.map { it to HondaBlocks.command(it) }.partition { it.first in HondaBlocks.neverChanged }
+        val few = others.map { it.second }.filter { it != "222610" && (reads[it] ?: 0) < 3 }
         assertTrue(few.isEmpty(), "fewer than 3 reads: $few")
+        val unread = rare.map { it.second }.filter { (reads[it] ?: 0) == 0 }
+        assertTrue(unread.isEmpty(), "never read: $unread")
     }
 
     @Test fun failedHeaderSwitchDoesNotMisaddress() = runTest {
@@ -381,11 +406,15 @@ class TripRecorderLearningTest {
         val failedVsa = log.indexOfFirst { it.third == "ATSHDA28F1" }
         assertTrue(failedVsa >= 0)
         // The block request that needed the failed switch is not sent.
-        assertTrue(log[failedVsa + 1].third != "224000", "${log.subList(failedVsa, failedVsa + 3)}")
+        assertTrue(!log[failedVsa + 1].third.startsWith("2240"), "${log.subList(failedVsa, failedVsa + 3)}")
         // Nothing is ever sent to the wrong module: the header is re-sent after each failure.
         val trip = car.afterTripStart()
-        assertTrue(trip.filter { it.third == "224000" }.all { it.second == "DA28F1" }, "$trip")
-        assertTrue(trip.filter { it.third.startsWith("22") && it.third != "224000" }.all { it.second == "DA0EF1" }, "$trip")
+        fun headerFor(cmd: String) = when {
+            cmd == "227022" -> "DA60F1"
+            cmd.startsWith("2240") -> "DA28F1"
+            else -> "DA0EF1"
+        }
+        assertTrue(trip.filter { it.third.startsWith("22") }.all { it.second == headerFor(it.third) }, "$trip")
         assertTrue(trip.filter { it.third.startsWith("01") }.all { it.second == "DA0EF1" }, "$trip")
         assertTrue(log.count { it.third == "ATSHDA28F1" } >= 2 && log.count { it.third == "ATSHDA0EF1" } >= 3)
         assertTrue(sink.samples.any { it.key == "did_4000" }, "the VSA block is read once the switch works")
@@ -423,10 +452,131 @@ class TripRecorderLearningTest {
         val store = MemoryStore(mapOf(engineA to BlockClass.MOVING, engineB to BlockClass.MOVING, vsaA to BlockClass.STEADY))
         // The request carrying rpm (sent every round) takes 690 ms: rounds of 690–790 ms.
         val car = car(pollExtraMs = { cmd -> if ("0C" in cmd.drop(2).chunked(2)) 640L else 0L })
-        record(car, sink, store = store, untilMs = 30_000)
+        // No priority blocks: they lead every turn and would use up these rounds' time before the scheduler's picks.
+        record(car, sink, store = store, priority = emptyList(), untilMs = 30_000)
         val reads = car.afterTripStart().map { it.third }.filter { it.startsWith("22") && it != "22F110" }
         assertTrue(reads.count { it == "222610" || it == "222611" } >= 10, "engine blocks read: $reads")
         assertTrue(reads.none { it == "224000" }, "the VSA read never fits these rounds: $reads")
         assertTrue(sink.samples.any { it.key == "did_2610" } && sink.samples.any { it.key == "did_2611" })
+    }
+
+    /** The log index of each standard round's first request (the one carrying rpm), after trip start. */
+    private fun LearningCar.roundStarts(): List<Int> {
+        val trip = afterTripStart()
+        return trip.indices.filter { i -> trip[i].third.startsWith("01") && "0C" in trip[i].third.drop(2).chunked(2) }
+    }
+
+    @Test fun priorityBlocksReadEveryRound() = runTest {
+        val sink = FakeRecordSink()
+        val car = car()
+        record(car, sink, stop = { sink.starts.isNotEmpty() && testScheduler.currentTime >= sink.starts.single() + 6_000 })
+        val start = sink.starts.single()
+        // A round of priority reads every second: 5 rounds in the first 5 s of the trip (plus the one at the start).
+        for (id in HondaBlocks.priority) {
+            val key = "did_%04x".format(id.did)
+            val times = sink.samples.filter { it.key == key && it.tMs >= start }.map { it.tMs }
+            assertTrue(times.count { it < start + 5_500 } >= 5, "$key read at ${times.map { it - start }}")
+            assertTrue(times.zipWithNext { a, b -> b - a }.all { it in 1_000..1_500 }, "$key read at ${times.map { it - start }}")
+            val stat = sink.blockStat(id.did)
+            assertEquals(stat.requests, stat.answered, "$stat")
+        }
+        // Priority blocks answer on their own module's header.
+        val trip = car.afterTripStart()
+        assertTrue(trip.filter { it.third == "224004" }.all { it.second == "DA28F1" }, "$trip")
+        assertTrue(trip.filter { it.third == "222301" || it.third == "222322" }.all { it.second == "DA0EF1" }, "$trip")
+    }
+
+    @Test fun odometerReadAtStartAndStoredRaw() = runTest {
+        val sink = FakeRecordSink()
+        val car = car()
+        val statuses = record(car, sink, untilMs = 20_000)
+        val odo = sink.samples.filter { it.key == "did_7022" }
+        assertEquals(1, odo.size, "$odo")
+        assertEquals("18DAF160", odo.single().source)
+        assertEquals(ODOMETER_DATA, odo.single().raw)
+        assertNull(odo.single().value)
+        // In the first round: after its standard request, before the second round's.
+        val trip = car.afterTripStart()
+        val rounds = car.roundStarts()
+        val read = trip.indexOfFirst { it.third == "227022" }
+        assertTrue(read in rounds[0]..rounds[1], "odometer at $read, rounds start at ${rounds.take(3)}")
+        assertEquals("ATSHDA60F1", trip[read - 1].third)
+        assertEquals("DA60F1", trip[read].second)
+        // Back to the engine before the next standard request.
+        assertTrue(trip.subList(read, rounds[1]).any { it.third == "ATSHDA0EF1" }, "${trip.subList(read, rounds[1])}")
+        assertEquals(PollStat("18DAF160", 0x227022, 1, 1), sink.blockStat(0x7022))
+        // The live screen sees the decoded odometer.
+        val live = statuses.filterIsInstance<RecorderStatus.Recording>().last().latest
+        assertEquals(123456.0, live["odometer_car"]?.first)
+    }
+
+    @Test fun odometerReadWithLearningOff() = runTest {
+        val sink = FakeRecordSink()
+        val car = car()
+        record(car, sink, config = RecorderConfig(), stop = { sink.starts.isNotEmpty() && testScheduler.currentTime >= sink.starts.single() + 61_000 })
+        assertEquals(listOf("227022", "227022"), car.mode22().map { it.third }, "at start and a minute later")
+        val odo = sink.samples.filter { it.key == "did_7022" }
+        assertEquals(2, odo.size)
+        assertTrue(odo[1].tMs - odo[0].tMs in 60_000..61_000, "${odo.map { it.tMs }}")
+        assertTrue(odo.all { it.source == "18DAF160" && it.raw == ODOMETER_DATA })
+    }
+
+    @Test fun noOdometerWithoutTheHondaEngine() {
+        val engine = EcuInfo(HondaBlocks.ENGINE_RESPONSE, setOf(0x0C), emptySet(), emptySet())
+        val honda = DiscoveryReport(emptyMap(), listOf(engine), null, true, 40.0)
+        assertTrue(odometerApplies(honda))
+        // After the slow-timing fallback (ATSTFF) a silent cluster would cost about 1 s and stall the standard readings.
+        assertFalse(odometerApplies(honda.copy(adapterInfo = mapOf("SLOW_TIMING" to "replied: 18DAF10E"))))
+        assertFalse(odometerApplies(honda.copy(ecus = listOf(engine.copy(responseHeader = 0x7E8)))))
+    }
+
+    @Test fun noOdometerOnSlowTimingTrip() = runTest {
+        val sink = FakeRecordSink()
+        val car = car(slowTiming = true, silent = setOf(0x7022))
+        record(car, sink, stop = { sink.starts.isNotEmpty() && testScheduler.currentTime >= sink.starts.single() + 20_000 })
+        val start = sink.starts.single()
+        assertTrue(car.log.any { it.third == "ATSTFF" }, "discovery needed the slow reply timeout")
+        assertTrue(car.log.none { it.third == "227022" || it.third == "ATST32" }, "${car.mode22()}")
+        val rpm = sink.samples.filter { it.key == "rpm" && it.tMs >= start }.map { it.tMs }
+        assertTrue(rpm.size >= 20 && rpm.zipWithNext { a, b -> b - a }.max() <= 1_000, "rpm at ${rpm.map { it - start }}")
+    }
+
+    @Test fun odometerOnlyTripUsesShortReplyTimeout() = runTest {
+        val sink = FakeRecordSink()
+        val car = car()
+        record(car, sink, config = RecorderConfig(), untilMs = 10_000)
+        assertEquals("off", sink.events.single { it.type == "honda_learning" }.detail)
+        val cmds = car.log.map { it.third }
+        val timeout = cmds.indexOf("ATST32")
+        assertTrue(timeout >= 0 && timeout < cmds.indexOf("227022"), "ATST32 at $timeout, first 227022 at ${cmds.indexOf("227022")}")
+    }
+
+    @Test fun silentClusterDoesNotStopTrip() = runTest {
+        val sink = FakeRecordSink()
+        val car = car(silent = setOf(0x7022))
+        record(car, sink, stop = { sink.starts.isNotEmpty() && testScheduler.currentTime >= sink.starts.single() + 400_000 })
+        val start = sink.starts.single()
+        assertEquals(listOf("stopped"), sink.ends.map { it.reason }, "the trip ran until the test stopped it")
+        // Misses at the start, a minute and two minutes in; then 5 minutes' wait, so none before 420 s.
+        val odo = car.mode22().filter { it.third == "227022" }.map { it.first - start }
+        assertEquals(3, odo.size, "$odo")
+        assertTrue(odo.zipWithNext { a, b -> b - a }.all { it in 60_000..61_000 }, "$odo")
+        assertEquals(PollStat("18DAF160", 0x227022, 3, 0), sink.blockStat(0x7022))
+        assertTrue(sink.samples.none { it.key == "did_7022" })
+        // Standard readings never wait for it.
+        val rpm = sink.samples.filter { it.key == "rpm" && it.tMs >= start }.map { it.tMs }
+        assertTrue(rpm.zipWithNext { a, b -> b - a }.max() <= 1_000, "largest rpm gap")
+        assertTrue(rpm.last() >= start + 399_000)
+    }
+
+    @Test fun decodedValuesInLatestNotStored() = runTest {
+        val sink = FakeRecordSink()
+        // Wheel speed bytes 8-11 = 0x1F: 31 × 1.6 = 49.6 km/h each.
+        val wheels = "62" + "4004" + "0000000000000000" + "1F1F1F1F"
+        val statuses = record(car(override = { if (it == "224004") wheels else null }), sink, untilMs = 10_000)
+        val live = statuses.filterIsInstance<RecorderStatus.Recording>().map { it.latest }
+        assertTrue(live.any { it["wheel_speed_avg"]?.first == 49.6 }, "${live.lastOrNull()}")
+        assertTrue(sink.samples.any { it.key == "did_4004" && it.raw == "00000000000000001F1F1F1F" })
+        assertTrue(sink.samples.none { it.source == HondaDecoder.SOURCE || it.key.startsWith("wheel_speed") }, "decoded values not stored")
     }
 }

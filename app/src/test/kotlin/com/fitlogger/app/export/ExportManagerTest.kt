@@ -4,6 +4,7 @@ import com.fitlogger.app.data.FakeTripStore
 import com.fitlogger.app.data.WeatherEntity
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.export.WorkbookSheets
+import com.fitlogger.obd.fuel.FillUp
 import com.fitlogger.obd.warn.Warning
 import com.fitlogger.obd.export.driveId
 import com.fitlogger.obd.record.OncePerTripRecord
@@ -67,7 +68,7 @@ class ExportManagerTest {
         manager.writeWorkbook(bos, 0, Long.MAX_VALUE)
         val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
         assertEquals(
-            listOf("README", "Trip Summary", "OBD Vehicle Health", "Drive Context", "OBD Metrics", "All Readings", "Codes & Tests", "Warnings", "Events", "Odometer"),
+            listOf("README", "Trip Summary", "OBD Vehicle Health", "Drive Context", "OBD Metrics", "All Readings", "Codes & Tests", "Warnings", "Events", "Odometer", "Fuel-ups"),
             (0 until wb.numberOfSheets).map { wb.getSheetName(it) },
         )
         val readings = wb.getSheet("All Readings")
@@ -92,7 +93,7 @@ class ExportManagerTest {
             val tripCsv = "trips/${driveId(nov3, 60)}_$id.csv"
             assertEquals(
                 setOf(
-                    "fit-logger.xlsx", "trips_summary.csv", tripCsv, "codes_and_tests.csv", "warnings.csv", "trip_context.csv", "events.csv", "odometer.csv",
+                    "fit-logger.xlsx", "trips_summary.csv", tripCsv, "codes_and_tests.csv", "warnings.csv", "trip_context.csv", "events.csv", "odometer.csv", "fuel_ups.csv",
                     "README.md", "fit.db",
                 ),
                 entries.keys,
@@ -122,7 +123,7 @@ class ExportManagerTest {
         manager.writeWorkbook(bos, 0, Long.MAX_VALUE)
         val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
         assertEquals(
-            listOf("README", "Trip Summary", "OBD Vehicle Health", "Drive Context", "OBD Metrics", "All Readings", "Codes & Tests", "Warnings", "Events", "Odometer"),
+            listOf("README", "Trip Summary", "OBD Vehicle Health", "Drive Context", "OBD Metrics", "All Readings", "Codes & Tests", "Warnings", "Events", "Odometer", "Fuel-ups"),
             (0 until wb.numberOfSheets).map { wb.getSheetName(it) },
         )
         val dc = wb.getSheet("Drive Context")
@@ -229,5 +230,35 @@ class ExportManagerTest {
         val utc = manager.monthRanges(from, to, ZoneId.of("UTC"))
         assertEquals(Instant.parse("2026-11-01T00:00:00Z").toEpochMilli(), utc[0].second)
         assertTrue(manager.monthRanges(to, to, zone).isEmpty())
+    }
+
+    @Test fun zipHasFuelUpsCsv() = runBlocking {
+        trip(nov3)
+        // Fill-ups outside the exported range still appear; economy sits on the full fill that closes the tank.
+        store.fills += FillUp(1, nov3 - 86_400_000L * 40, 60, 30.0, 40.0, true, 1_000.0, "typed", null)
+        store.fills += FillUp(2, nov20, 120, 4.0, null, true, 1_100.0, "car", "Shell, \"super\"")
+        val bos = ByteArrayOutputStream()
+        manager.writeZip(bos, nov3 - 1000, nov3 + 1000, null)
+        val csv = String(zipEntries(bos.toByteArray()).getValue("fuel_ups.csv"), Charsets.UTF_8).trim().lines()
+        assertEquals(WorkbookSheets.fuelUpsHeader.joinToString(","), csv[0])
+        assertEquals(3, csv.size)
+        assertTrue(csv[1].startsWith("2026-09-24 "), csv[1])
+        assertTrue(csv[1].endsWith(",30.0,40.0,true,1000.0,typed,,"), csv[1])
+        assertTrue(csv[2].startsWith("2026-11-20 09:00:00.000,4.0,,true,1100.0,car,4.0,"), csv[2])
+        assertTrue(csv[2].endsWith("\"Shell, \"\"super\"\"\""), csv[2])
+        val wb = ByteArrayOutputStream().also { manager.writeWorkbook(it, nov3 - 1000, nov3 + 1000) }
+        val sheet = XSSFWorkbook(ByteArrayInputStream(wb.toByteArray())).getSheet("Fuel-ups")
+        assertEquals(2, sheet.lastRowNum)
+    }
+
+    @Test fun tripCsvDecodedRowHasUnit() = runBlocking {
+        val id = store.openTrip(nov3, 60, "Europe/Belgrade", report, "1.2.3")
+        store.insertSamples(id, listOf(Sample(nov3 + 100, "decoded", "cvt_ratio", 2.5, null)))
+        store.closeTrip(id, nov3 + 5_000, "engine_off", summary(5.0), emptyList(), false)
+        val bos = ByteArrayOutputStream()
+        manager.writeZip(bos, 0, Long.MAX_VALUE, null)
+        val csv = String(zipEntries(bos.toByteArray()).getValue("trips/${driveId(nov3, 60)}_$id.csv"), Charsets.UTF_8)
+        val row = csv.lines().first { "cvt_ratio" in it }
+        assertTrue(row.contains(",decoded,cvt_ratio,CVT ratio (drive / driven),2.5,ratio,"), row)
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -42,7 +43,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.fitlogger.app.data.ClosedTripRow
 import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.SummaryJson
+import com.fitlogger.app.data.TripCloser
+import com.fitlogger.app.data.SummaryRefresher
 import com.fitlogger.app.data.WeatherEntity
+import com.fitlogger.obd.export.WorkbookSheets
+import com.fitlogger.obd.fuel.TankEconomy
+import com.fitlogger.obd.fuel.TankResult
 import com.fitlogger.obd.record.TripSummarizer
 import com.fitlogger.obd.record.TripSummary
 import com.fitlogger.obd.warn.Warning
@@ -79,6 +85,8 @@ private val noteSaves = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedP
 fun TripsScreen(
     resumeTick: Int,
     onExport: () -> Unit,
+    onLogFillUp: () -> Unit,
+    onOpenFillUps: () -> Unit,
     onRestore: () -> Unit,
     /** A trip whose detail to open as soon as the list has loaded (from the after-trip notification), or null. */
     openTripId: Long? = null,
@@ -91,7 +99,11 @@ fun TripsScreen(
     var open by remember { mutableStateOf<TripItem?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(resumeTick) {
+    // Old trip summaries are recalculated in the background at app start; the list reloads when that ends.
+    val refreshProgress by SummaryRefresher.sharedProgress.collectAsState()
+    val refreshing = refreshProgress != null
+
+    LaunchedEffect(resumeTick, refreshing) {
         try {
             trips = withContext(Dispatchers.IO) { loadTrips(context) }
         } catch (e: Exception) {
@@ -130,6 +142,9 @@ fun TripsScreen(
     ) {
         Text("Trips", style = MaterialTheme.typography.headlineMedium)
         Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export") }
+        Button(onClick = onLogFillUp, modifier = Modifier.fillMaxWidth()) { Text("Log fill-up") }
+        Button(onClick = onOpenFillUps, modifier = Modifier.fillMaxWidth()) { Text("Fill-ups") }
+        refreshProgress?.let { (done, total) -> Text("Updating trip summaries… $done of $total") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val list = trips
@@ -158,14 +173,14 @@ private fun TripRowCard(item: TripItem, imperial: Boolean, onClick: () -> Unit) 
     val flags = buildList {
         if ((n["dtc_count"] ?: 0.0) > 0) add("DTC")
         if (r.shortTrip) add("short")
-        if (item.summary?.texts?.get("flags")?.contains("interrupted") == true) add("interrupted")
+        if (r.closeReason == TripCloser.REASON) add("interrupted")
     }
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(tripLocalTime(r.startMs, r.utcOffsetMin), fontSize = 20.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(Units.duration(dur))
-                n["distance_km"]?.let { Text(Units.display("distance_km", it, imperial)) }
+                (n["trip_distance_km"] ?: n["distance_km"])?.let { Text(Units.display("trip_distance_km", it, imperial)) }
                 n["economy_est_l_per_100km"]?.let { Text(Units.display("economy_est_l_per_100km", it, imperial) + " (est.)") }
             }
             if (flags.isNotEmpty()) Text(flags.joinToString(" | "), color = MaterialTheme.colorScheme.error)
@@ -182,6 +197,16 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
         value = withContext(Dispatchers.IO) { runCatching { RoomTripStore.get(context).warnings(item.row.id) }.getOrNull() }
     }
     val imperialUnits = imperial
+    // Fill-ups and typed odometer readings are blocking DB reads: load them off the main thread.
+    val tankAndOdo by produceState<Result<Pair<TankResult, Pair<Double?, Double?>>>?>(null, item.row.id) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val store = RoomTripStore.get(context)
+                TankEconomy.tankFor(item.row.startMs, store.fillUps()) to
+                    WorkbookSheets.odometerFor(item.row.startMs, item.row.endMs, store.odometer())
+            }
+        }
+    }
     val tripId = item.row.id
     val scope = rememberCoroutineScope()
     val weather by produceState<List<WeatherEntity>?>(null, tripId) {
@@ -243,6 +268,16 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
     ) {
         Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to trips") }
         Text(tripLocalTime(item.row.startMs, item.row.utcOffsetMin), style = MaterialTheme.typography.titleMedium)
+        TripHeaderCard(
+            headerRows(
+                item.summary,
+                tankAndOdo?.getOrNull()?.first ?: TankResult.NoFillUps,
+                tankAndOdo?.getOrNull()?.second ?: (null to null),
+                imperial,
+                warnings?.size,
+                loadFailed = tankAndOdo?.isFailure == true,
+            ),
+        )
         Text("Tags", style = MaterialTheme.typography.titleSmall)
         val currentTags = tags
         if (currentTags == null) {
@@ -298,6 +333,7 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
                 Text((if (w.live) "Live: " else "") + w.detail, fontSize = 15.sp, color = MaterialTheme.colorScheme.error)
             }
         }
+        Text("All numbers", style = MaterialTheme.typography.titleSmall)
         Text("Press and hold a row to see how it is computed.", fontSize = 14.sp)
         val s = item.summary
         if (s == null) {
@@ -309,10 +345,14 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
                     Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = { doc = key to docText }).padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(key, Modifier.weight(1f), fontSize = 15.sp)
+                    Text(summaryKeyLabel(key), Modifier.weight(1f), fontSize = 15.sp)
                     Text(value ?: "-", Modifier.weight(1f), fontSize = 15.sp)
                 }
             }
         }
     }
 }
+
+/** Row label in the "All numbers" list: CVT fluid temperature is never proven, so its rows say so. */
+internal fun summaryKeyLabel(key: String): String =
+    if (key.startsWith("cvt_fluid_temp")) "$key (unconfirmed)" else key

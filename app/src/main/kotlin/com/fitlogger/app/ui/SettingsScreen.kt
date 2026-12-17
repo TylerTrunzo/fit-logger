@@ -173,16 +173,16 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodyMedium,
         )
 
-        Text("Honda learning", style = MaterialTheme.typography.titleMedium)
+        Text("Honda readings (CVT, wheel speeds)", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hondaLearning) "Honda learning is on" else "Honda learning is off", Modifier.weight(1f))
+            Text(if (hondaLearning) "Honda readings are on" else "Honda readings are off", Modifier.weight(1f))
             Switch(checked = hondaLearning, onCheckedChange = {
                 hondaLearning = it
                 Prefs.app(context).edit().putBoolean(Prefs.KEY_HONDA_LEARNING, it).apply()
             })
         }
         Text(
-            "Records the car's Honda data blocks on every drive so they can be decoded. Standard readings update about half as often while this is on.",
+            "Records the car's Honda data blocks on every drive so they can be decoded. Standard readings update about half as often while this is on. The car's own odometer is read on every trip even when this switch is off.",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)

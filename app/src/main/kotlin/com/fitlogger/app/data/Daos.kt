@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 
 /** One closed trip for the Trips list. */
 data class ClosedTripRow(
@@ -15,6 +16,9 @@ data class ClosedTripRow(
     val shortTrip: Boolean,
     val summaryJson: String?,
 )
+
+/** A closed trip's id and its summary JSON (null when it has none). */
+data class SummaryRef(val id: Long, val json: String?)
 
 /** One closed trip for an export. */
 data class ExportTripRow(val id: Long, val startMs: Long, val endMs: Long, val utcOffsetMin: Int, val closeReason: String?)
@@ -64,6 +68,16 @@ interface TripDao {
     )
     fun closedBefore(beforeId: Long, limit: Int): List<ClosedTripRow>
 
+    @Query("SELECT closeReason FROM trip WHERE id = :tripId")
+    fun closeReason(tripId: Long): String?
+
+    /** Closed trips, oldest first, each with its summary JSON (null when none), for the version check. */
+    @Query(
+        "SELECT t.id AS id, s.json AS json FROM trip t LEFT JOIN trip_summary s ON s.tripId = t.id " +
+            "WHERE t.endMs IS NOT NULL ORDER BY t.startMs, t.id",
+    )
+    fun summaryRefs(): List<SummaryRef>
+
     @Query("SELECT endMs FROM trip WHERE id = :tripId")
     fun endMs(tripId: Long): Long?
 
@@ -105,6 +119,14 @@ interface SampleDao {
             "ORDER BY tMs, id LIMIT :limit",
     )
     fun page(tripId: Long, afterT: Long, afterId: Long, limit: Int): List<SampleEntity>
+
+    /** The newest raw sample of ([source], [key]) with a hex payload in [[minMs], [maxMs]]; only trips overlapping that window are searched (index use). */
+    @Query(
+        "SELECT * FROM sample WHERE raw IS NOT NULL AND tMs <= :maxMs AND tMs >= :minMs AND tripId IN " +
+            "(SELECT id FROM trip WHERE startMs <= :maxMs AND (endMs IS NULL OR endMs >= :minMs)) AND channelId IN " +
+            "(SELECT id FROM channel WHERE source = :source AND `key` = :key) ORDER BY tMs DESC, id DESC LIMIT 1",
+    )
+    fun latestRaw(source: String, key: String, maxMs: Long, minMs: Long): SampleEntity?
 
     /** The first (or, with [newest], the last) GPS reading of [key] that has a value: its time and value. */
     @Query(
@@ -256,3 +278,14 @@ data class ScanDone(val module: String, val request: String)
 
 /** One GPS reading: [tMs] and its non-null [value]. */
 data class GpsReading(val tMs: Long, val value: Double)
+
+@Dao
+interface FuelDao {
+    @Insert fun insert(f: FuelUpEntity): Long
+
+    @Update fun update(f: FuelUpEntity)
+
+    @Query("DELETE FROM fuel_up WHERE id = :id") fun delete(id: Long)
+
+    @Query("SELECT * FROM fuel_up ORDER BY tMs, id") fun all(): List<FuelUpEntity>
+}
