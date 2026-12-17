@@ -16,8 +16,13 @@ sealed interface Trigger {
     /**
      * TripService ended its session: neither probing nor connected. [connected] says the session had a link to the
      * adapter, [hadTrip] that it recorded a trip (a watch after a trip counts); both false when nothing is known.
+     * [linkLost]: the link dropped mid-trip and the reconnect window passed without the adapter coming back.
      */
-    data class RecorderIdle(val connected: Boolean = false, val hadTrip: Boolean = false) : Trigger
+    data class RecorderIdle(
+        val connected: Boolean = false,
+        val hadTrip: Boolean = false,
+        val linkLost: Boolean = false,
+    ) : Trigger
     /** The phone started charging (the one-time charging job fired); [onWifi] is true at home. */
     data class ChargingStarted(val onWifi: Boolean) : Trigger
     /** The phone was seen not charging: the next [ChargingStarted] counts as a new plug-in. */
@@ -81,6 +86,8 @@ data class AutoState(
  * - [Trigger.Pause] pauses: every trigger is ignored until [Trigger.Resume], leaving the vehicle, the car's Bluetooth
  *   disconnecting, or 4 h passing (a pause lasts "until the next trip"). The trigger that ends a pause by leaving is
  *   itself ignored; a trigger arriving after the 4 h is handled normally.
+ * - [Trigger.RecorderIdle] with `linkLost` (the adapter dropped mid-trip and did not come back) → [Decision.Probe] for
+ *   15 min at 20 s, without a quiet hour or back-off; paused or scanning → ignored.
  * - [Trigger.Boot] forgets probing / connected (nothing survives a reboot); the caller re-registers the triggers.
  */
 class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoState()) {
@@ -109,6 +116,7 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
     /** Quiet hour after a trip; back-off after a connected session that recorded none; nothing when never connected. */
     private fun idle(s: AutoState, t: Trigger.RecorderIdle, now: Long): AutoState = when {
         !t.connected -> s
+        t.linkLost -> s // no quiet hour or back-off: decide() asks for another probe at once
         t.hadTrip -> s.copy(backoffStep = 0, periodicNotBeforeMs = now + QUIET_MS)
         else -> s.copy(
             periodicNotBeforeMs = now + BACKOFF_MS[s.backoffStep],
@@ -152,6 +160,13 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
                 } else {
                     s.copy(chargingHandled = true, probing = true, lastAttemptMs = now) to
                         Decision.Probe(CHARGING_PROBE_WINDOW_MS, PROBE_INTERVAL_MS)
+                }
+            // The adapter dropped mid-trip and did not come back: keep looking (a scan or a pause already returned above).
+            is Trigger.RecorderIdle ->
+                if (t.linkLost && !s.scanning) {
+                    s.copy(probing = true, lastAttemptMs = now) to Decision.Probe(PROBE_WINDOW_MS, PROBE_INTERVAL_MS)
+                } else {
+                    s to Decision.Ignore
                 }
             is Trigger.ScanEnded ->
                 if (t.probe) {

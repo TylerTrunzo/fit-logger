@@ -4,6 +4,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.assertEquals
 
 class UnitsTest {
+    @Test fun partsSplitNumberAndUnit() {
+        assertEquals("62.1" to "mph", Units.parts("speed", 100.0, true))
+        assertEquals("5.0" to "L/100 km", Units.parts("economy_est_l_per_100km", 5.0, false))
+        assertEquals("-" to "mpg", Units.parts("economy_est_l_per_100km", 0.0, true))
+    }
     @Test fun mph() = assertEquals("62.1 mph", Units.display("speed", 100.0, true))
     @Test fun fahrenheit() = assertEquals("194.0 °F", Units.display("coolant_1", 90.0, true))
     @Test fun mpg() = assertEquals("47.0 mpg", Units.display("economy_est_l_per_100km", 5.0, true))

@@ -1,7 +1,12 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-17: **v0.5.0 is released** (PR #9 merged into `main`, `VERSION` 0.5.0). The repository is public.
+Last updated 2026-12-17: **v0.5.1** (Dashboard tab + keep looking after a lost link; `VERSION` 0.5.1) merged into `main`; the release workflow publishes it on merge. v0.5.0 before it (PR #9). The repository is public.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
+
+## Dashboard (v0.5.1)
+First tab: status bar, this trip's fuel estimate, tank / distance / time, coolant / battery / CVT. Code: `ui/DashboardScreen.kt` (screen) and `ui/DashboardLogic.kt` (status rules, texts, staleness). Live totals come from `TripSummarizer.Live` through `LiveTotalsKeeper`, so they use the same arithmetic as the trip card. Owner steps: `docs/superpowers/v0.5.1-owner-checklist.md`.
+After a lost link (reconnect window passed, trip closed as `link_lost`) the policy gets `RecorderIdle(linkLost = true)` and asks for a normal 15 min probe; the Live screen and notification say `adapter lost – looking again` until it connects or the search ends.
+Not yet checked on a phone: the fit-to-width text in portrait/landscape, and that the follow-up search start is accepted after a real link loss (relies on the battery-optimization exemption, like the other auto-starts).
 
 ## What this is
 An Android app (Kotlin) for the owner's **2019 Honda Fit** that logs as much real OBD-II data as
