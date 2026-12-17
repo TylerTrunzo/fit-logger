@@ -286,6 +286,9 @@ object TripSummarizer {
         val wheelIntervals = ArrayDeque<LongArray>()
         val pendingFill = ArrayDeque<Pending>()
 
+        /** Km of speed intervals still waiting for a wheel sample; read-only, unlike [finishWheel]. */
+        val pendingKm: Double get() = pendingFill.sumOf { it.km }
+
         // car odometer, CVT, converter slip
         var odoStart: Double? = null
         var odoEnd: Double? = null
@@ -508,6 +511,43 @@ object TripSummarizer {
         }
     }
 
+    private class Totals(
+        val fuelL: Double?,
+        val wheelTotal: Double?,
+        val coverage: Double?,
+        val useWheels: Boolean,
+        val tripDistance: Double?,
+        val economy: Double?,
+    )
+
+    /** Distance, fuel and economy from the accumulator; [fillKm] is the vehicle-speed fill counted so far. */
+    private fun totals(a: Acc, fillKm: Double): Totals {
+        val fuelL = a.fuelGrams?.let { it / PETROL_G_PER_L }
+        val wheelPart = a.wheelKm
+        val wheelTotal = wheelPart?.let { it + fillKm }
+        val coverage = if (wheelPart != null && wheelTotal != null && wheelTotal > 0.0) wheelPart / wheelTotal * 100.0 else null
+        val useWheels = coverage != null && coverage >= WHEEL_COVERAGE_MIN_PCT
+        val tripDistance = if (useWheels) wheelTotal else a.distanceKm
+        val economy = if (fuelL != null && tripDistance != null && tripDistance >= 0.5) fuelL / tripDistance * 100 else null
+        return Totals(fuelL, wheelTotal, coverage, useWheels, tripDistance, economy)
+    }
+
+    /**
+     * Running totals of one trip for a live display, computed by the same code as [summarize]. [complete] is false when
+     * the samples before the first one fed here (an earlier connection or app run) are missing.
+     */
+    class Live(val startMs: Long, val complete: Boolean) {
+        private val acc = Acc(startMs)
+
+        fun add(s: Sample) = acc.add(s)
+
+        /** Totals so far; speed intervals still waiting for a wheel sample count as fill but stay pending. */
+        fun snapshot(): LiveTotals {
+            val t = totals(acc, acc.fillKm + acc.pendingKm)
+            return LiveTotals(t.tripDistance, t.fuelL, t.economy, complete)
+        }
+    }
+
     private val dtcKinds = linkedMapOf("dtc_stored" to "stored", "dtc_pending" to "pending", "dtc_permanent" to "permanent")
 
     /**
@@ -528,13 +568,13 @@ object TripSummarizer {
         a.finishWheel()
 
         val durationS = (endMs - startMs) / 1000.0
-        val fuelL = a.fuelGrams?.let { it / PETROL_G_PER_L }
+        val totals = totals(a, a.fillKm)
+        val fuelL = totals.fuelL
         val distance = a.distanceKm
-        val wheelPart = a.wheelKm
-        val wheelTotal = wheelPart?.let { it + a.fillKm }
-        val coverage = if (wheelPart != null && wheelTotal != null && wheelTotal > 0.0) wheelPart / wheelTotal * 100.0 else null
-        val useWheels = coverage != null && coverage >= WHEEL_COVERAGE_MIN_PCT
-        val tripDistance = if (useWheels) wheelTotal else distance
+        val wheelTotal = totals.wheelTotal
+        val coverage = totals.coverage
+        val useWheels = totals.useWheels
+        val tripDistance = totals.tripDistance
         val engineOnS = a.engineOnMs?.let { it / 1000.0 }
         fun st(key: String) = a.stats[key] ?: Stat()
         fun sec(ms: Long?) = ms?.let { it / 1000.0 }
@@ -617,7 +657,7 @@ object TripSummarizer {
         n["fuel_level_end"] = a.fuelLevelEnd
         n["fuel_used_est_l"] = fuelL
         n["fuel_est_lambda_missing_s"] = sec(a.lambdaMissingMs)
-        n["economy_est_l_per_100km"] = if (fuelL != null && tripDistance != null && tripDistance >= 0.5) fuelL / tripDistance * 100 else null
+        n["economy_est_l_per_100km"] = totals.economy
         n["catalyst_temp_max_c"] = st("catalyst_temp_b1s1").maxOrNull
         val dtc = dtcSummary(once, closeReason)
         n["dtc_count"] = dtc.count?.toDouble()
@@ -716,5 +756,16 @@ object TripSummarizer {
         val dl = Math.toRadians(lon2 - lon1)
         val h = sin(dp / 2) * sin(dp / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2)
         return 2 * EARTH_RADIUS_M * asin(sqrt(min(1.0, h)))
+    }
+}
+
+/** Keeps the [TripSummarizer.Live] totals of the current trip across recorder instances (one per connection). */
+class LiveTotalsKeeper {
+    private var live: TripSummarizer.Live? = null
+
+    @Synchronized
+    fun forTrip(startedMs: Long, tripAlreadyOpen: Boolean): TripSummarizer.Live {
+        live?.let { if (it.startMs == startedMs) return it }
+        return TripSummarizer.Live(startedMs, complete = !tripAlreadyOpen).also { live = it }
     }
 }

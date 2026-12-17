@@ -48,10 +48,11 @@ object TripRecorder {
         previousDistanceSinceClearKm: Double?,
         config: RecorderConfig = RecorderConfig(),
         blockStore: BlockClassStore? = null,
+        liveKeeper: LiveTotalsKeeper? = null,
     ): Flow<RecorderStatus> =
         run(
             transport, sink, transcript, clock, previousDistanceSinceClearKm, config, blockStore,
-            HondaBlocks.data, HondaBlocks.identification, HondaBlocks.priority,
+            HondaBlocks.data, HondaBlocks.identification, HondaBlocks.priority, liveKeeper,
         )
 
     /** [blocks], [identification] and [priority] replace the Honda catalog in tests; production always reads [HondaBlocks]. */
@@ -66,8 +67,9 @@ object TripRecorder {
         blocks: List<BlockId>,
         identification: List<BlockId>,
         priority: List<BlockId>,
+        liveKeeper: LiveTotalsKeeper? = null,
     ): Flow<RecorderStatus> = flow {
-        val r = Recorder(transport, sink, transcript, clock, previousDistanceSinceClearKm, config, blockStore, blocks, identification, priority)
+        val r = Recorder(transport, sink, transcript, clock, previousDistanceSinceClearKm, config, blockStore, blocks, identification, priority, liveKeeper)
         // `catch` sees upstream exceptions only, so an IOException thrown by the collector is never swallowed.
         emitAll(
             flow { r.run(this) }.catch { e ->
@@ -102,6 +104,7 @@ internal class Recorder(
     private val blocks: List<BlockId>,
     private val identification: List<BlockId>,
     private val priority: List<BlockId>,
+    private val liveKeeper: LiveTotalsKeeper? = null,
 ) {
     private val start = clock()
     private val gate = GatedTranscript(transcript)
@@ -116,6 +119,25 @@ internal class Recorder(
     private val singleUntil = HashMap<Int, Long>()
 
     private val buffer = ArrayList<Sample>()
+
+    /** The running trip's live totals; a failure while feeding them drops them (null) and never touches logging. */
+    private var live: TripSummarizer.Live? = null
+
+    private fun feedLive(s: Sample) {
+        try {
+            live?.add(s)
+        } catch (e: Exception) {
+            live = null
+        }
+    }
+
+    private fun liveSnapshot(): LiveTotals? =
+        try {
+            live?.snapshot()
+        } catch (e: Exception) {
+            live = null
+            null
+        }
     private var lastFlushAt = start
     private var lastVoltageAt: Long? = null
 
@@ -291,6 +313,11 @@ internal class Recorder(
         val now = clock()
         val open = sink.openTripStartMs()
         val startedMs = open ?: now
+        live = try {
+            liveKeeper?.forTrip(startedMs, open != null) ?: TripSummarizer.Live(startedMs, open == null)
+        } catch (e: Exception) {
+            null
+        }
         stats.clear()
         latest.clear()
         lastAnswerAt = now
@@ -371,7 +398,7 @@ internal class Recorder(
             if (now - lastEmit >= STATUS_EVERY_MS) {
                 out.emit(
                     RecorderStatus.Recording(
-                        startedMs, valuesSinceEmit * 1000.0 / (now - lastEmit), latest.toMap(), dtcs, learning = learner != null,
+                        startedMs, valuesSinceEmit * 1000.0 / (now - lastEmit), latest.toMap(), dtcs, learning = learner != null, live = liveSnapshot(),
                     ),
                 )
                 lastEmit = now
@@ -482,11 +509,17 @@ internal class Recorder(
     internal fun addRaw(t: Long, source: String, key: String, bytes: ByteArray) {
         val s = Sample(t, source, key, null, hex(bytes))
         buffer += s
-        for (d in HondaDecoder.decode(s)) d.value?.let { latest[d.key] = it to t }
+        feedLive(s)
+        for (d in HondaDecoder.decode(s)) {
+            feedLive(d)
+            d.value?.let { latest[d.key] = it to t }
+        }
     }
 
     private fun addValue(t: Long, source: String, key: String, v: Double) {
-        buffer += Sample(t, source, key, v, null)
+        val s = Sample(t, source, key, v, null)
+        buffer += s
+        feedLive(s)
         latest[key] = v to t
         valuesSinceEmit++
         if (key == "rpm") {

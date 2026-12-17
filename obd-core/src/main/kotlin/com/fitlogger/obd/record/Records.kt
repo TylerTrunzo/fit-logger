@@ -78,6 +78,7 @@ sealed interface RecorderStatus {
         val latest: Map<String, Pair<Double, Long>>,
         val dtcs: List<String>,
         val learning: Boolean = false,
+        val live: LiveTotals? = null,
     ) : RecorderStatus
 
     /** [stats]: the poll counts collected so far for the current trip (so the caller can close it after a link loss). */
@@ -88,3 +89,9 @@ sealed interface RecorderStatus {
         val tripsThisConnection: Int = 0,
     ) : RecorderStatus
 }
+
+/**
+ * Distance, fuel and economy of the running trip, computed like the trip summary's. A value that cannot be computed is
+ * null; [complete] is false when the totals only cover samples since the app last (re)connected to a trip already open.
+ */
+data class LiveTotals(val distanceKm: Double?, val fuelUsedL: Double?, val economyLPer100km: Double?, val complete: Boolean)

@@ -156,8 +156,9 @@ class TripRecorderTest {
         untilMs: Long = Long.MAX_VALUE,
         config: RecorderConfig = RecorderConfig(),
         stop: () -> Boolean = { false },
+        liveKeeper: LiveTotalsKeeper? = null,
     ): List<RecorderStatus> =
-        TripRecorder.run(car.adapter, sink, transcript, clock(), previousKm, config)
+        TripRecorder.run(car.adapter, sink, transcript, clock(), previousKm, config, null, liveKeeper)
             .transformWhile { emit(it); testScheduler.currentTime < untilMs && !stop() }
             .toList()
 
@@ -291,6 +292,25 @@ class TripRecorderTest {
         assertTrue(sink.samples.any { it.key == "rpm" })
         assertTrue("03" !in car.sent().dropWhile { it != "010C0D" }, "no once-per-trip reads on a continued trip")
         assertEquals(0L, statuses.filterIsInstance<RecorderStatus.Recording>().last().startedMs)
+    }
+
+    @Test fun recordingStatusCarriesLiveTotals() = runTest {
+        val statuses = record(car(), FakeRecordSink(), untilMs = 20_000)
+        val live = statuses.filterIsInstance<RecorderStatus.Recording>().last().live
+        assertTrue(live != null && live.complete && live.distanceKm!! > 0.0)
+    }
+
+    @Test fun liveTotalsContinueAcrossReconnectWithSharedKeeper() = runTest {
+        val keeper = LiveTotalsKeeper()
+        val sink = FakeRecordSink()
+        val first = record(car(), sink, untilMs = 20_000, liveKeeper = keeper)
+        val before = first.filterIsInstance<RecorderStatus.Recording>().last().live!!
+        // the app keeps the trip open when the link drops
+        sink.open = sink.starts.single()
+        val second = record(car(), sink, untilMs = testScheduler.currentTime + 20_000, liveKeeper = keeper)
+        val after = second.filterIsInstance<RecorderStatus.Recording>().last().live!!
+        assertTrue(after.complete)
+        assertTrue(after.distanceKm!! >= before.distanceKm!!)
     }
 
     @Test fun linkLossEndsFlowWithoutTripEnd() = runTest {
