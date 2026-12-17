@@ -1,8 +1,7 @@
 # Fit Logger — handoff (read this first in a new session)
 
 Last updated 2026-12-17: **v0.5.0 is released** (PR #9 merged into `main`, `VERSION` 0.5.0). The repository is public.
-It is not merged or released yet: CI and the release workflow cannot run because GitHub reports the owner's account
-payments failed / spending limit. v0.4.1 is the latest release and is on the owner's phone. See "Next".
+GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
 
 ## What this is
 An Android app (Kotlin) for the owner's **2019 Honda Fit** that logs as much real OBD-II data as
