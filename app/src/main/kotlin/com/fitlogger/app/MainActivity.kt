@@ -97,7 +97,7 @@ private val LargeTypography = Typography(
     labelLarge = TextStyle(fontSize = 20.sp),
 )
 
-/** Top-level screens shown by [MainActivity]; Live, Trips and Settings are the bottom-navigation tabs. */
+/** Top-level screens shown by [MainActivity]; Dashboard, Live, Trips and Settings are the bottom-navigation tabs. */
 enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups, Scan, LearningTest, FillUps, FillUp, Dashboard }
 
 class MainActivity : ComponentActivity() {
@@ -118,7 +118,7 @@ class MainActivity : ComponentActivity() {
         scheduleBackups(this) // daily automatic backup; idempotent
         scheduleWeather(this) // daily weather backfill on Wi-Fi; idempotent
         com.fitlogger.app.data.SummaryRefresher.start(this) // recalculates old trip summaries once; ignored while running
-        // The setup walkthrough on first run, otherwise the Live tab.
+        // The setup walkthrough on first run, otherwise the Dashboard.
         readTagTripId(intent)
         val start = when {
             pendingTripId.value != null -> Screen.Trips

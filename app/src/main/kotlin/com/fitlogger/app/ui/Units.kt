@@ -40,8 +40,8 @@ object Units {
 
     private fun fmt(v: Double, decimals: Int) = String.format(Locale.US, "%.${decimals}f", v)
 
-    /** [siValue] of [key] as text with its unit, converted to US units when [imperial]. */
-    fun display(key: String, siValue: Double, imperial: Boolean): String {
+    /** [siValue] of [key] as converted number text and its unit, converted to US units when [imperial]. Economy ≤ 0 imperial gives "-". */
+    fun parts(key: String, siValue: Double, imperial: Boolean): Pair<String, String> {
         val unit = unitOf(key)
         val (v, u) = when {
             imperial && unit == "km/h" -> siValue / KM_PER_MI to "mph"
@@ -50,14 +50,20 @@ object Units {
             imperial && unit == "kPa" -> siValue * PSI_PER_KPA to "psi"
             imperial && unit == "L" -> siValue / L_PER_GAL to "gal"
             imperial && unit == "L/100 km" -> {
-                if (siValue <= 0.0) return "-"
+                if (siValue <= 0.0) return "-" to "mpg"
                 MPG_FACTOR / siValue to "mpg"
             }
             else -> siValue to unit
         }
         val decimals = if (u == "rpm" || u == "%" || isCount(key)) 0 else 1
-        val text = fmt(v, decimals)
-        return if (u.isEmpty() || u == "count") text else "$text $u"
+        return fmt(v, decimals) to (if (u == "count") "" else u)
+    }
+
+    /** [siValue] of [key] as text with its unit, converted to US units when [imperial]. */
+    fun display(key: String, siValue: Double, imperial: Boolean): String {
+        val (text, unit) = parts(key, siValue, imperial)
+        if (text == "-") return text
+        return if (unit.isEmpty()) text else "$text $unit"
     }
 
     /** Human duration for lists: "45 s", "12 min", "1 h 05 min". */

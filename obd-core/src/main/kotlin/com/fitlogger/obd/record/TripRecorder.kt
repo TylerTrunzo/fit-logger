@@ -127,7 +127,7 @@ internal class Recorder(
         try {
             live?.add(s)
         } catch (e: Exception) {
-            live = null
+            dropLive()
         }
     }
 
@@ -135,9 +135,15 @@ internal class Recorder(
         try {
             live?.snapshot()
         } catch (e: Exception) {
-            live = null
+            dropLive()
             null
         }
+
+    private fun dropLive() {
+        val dropped = live
+        live = null
+        liveKeeper?.discard(dropped)
+    }
     private var lastFlushAt = start
     private var lastVoltageAt: Long? = null
 

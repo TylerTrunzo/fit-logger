@@ -15,6 +15,7 @@ private const val HOT_C = 108.0
 private const val LOW_VOLTS = 12.5
 private const val LOW_HOLD_MS = 60_000L
 private const val RUNNING_RPM = 500.0
+private const val MAX_GAP_MS = 10_000L
 
 private fun fresh(latest: Map<String, Pair<Double, Long>>, key: String, nowMs: Long, maxAgeMs: Long): Double? {
     val (v, t) = latest[key] ?: return null
@@ -25,7 +26,12 @@ private fun fresh(latest: Map<String, Pair<Double, Long>>, key: String, nowMs: L
 class BatteryWatch {
     private var sinceMs: Long? = null
 
+    private var lastUpdateMs: Long? = null
+
     fun update(latest: Map<String, Pair<Double, Long>>, nowMs: Long): Boolean {
+        // Composition pauses in the background; a gap means the hold time can no longer be trusted.
+        lastUpdateMs?.let { if (nowMs - it > MAX_GAP_MS) sinceMs = null }
+        lastUpdateMs = nowMs
         val volts = fresh(latest, "module_voltage", nowMs, FAST_STALE_MS)
         val rpm = fresh(latest, "rpm", nowMs, FAST_STALE_MS)
         if (volts == null || rpm == null || rpm <= RUNNING_RPM || volts >= LOW_VOLTS) {
@@ -38,6 +44,7 @@ class BatteryWatch {
 
     fun reset() {
         sinceMs = null
+        lastUpdateMs = null
     }
 }
 
@@ -52,7 +59,18 @@ data class DashView(
     val coolant: String,
     val battery: String,
     val cvt: String,
+    val tankLabel: String,
+    val distanceLabel: String,
+    val timeLabel: String,
+    val coolantLabel: String,
+    val batteryLabel: String,
+    val cvtLabel: String,
 )
+
+/** Number text only; the unit goes in the label ([unitLabel]). */
+private fun number(key: String, siValue: Double, imperial: Boolean) = Units.parts(key, siValue, imperial).first
+
+private fun unitLabel(key: String, imperial: Boolean) = Units.parts(key, 0.0, imperial).second
 
 private fun hoursMinutes(seconds: Double): String {
     val minutes = (seconds / 60.0).toLong().coerceAtLeast(0)
@@ -61,11 +79,16 @@ private fun hoursMinutes(seconds: Double): String {
 
 private fun economyText(lPer100km: Double?, imperial: Boolean): String {
     if (lPer100km == null || lPer100km <= 0.0) return DASH
-    return Units.display("economy_est_l_per_100km", lPer100km, imperial)
+    return number("economy_est_l_per_100km", lPer100km, imperial)
 }
 
 private fun distanceText(km: Double?, imperial: Boolean): String =
-    if (km == null) DASH else Units.display("trip_distance_km", km, imperial)
+    if (km == null) DASH else number("trip_distance_km", km, imperial)
+
+private class DashLabels(
+    val tank: String, val distance: String, val time: String,
+    val coolant: String, val battery: String, val cvt: String,
+)
 
 fun dashView(
     recorder: RecorderStatus?,
@@ -74,7 +97,18 @@ fun dashView(
     imperial: Boolean,
     batteryLow: Boolean,
     lastTrip: TripSummary?,
+    lastTripLoaded: Boolean = true,
 ): DashView {
+    val economyUnit = unitLabel("economy_est_l_per_100km", imperial)
+    val tempUnit = unitLabel("coolant_1", imperial)
+    val labels = DashLabels(
+        tank = "Tank %",
+        distance = "Distance ${unitLabel("trip_distance_km", imperial)}",
+        time = "Time h:min",
+        coolant = "Coolant $tempUnit",
+        battery = "Battery V",
+        cvt = "CVT $tempUnit (unconfirmed)",
+    )
     if (paused || recorder !is RecorderStatus.Recording) {
         val status = when {
             paused -> "Logging paused"
@@ -87,13 +121,19 @@ fun dashView(
             level = DashLevel.OFFLINE,
             statusText = status,
             headline = if (lastTrip == null) DASH else economyText(n?.get("economy_est_l_per_100km"), imperial),
-            headlineLabel = if (lastTrip == null) "No trips yet" else "last trip (estimate)",
+            headlineLabel = when {
+                !lastTripLoaded -> ""
+                lastTrip == null -> "No trips yet"
+                else -> "$economyUnit last trip (estimate)"
+            },
             tank = DASH,
             distance = distanceText(n?.get("trip_distance_km"), imperial),
             time = n?.get("duration_s")?.let(::hoursMinutes) ?: DASH,
             coolant = DASH,
             battery = DASH,
             cvt = DASH,
+            tankLabel = labels.tank, distanceLabel = labels.distance, timeLabel = labels.time,
+            coolantLabel = labels.coolant, batteryLabel = labels.battery, cvtLabel = labels.cvt,
         )
     }
     val latest = recorder.latest
@@ -120,12 +160,14 @@ fun dashView(
         level = level,
         statusText = text,
         headline = economyText(live?.economyLPer100km, imperial),
-        headlineLabel = if (live?.complete == false) "since reconnect (estimate)" else "this trip (estimate)",
-        tank = fuel?.let { Units.display("fuel_level", it, imperial) } ?: DASH,
+        headlineLabel = "$economyUnit " + if (live?.complete == false) "since reconnect (estimate)" else "this trip (estimate)",
+        tank = fuel?.let { number("fuel_level", it, imperial) } ?: DASH,
         distance = distanceText(live?.distanceKm, imperial),
         time = hoursMinutes((nowMs - recorder.startedMs) / 1000.0),
-        coolant = coolantC?.let { Units.display("coolant_1", it, imperial) } ?: DASH,
-        battery = volts?.let { Units.display("module_voltage", it, imperial) } ?: DASH,
-        cvt = cvtC?.let { Units.display("cvt_fluid_temp", it, imperial) } ?: DASH,
+        coolant = coolantC?.let { number("coolant_1", it, imperial) } ?: DASH,
+        battery = volts?.let { number("module_voltage", it, imperial) } ?: DASH,
+        cvt = cvtC?.let { number("cvt_fluid_temp", it, imperial) } ?: DASH,
+        tankLabel = labels.tank, distanceLabel = labels.distance, timeLabel = labels.time,
+        coolantLabel = labels.coolant, batteryLabel = labels.battery, cvtLabel = labels.cvt,
     )
 }

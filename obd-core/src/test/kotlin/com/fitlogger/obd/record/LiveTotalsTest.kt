@@ -101,4 +101,15 @@ class LiveTotalsTest {
         assertNotSame(b, k.forTrip(1000, false))
         assertNotNull(b.snapshot())
     }
+
+    @Test fun `discard drops only the given instance`() {
+        val k = LiveTotalsKeeper()
+        val a = k.forTrip(1000, false)
+        k.discard(TripSummarizer.Live(1000, true)) // a different instance: ignored
+        assertSame(a, k.forTrip(1000, true))
+        k.discard(a)
+        val b = k.forTrip(1000, true)
+        assertNotSame(a, b)
+        assertEquals(false, b.complete)
+    }
 }

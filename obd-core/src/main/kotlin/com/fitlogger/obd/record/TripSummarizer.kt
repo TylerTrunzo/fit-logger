@@ -768,4 +768,10 @@ class LiveTotalsKeeper {
         live?.let { if (it.startMs == startedMs) return it }
         return TripSummarizer.Live(startedMs, complete = !tripAlreadyOpen).also { live = it }
     }
+
+    /** Forgets [dropped] (after a failed feed) so a reconnect cannot be handed a half-fed instance. No-op for any other instance. */
+    @Synchronized
+    fun discard(dropped: TripSummarizer.Live?) {
+        if (dropped != null && live === dropped) live = null
+    }
 }

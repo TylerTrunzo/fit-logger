@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +70,7 @@ fun DashboardScreen(resumeTick: Int) {
     val imperial = remember(resumeTick) { Prefs.imperial(context) }
     val battery = remember { BatteryWatch() }
     var lastTrip by remember { mutableStateOf<TripSummary?>(null) }
+    var lastTripLoaded by remember { mutableStateOf(false) }
 
     val recording = state.recorder as? RecorderStatus.Recording
     LaunchedEffect(Unit) {
@@ -76,12 +79,18 @@ fun DashboardScreen(resumeTick: Int) {
             delay(1000)
         }
     }
-    LaunchedEffect(resumeTick, recording == null) {
-        if (recording == null) lastTrip = withContext(Dispatchers.IO) { loadLastTrip(context) }
+    // A lost-link trip closes up to 30 s after "Ended" is published, so reload on every offline status change
+    // (probing flips to false once the trip is closed) as well as when the screen resumes.
+    val offlineKey = if (recording == null) Triple(state.recorder?.javaClass, (state.recorder as? RecorderStatus.Ended)?.reason, state.probing) else null
+    LaunchedEffect(resumeTick, offlineKey) {
+        if (recording == null) {
+            lastTrip = withContext(Dispatchers.IO) { loadLastTrip(context) }
+            lastTripLoaded = true
+        }
     }
     // Updated on every tick (now changes each second); reset whenever we are not recording.
     val batteryLow = if (recording != null && !state.paused) battery.update(recording.latest, now) else false.also { battery.reset() }
-    val view = dashView(state.recorder, state.paused, now, imperial, batteryLow, lastTrip)
+    val view = dashView(state.recorder, state.paused, now, imperial, batteryLow, lastTrip, lastTripLoaded)
 
     DisposableEffect(Unit) {
         val window = context.findActivity()?.window
@@ -95,13 +104,9 @@ fun DashboardScreen(resumeTick: Int) {
         DashLevel.OFFLINE -> GREY
     }
     Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
-        Text(
-            view.statusText,
-            color = Color.White,
-            fontSize = 32.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().background(barColor).padding(vertical = 14.dp, horizontal = 8.dp),
+        FitText(
+            view.statusText, 32, 16, FontWeight.Bold,
+            Modifier.fillMaxWidth().background(barColor).padding(vertical = 14.dp, horizontal = 8.dp),
         )
         BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp)) {
             if (maxWidth > maxHeight) {
@@ -126,33 +131,46 @@ fun DashboardScreen(resumeTick: Int) {
 @Composable
 private fun Headline(v: DashView) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(v.headline, color = Color.White, fontSize = 88.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        Text(v.headlineLabel, color = Color.White, fontSize = 20.sp)
+        FitText(v.headline, 88, 40, FontWeight.Bold, Modifier.fillMaxWidth())
+        FitText(v.headlineLabel, 20, 12, FontWeight.Normal, Modifier.fillMaxWidth())
     }
 }
 
 @Composable
 private fun Numbers(v: DashView) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        Cell("Tank", v.tank, 40, Modifier.weight(1f))
-        Cell("Distance", v.distance, 40, Modifier.weight(1f))
-        Cell("Time", v.time, 40, Modifier.weight(1f))
+        Cell(v.tankLabel, v.tank, 40, Modifier.weight(1f))
+        Cell(v.distanceLabel, v.distance, 40, Modifier.weight(1f))
+        Cell(v.timeLabel, v.time, 40, Modifier.weight(1f))
     }
 }
 
 @Composable
 private fun Bottom(v: DashView) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        Cell("Coolant", v.coolant, 24, Modifier.weight(1f))
-        Cell("Battery", v.battery, 24, Modifier.weight(1f))
-        Cell("CVT (unconfirmed)", v.cvt, 24, Modifier.weight(1f))
+        Cell(v.coolantLabel, v.coolant, 24, Modifier.weight(1f))
+        Cell(v.batteryLabel, v.battery, 24, Modifier.weight(1f))
+        Cell(v.cvtLabel, v.cvt, 24, Modifier.weight(1f))
     }
 }
 
 @Composable
 private fun Cell(label: String, value: String, sizeSp: Int, modifier: Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, color = Color.White, fontSize = sizeSp.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        Text(label, color = Color.White, fontSize = 14.sp, textAlign = TextAlign.Center)
+        FitText(value, sizeSp, sizeSp / 2, FontWeight.Bold, Modifier.fillMaxWidth())
+        FitText(label, 14, 9, FontWeight.Normal, Modifier.fillMaxWidth())
     }
+}
+
+/** One line of white centred text that shrinks (down to [minSp]) instead of wrapping or being cut off. */
+@Composable
+private fun FitText(text: String, maxSp: Int, minSp: Int, weight: FontWeight, modifier: Modifier) {
+    BasicText(
+        text,
+        modifier = modifier,
+        style = TextStyle(color = Color.White, fontWeight = weight, textAlign = TextAlign.Center),
+        maxLines = 1,
+        softWrap = false,
+        autoSize = TextAutoSize.StepBased(minFontSize = minSp.sp, maxFontSize = maxSp.sp),
+    )
 }
