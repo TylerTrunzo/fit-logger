@@ -425,7 +425,7 @@ class TripService : Service() {
             // Read once per connection: a change in Settings applies from the next connection.
             val config = RecorderConfig(learning = Prefs.hondaLearning(this@TripService))
             TripRecorder.run(
-                t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm(), config, PrefsBlockClassStore(this@TripService),
+                t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm(), config, PrefsBlockClassStore(this@TripService), liveKeeper,
             ).collect { st ->
                 if (st is RecorderStatus.Recording) {
                     if (!gpsOn) {
@@ -824,6 +824,9 @@ class TripService : Service() {
         private val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         /** One marker write at a time, in arrival order (start / end pairs must not swap). */
         private val markDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+        /** Live trip totals for the Dashboard; one per process so a reconnect inside the same trip keeps them. */
+        private val liveKeeper = com.fitlogger.obd.record.LiveTotalsKeeper()
 
         private val _status = MutableStateFlow(ServiceState())
         val status: StateFlow<ServiceState> = _status.asStateFlow()

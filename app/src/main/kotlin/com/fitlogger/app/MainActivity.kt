@@ -78,6 +78,7 @@ import com.fitlogger.app.ui.TripsScreen
 import com.fitlogger.app.ui.Prefs
 import com.fitlogger.app.ui.ScanScreen
 import com.fitlogger.app.ui.SettingsScreen
+import com.fitlogger.app.ui.DashboardScreen
 import com.fitlogger.app.ui.SetupScreen
 import com.fitlogger.app.ui.hasPermission
 import com.fitlogger.app.ui.loadBonded
@@ -97,7 +98,7 @@ private val LargeTypography = Typography(
 )
 
 /** Top-level screens shown by [MainActivity]; Live, Trips and Settings are the bottom-navigation tabs. */
-enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups, Scan, LearningTest, FillUps, FillUp }
+enum class Screen { Setup, Live, Trips, Settings, Diagnostic, Export, Backups, Scan, LearningTest, FillUps, FillUp, Dashboard }
 
 class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
@@ -121,7 +122,7 @@ class MainActivity : ComponentActivity() {
         readTagTripId(intent)
         val start = when {
             pendingTripId.value != null -> Screen.Trips
-            Prefs.setupDone(this) -> Screen.Live
+            Prefs.setupDone(this) -> Screen.Dashboard
             else -> Screen.Setup
         }
         setContent {
@@ -172,7 +173,7 @@ class MainActivity : ComponentActivity() {
                         text = { Text(text) },
                     )
                 }
-                val tabs = listOf(Screen.Live to "Live", Screen.Trips to "Trips", Screen.Settings to "Settings")
+                val tabs = listOf(Screen.Dashboard to "Dashboard", Screen.Live to "Live", Screen.Trips to "Trips", Screen.Settings to "Settings")
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     bottomBar = {
@@ -195,8 +196,9 @@ class MainActivity : ComponentActivity() {
                         when (screen) {
                             Screen.Setup -> SetupScreen(resumeTick.intValue) {
                                 Prefs.app(this).edit().putBoolean(Prefs.KEY_SETUP_DONE, true).apply()
-                                screen = Screen.Live
+                                screen = Screen.Dashboard
                             }
+                            Screen.Dashboard -> DashboardScreen(resumeTick.intValue)
                             Screen.Live -> LiveScreen(
                                 resumeTick.intValue,
                                 onFix = { screen = Screen.Setup },

@@ -1,7 +1,10 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-17: **v0.5.0 is released** (PR #9 merged into `main`, `VERSION` 0.5.0). The repository is public.
+Last updated 2026-12-17: **v0.5.1 in review** (adds the Dashboard tab; `VERSION` 0.5.1). v0.5.0 is released (PR #9 merged into `main`). The repository is public.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
+
+## Dashboard (v0.5.1)
+First tab: status bar, this trip's fuel estimate, tank / distance / time, coolant / battery / CVT. Code: `ui/DashboardScreen.kt` (screen) and `ui/DashboardLogic.kt` (status rules, texts, staleness). Live totals come from `TripSummarizer.Live` through `LiveTotalsKeeper`, so they use the same arithmetic as the trip card. Owner steps: `docs/superpowers/v0.5.1-owner-checklist.md`.
 
 ## What this is
 An Android app (Kotlin) for the owner's **2019 Honda Fit** that logs as much real OBD-II data as
