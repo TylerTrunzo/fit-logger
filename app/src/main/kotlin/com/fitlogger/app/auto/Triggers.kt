@@ -93,26 +93,28 @@ internal fun handleTrigger(context: Context, t: Trigger) {
     executeDecision(ctx, AutoStartState.apply(ctx, t))
 }
 
-/** Carries out what the policy decided: starts or stops the probe in TripService. */
-internal fun executeDecision(ctx: Context, decision: Decision) {
-    when (val d = decision) {
-        is Decision.Probe -> startProbe(ctx, d.windowMs, d.intervalMs)
-        Decision.SingleAttempt -> startProbe(ctx, 0, AutoStartPolicy.PROBE_INTERVAL_MS)
-        Decision.StopProbe -> stopProbe(ctx)
-        Decision.EndWatch -> endWatch(ctx)
-        Decision.Ignore -> Unit
-    }
+/**
+ * Carries out what the policy decided: starts or stops the probe in TripService. Returns whether a probe start was
+ * issued and accepted. Also safe on the main thread when the decision comes from [AutoStartState.onIdle] (a probe or
+ * nothing): [AutoStartState.apply] writes with `apply()` on the main thread and its DB writes go to the io executor.
+ */
+internal fun executeDecision(ctx: Context, decision: Decision): Boolean = when (val d = decision) {
+    is Decision.Probe -> startProbe(ctx, d.windowMs, d.intervalMs)
+    Decision.SingleAttempt -> startProbe(ctx, 0, AutoStartPolicy.PROBE_INTERVAL_MS)
+    Decision.StopProbe -> { stopProbe(ctx); false }
+    Decision.EndWatch -> { endWatch(ctx); false }
+    Decision.Ignore -> false
 }
 
-private fun startProbe(ctx: Context, windowMs: Long, intervalMs: Long) {
+private fun startProbe(ctx: Context, windowMs: Long, intervalMs: Long): Boolean {
     val adapter = ctx.getSharedPreferences(TripService.ADAPTER_PREFS, Context.MODE_PRIVATE)
         .getString(TripService.PREF_DEVICE, null)
-    if (adapter.isNullOrEmpty()) return // nothing to look for yet
+    if (adapter.isNullOrEmpty()) return false // nothing to look for yet
     val intent = Intent(ctx, TripService::class.java)
         .setAction(TripService.ACTION_PROBE)
         .putExtra(TripService.EXTRA_WINDOW_MS, windowMs)
         .putExtra(TripService.EXTRA_INTERVAL_MS, intervalMs)
-    startTripServiceOrRecord(ctx, intent)
+    return startTripServiceOrRecord(ctx, intent)
 }
 
 /**

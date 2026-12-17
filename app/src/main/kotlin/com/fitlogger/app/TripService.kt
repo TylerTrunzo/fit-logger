@@ -289,16 +289,24 @@ class TripService : Service() {
         session = null
         if (s.linkLost) adapterLostAtMs = SystemClock.elapsedRealtime()
         // Before stopSelf: the follow-up search (after a lost link) is a start queued behind lastStartId, so it keeps the service.
-        reportIdle(s, s.linkLost)
-        if (s.endReason == PAUSED) showFinalNotification("Paused") else removeNotification()
+        val followUp = reportIdle(s)
+        // A follow-up search keeps the foreground notification: removing it would drop the service from the foreground
+        // and the queued start would re-enter it with masks recomputed from the background (possibly without location).
+        // Refused or not asked for: the notification goes as before.
+        if (!followUp) {
+            if (s.endReason == PAUSED) showFinalNotification("Paused") else removeNotification()
+        }
         // Only stops when no command arrived after the last one handled; a queued START keeps the service.
         stopSelf(lastStartId)
     }
 
     /** Tells the policy how the session went, then re-arms the charging start if the phone is not charging. */
-    private fun reportIdle(s: Session, linkLost: Boolean = false) {
-        runCatching { AutoStartState.onIdle(applicationContext, s.connected, s.hadTrip, linkLost) }
+    private fun reportIdle(s: Session): Boolean {
+        val followUp = runCatching {
+            AutoStartState.onIdle(applicationContext, s.connected, s.hadTrip, s.linkLost && !destroyed && s.endReason == null)
+        }.getOrDefault(false)
         runCatching { noteNotChargingIfUnplugged(applicationContext) }
+        return followUp
     }
 
     // ---- session (IO) ----
@@ -396,7 +404,12 @@ class TripService : Service() {
                 if (holdsWakeLock) releaseWakeLock() // not while a previous session it waited for still runs
                 publish(s.run) {
                     val r = it.recorder
-                    it.copy(probing = false, recorder = if (r == null || r is RecorderStatus.Ended) r else RecorderStatus.Ended(reason))
+                    it.copy(
+                        probing = false,
+                        recorder = if (r == null || r is RecorderStatus.Ended) r else RecorderStatus.Ended(reason),
+                        // The follow-up search is over (timeout or cancelled): its note must not outlive it.
+                        lastError = if (it.lastError == ADAPTER_LOST_NOTE) null else it.lastError,
+                    )
                 }
             }
         }

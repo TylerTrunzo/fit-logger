@@ -49,11 +49,11 @@ object AutoStartState {
 
     /**
      * Reports the end of a session and carries out the decision (a probe after a lost link). Runs on the caller's
-     * thread, which TripService needs: the start must be issued before it calls `stopSelf`.
+     * thread (main-thread safe), which TripService needs: the start must be issued before it calls `stopSelf`.
+     * Returns whether a probe start was issued and accepted.
      */
-    fun onIdle(context: Context, connected: Boolean, hadTrip: Boolean, linkLost: Boolean = false) {
+    fun onIdle(context: Context, connected: Boolean, hadTrip: Boolean, linkLost: Boolean = false): Boolean =
         executeDecision(context.applicationContext, apply(context, Trigger.RecorderIdle(connected, hadTrip, linkLost)))
-    }
 
     /** Feeds [t] to the policy with the persisted state and saves the state it leaves. */
     fun apply(context: Context, t: Trigger): Decision = synchronized(lock) {
