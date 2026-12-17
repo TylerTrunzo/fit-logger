@@ -70,3 +70,17 @@ unproven value as if it were a measurement.
 
 Exact font sizes and spacing within "status bar biggest-to-smallest: economy > tank/distance/time > small row";
 how the last finished trip is looked up (the existing closed-trip list is fine).
+
+## Addendum: keep looking after a lost link (also v0.5.1)
+
+Today, when the Bluetooth link drops mid-trip and the 30 s reconnect fails, the trip closes as `link_lost` and the
+auto-start policy treats it like any finished trip: a 60-minute quiet period during which the 15-minute periodic
+check is ignored. While driving, no other trigger fires (already in the vehicle, already charging, car Bluetooth
+already connected), so up to an hour can go unlogged without notice.
+
+Change: a session that ended because the reconnect after a lost link failed (a trip was open) reports that to the
+policy. The policy then sets no quiet period and asks for a normal probe (15 min, 20 s interval, with the usual fast
+first phase), unless paused or a scan owns the adapter. While that follow-up search runs, the notification and the
+Live screen say the adapter was lost and the app is looking again. Engine-off trip ends, user stops and pauses are
+unchanged. If the car was switched off and the adapter went to sleep before the trip ended, the only cost is a
+15-minute search.

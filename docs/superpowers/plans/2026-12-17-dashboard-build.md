@@ -118,3 +118,27 @@
 - [ ] **Step 4: Build** `./gradlew :app:assembleDebug :app:testDebugUnitTest :obd-core:test` — all pass.
 - [ ] **Step 5: Release docs.** `VERSION` → `0.5.1`. `docs/superpowers/v0.5.1-owner-checklist.md`: short plain-language steps (install over v0.5.0; app opens on Dashboard; with the car on: green bar, numbers fill in, screen stays on, turn the phone sideways; after the drive the trip card's fuel estimate matches the last dashboard number; imperial switch changes units). `docs/HANDOFF.md`: header "Last updated" line mentions v0.5.1 dashboard in build/released state, and a short section on the dashboard (where the code is, the live-totals rule). No personal details.
 - [ ] **Step 6: Commit** `app: dashboard screen (v0.5.1)`.
+
+---
+
+### Task 4: Keep looking for the adapter after a lost link
+
+**Files:**
+- Modify: `app/src/main/kotlin/com/fitlogger/app/auto/AutoStartPolicy.kt`, `app/src/main/kotlin/com/fitlogger/app/auto/AutoStartState.kt`, `app/src/main/kotlin/com/fitlogger/app/TripService.kt` (and wherever the probing notification / Live screen text is built, if needed)
+- Test: `app/src/test/kotlin/com/fitlogger/app/auto/AutoStartPolicyTest.kt`
+- Modify: `docs/superpowers/v0.5.1-owner-checklist.md`, `docs/HANDOFF.md` (one line each)
+
+**Interfaces:**
+- `Trigger.RecorderIdle(connected: Boolean = false, hadTrip: Boolean = false, linkLost: Boolean = false)`
+- `AutoStartState.onIdle(context, connected, hadTrip, linkLost: Boolean = false)` — must carry out the policy's decision (today the decision of `RecorderIdle` is discarded); reuse the decision execution in `auto/Triggers.kt` (`handleTrigger`'s `when`) rather than duplicating it.
+
+- [ ] **Step 1: Failing policy tests** in `AutoStartPolicyTest`:
+  - `RecorderIdle(connected = true, hadTrip = true, linkLost = true)` → `Decision.Probe(PROBE_WINDOW_MS, PROBE_INTERVAL_MS)`, state `probing = true`, `periodicNotBeforeMs` not set to a quiet period (a following `Periodic` is not blocked by a quiet hour once the probe has ended), `backoffStep` unchanged.
+  - Same trigger while paused → `Decision.Ignore`; while scanning → `Decision.Ignore`.
+  - `RecorderIdle(connected = true, hadTrip = true)` (no link loss) → unchanged behaviour: `Decision.Ignore` and a 60-minute quiet period.
+- [ ] **Step 2: Run** `./gradlew :app:testDebugUnitTest --tests '*AutoStartPolicyTest*'` — fails.
+- [ ] **Step 3: Policy.** Implement in `idle()` / `decide()`. Update the class KDoc bullet list.
+- [ ] **Step 4: Service.** Add `@Volatile var linkLost = false` to `Session`; set it where the reconnect after `LINK_LOST` fails and the trip is closed (`TripService.kt` ~line 359-363). `reportIdle` passes it. The follow-up probe must start even though `onSessionFinished` then calls `stopSelf(lastStartId)` — verify the new start is not swallowed (a start queued after the old start id keeps the service). While that follow-up search runs, the probing notification and the Live screen show that the adapter was lost (e.g. reuse `ServiceState.lastError` / the existing error line with text `adapter lost – looking again`), cleared on connect as other errors are.
+- [ ] **Step 5: Run** `./gradlew :app:assembleDebug :app:testDebugUnitTest` — pass.
+- [ ] **Step 6: Docs.** Checklist: one plain line ("If the adapter connection drops while driving, the app now keeps looking for 15 minutes and says so in its notification"). HANDOFF: one line under the v0.5.1 section.
+- [ ] **Step 7: Commit** `app: keep looking for the adapter after a lost link`.
