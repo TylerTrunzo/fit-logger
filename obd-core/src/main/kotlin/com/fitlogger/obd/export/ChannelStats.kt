@@ -42,7 +42,7 @@ object ChannelStats {
             a.lastT = s.tMs
         }
         val catalogOrder = (PidCatalog.all.flatMap { p -> p.channels.map { it.key } } +
-            listOf("adapter_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m"))
+            PidCatalog.nonPidKeys)
             .distinct()
         val ordered = catalogOrder.filter { it in accs } + accs.keys.filter { it !in catalogOrder }.sorted()
         val span = (endMs - startMs).toDouble()

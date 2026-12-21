@@ -201,6 +201,37 @@ class ExportManagerTest {
         assertEquals(listOf("trip_id", "drive_id", "time_local", "speed (km/h)"), header)
     }
 
+    @Test fun phoneSensorReadingsGetUnitHeaders() = runBlocking {
+        val id = store.openTrip(nov3, 60, "Europe/Belgrade", report, "1.2.3")
+        store.insertSamples(
+            id,
+            listOf(
+                Sample(nov3, "18DAF10E", "speed", 30.0, null),
+                Sample(nov3, "PHONE", "phone_pressure", 101.3, null),
+                Sample(nov3, "PHONE", "phone_accel_x", 0.25, null),
+                Sample(nov3, "PHONE", "phone_lin_accel_max", 1.5, null),
+                Sample(nov3, "PHONE", "phone_gyro_z", 2.0, null),
+                Sample(nov3, "18DAF10E", "rpm", 800.0, null),
+            ),
+        )
+        store.closeTrip(id, nov3 + 1_000, "engine_off", summary(1.0), emptyList(), false)
+        val bos = ByteArrayOutputStream()
+        manager.writeWorkbook(bos, 0, Long.MAX_VALUE)
+        val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
+        val header = wb.getSheet("All Readings").getRow(0).map { it.stringCellValue }
+        assertEquals(
+            listOf(
+                "trip_id", "drive_id", "time_local", "rpm (rpm)", "speed (km/h)",
+                "phone_accel_x (m/s²)", "phone_gyro_z (deg/s)", "phone_lin_accel_max (m/s²)", "phone_pressure (kPa)",
+            ),
+            header,
+        )
+        val zip = ByteArrayOutputStream()
+        manager.writeZip(zip, 0, Long.MAX_VALUE, null)
+        val csv = String(zipEntries(zip.toByteArray()).getValue("trips/${driveId(nov3, 60)}_$id.csv"), Charsets.UTF_8)
+        assertTrue(csv.contains("PHONE,phone_pressure,Phone barometer pressure,101.3,kPa,"), csv)
+    }
+
     @Test fun rangeFiltersTrips() = runBlocking {
         val early = trip(nov3)
         val late = trip(nov20)

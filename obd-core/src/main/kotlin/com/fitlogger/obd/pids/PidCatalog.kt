@@ -134,7 +134,22 @@ object PidCatalog {
         ch("gps_speed_kmh", "km/h", "Speed (GPS)"),
         ch("gps_bearing_deg", "deg", "Bearing (GPS)"),
         ch("gps_accuracy_m", "m", "Accuracy (GPS)"),
+        ch("phone_accel_x", "m/s²", "Phone acceleration X (phone axes, includes gravity)"),
+        ch("phone_accel_y", "m/s²", "Phone acceleration Y (phone axes, includes gravity)"),
+        ch("phone_accel_z", "m/s²", "Phone acceleration Z (phone axes, includes gravity)"),
+        ch("phone_gyro_x", "deg/s", "Phone rotation rate X (phone axes)"),
+        ch("phone_gyro_y", "deg/s", "Phone rotation rate Y (phone axes)"),
+        ch("phone_gyro_z", "deg/s", "Phone rotation rate Z (phone axes)"),
+        ch("phone_lin_accel_max", "m/s²", "Phone peak acceleration without gravity"),
+        ch("phone_pressure", "kPa", "Phone barometer pressure"),
+        ch("phone_battery_pct", "%", "Phone battery level"),
+        ch("phone_battery_temp", "°C", "Phone battery temperature"),
+        ch("phone_charging", "bool", "Phone charging (1 = plugged in)"),
+        ch("phone_thermal", "code", "Phone thermal status (Android, 0 = none to 6 = shutdown)"),
     )
+
+    /** Keys of the channels that are not Mode 01 PIDs (adapter voltage, phone GPS, phone sensors), in export order. */
+    val nonPidKeys: List<String> = nonPid.map { it.key }
 
     private val byKey: Map<String, Channel> =
         (all.flatMap { it.channels } + nonPid).associateBy { it.key }

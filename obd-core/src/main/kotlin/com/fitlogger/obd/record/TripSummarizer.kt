@@ -135,7 +135,7 @@ object TripSummarizer {
         "catalyst_temp_max_c" to "°C; maximum of catalyst_temp_b1s1 samples",
         "dtc_count" to "count; distinct decoded stored + pending + permanent codes from the trip-start reads and the " +
             "trip-end stored re-read (excluding none and undecodable replies); null if no DTC read answered",
-        "values_per_s" to "1/s; samples with a numeric value (all sources except values the app derived from raw Honda blocks) / duration_s",
+        "values_per_s" to "1/s; samples with a numeric value (all sources except values the app derived from raw Honda blocks and the phone's own sensors) / duration_s",
         "gap_count" to "count; intervals > 5 s between consecutive rpm samples",
         "longest_gap_s" to "s; longest interval between consecutive rpm samples",
         "honda_block_reads" to "count; raw Honda block samples (keys did_xxxx, undecoded) stored in the trip; 0 when learning was on " +
@@ -300,7 +300,7 @@ object TripSummarizer {
         val slipMovingValues = ArrayList<Double>()
         var slipMovingLe50 = 0
 
-        /** Raw Honda block samples (`did_xxxx`, no value); they count here, never in [numeric]. */
+        /** Raw Honda block samples (`did_xxxx`, no value); they count here, never in [numeric] (nor do decoded or phone samples). */
         var blockReads = 0
 
         fun add(s: Sample) {
@@ -308,7 +308,7 @@ object TripSummarizer {
             if (s.key.startsWith("did_")) blockReads++
             val v = s.value ?: return
             val t = s.tMs
-            if (s.source != HondaDecoder.SOURCE) numeric++
+            if (s.source != HondaDecoder.SOURCE && s.source != PHONE_SOURCE) numeric++
             latestV[s.key] = v
             latestT[s.key] = t
             when (s.key) {

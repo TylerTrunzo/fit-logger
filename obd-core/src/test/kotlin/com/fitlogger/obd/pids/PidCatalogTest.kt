@@ -32,7 +32,7 @@ class PidCatalogTest {
 
     @Test fun keysUniqueAndSnakeCase() {
         val keys = PidCatalog.all.flatMap { it.channels }.map { it.key } +
-            listOf("adapter_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m")
+            PidCatalog.nonPidKeys
         assertEquals(keys.size, keys.toSet().size)
         keys.forEach { assertTrue(Regex("^[a-z0-9_]+$").matches(it), it) }
         keys.forEach { assertTrue(PidCatalog.channel(it) != null, it) }
@@ -43,6 +43,36 @@ class PidCatalogTest {
         assertEquals("OBD Module Voltage", PidCatalog.channel("adapter_voltage")!!.label)
         assertEquals("Altitude (GPS)", PidCatalog.channel("gps_alt_m")!!.label)
         assertEquals("V", PidCatalog.channel("adapter_voltage")!!.unit)
+    }
+
+    @Test fun nonPidKeysIncludeGpsAndPhone() {
+        val keys = PidCatalog.nonPidKeys
+        assertEquals("adapter_voltage", keys.first())
+        assertTrue("gps_accuracy_m" in keys)
+        assertTrue(keys.indexOf("gps_accuracy_m") < keys.indexOf("phone_accel_x"))
+        assertEquals(
+            listOf(
+                "phone_accel_x", "phone_accel_y", "phone_accel_z", "phone_gyro_x", "phone_gyro_y", "phone_gyro_z",
+                "phone_lin_accel_max", "phone_pressure", "phone_battery_pct", "phone_battery_temp", "phone_charging", "phone_thermal",
+            ),
+            keys.filter { it.startsWith("phone_") },
+        )
+    }
+
+    @Test fun phoneChannelUnitsAndLabels() {
+        assertEquals("m/s²", PidCatalog.channel("phone_accel_x")!!.unit)
+        assertEquals("Phone acceleration X (phone axes, includes gravity)", PidCatalog.channel("phone_accel_x")!!.label)
+        assertEquals("deg/s", PidCatalog.channel("phone_gyro_z")!!.unit)
+        assertEquals("Phone rotation rate Z (phone axes)", PidCatalog.channel("phone_gyro_z")!!.label)
+        assertEquals("Phone peak acceleration without gravity", PidCatalog.channel("phone_lin_accel_max")!!.label)
+        assertEquals("kPa", PidCatalog.channel("phone_pressure")!!.unit)
+        assertEquals("Phone barometer pressure", PidCatalog.channel("phone_pressure")!!.label)
+        assertEquals("%", PidCatalog.channel("phone_battery_pct")!!.unit)
+        assertEquals("°C", PidCatalog.channel("phone_battery_temp")!!.unit)
+        assertEquals("bool", PidCatalog.channel("phone_charging")!!.unit)
+        assertEquals("code", PidCatalog.channel("phone_thermal")!!.unit)
+        PidCatalog.nonPidKeys.filter { it.startsWith("phone_") }
+            .forEach { assertTrue(PidCatalog.channel(it)!!.label.startsWith("Phone "), it) }
     }
 
     @Test fun everyPidHasFormula() = PidCatalog.all.forEach { assertTrue(it.formula.isNotBlank(), "pid ${it.pid}") }

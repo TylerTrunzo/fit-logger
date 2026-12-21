@@ -57,6 +57,19 @@ class TripSummarizerTest {
         assertEquals(2.0 / 200.0, summarize(s).numbers["values_per_s"]!!, 1e-9)
     }
 
+    @Test fun valuesPerSecondIgnoresPhoneSensorValues() {
+        val s = build {
+            at(1.0, "rpm", 800.0)
+            at(2.0, "rpm", 800.0)
+            at(1.0, "phone_accel_x", 0.3, "PHONE")
+            at(1.0, "phone_pressure", 101.3, "PHONE")
+            at(2.0, "phone_battery_pct", 80.0, "PHONE")
+        }
+        val r = summarize(s)
+        assertEquals(2.0 / 200.0, r.numbers["values_per_s"]!!, 1e-9)
+        assertEquals(summarize(build { at(1.0, "rpm", 800.0); at(2.0, "rpm", 800.0) }).numbers, r.numbers)
+    }
+
     @Test fun learningTextFromEvent() {
         val r = summarize(build { at(1.0, "rpm", 800.0) }, events = listOf(TripEvent(0, "honda_learning", "off")))
         assertEquals("off", r.texts["honda_learning"])
