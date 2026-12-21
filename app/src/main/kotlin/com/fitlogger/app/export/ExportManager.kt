@@ -303,7 +303,7 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
         private val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
         private val catalogOrder: List<String> = (PidCatalog.all.flatMap { p -> p.channels.map { it.key } } +
-            listOf("adapter_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m"))
+            listOf("adapter_voltage", "crank_voltage", "rest_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m"))
             .distinct()
 
         /** Catalog order, then keys the catalog does not know, alphabetically. */

@@ -23,7 +23,7 @@ data class TripSummary(val numbers: LinkedHashMap<String, Double?>, val texts: L
  */
 object TripSummarizer {
     /** Version of the summary's columns and rules; stored with each summary so old ones can be recalculated. */
-    const val VERSION = 2
+    const val VERSION = 3
 
     private const val GAP_MS = 5_000L
     private const val WHEEL_GAP_MS = 10_000L
@@ -118,6 +118,8 @@ object TripSummarizer {
         "adapter_voltage_avg" to "V; plain mean of adapter_voltage samples",
         "adapter_voltage_max" to "V; maximum of adapter_voltage samples",
         "adapter_voltage_before_start" to "V; last adapter_voltage sample before the first rpm sample > 0",
+        "crank_voltage_min" to "V; minimum of crank_voltage samples (adapter ATRV read back-to-back in the last 5 s before the engine started); null if the crank was not seen",
+        "rest_voltage" to "V; the rest_voltage sample (median adapter ATRV more than 3 s before the engine started); null if the crank was not seen",
         "running_voltage_min" to "V; minimum adapter_voltage while running (latest rpm > 500, ≤ 5 s old)",
         "running_samples_below_11v" to "count; adapter_voltage samples < 11 V while running; null if none while running",
         "running_s" to "s; sum of rpm intervals (≤ 5 s) starting with rpm > 500",
@@ -135,7 +137,8 @@ object TripSummarizer {
         "catalyst_temp_max_c" to "°C; maximum of catalyst_temp_b1s1 samples",
         "dtc_count" to "count; distinct decoded stored + pending + permanent codes from the trip-start reads and the " +
             "trip-end stored re-read (excluding none and undecodable replies); null if no DTC read answered",
-        "values_per_s" to "1/s; samples with a numeric value (all sources except values the app derived from raw Honda blocks) / duration_s",
+        "values_per_s" to "1/s; samples with a numeric value (all sources except values the app derived from raw Honda blocks and the " +
+            "crank_voltage / rest_voltage readings taken before the start) / duration_s",
         "gap_count" to "count; intervals > 5 s between consecutive rpm samples",
         "longest_gap_s" to "s; longest interval between consecutive rpm samples",
         "honda_block_reads" to "count; raw Honda block samples (keys did_xxxx, undecoded) stored in the trip; 0 when learning was on " +
@@ -257,6 +260,8 @@ object TripSummarizer {
         val runningVoltage = Stat()
         var runningBelow11 = 0
         var runningModuleVoltageMax: Double? = null
+        val crankVoltage = Stat()
+        var restVoltage: Double? = null
 
         // fuel estimate
         var prevMafT: Long? = null
@@ -308,6 +313,15 @@ object TripSummarizer {
             if (s.key.startsWith("did_")) blockReads++
             val v = s.value ?: return
             val t = s.tMs
+            // The crank-watch readings are taken before the trip starts; they never count as trip readings.
+            if (s.key == "crank_voltage") {
+                crankVoltage.add(v)
+                return
+            }
+            if (s.key == "rest_voltage") {
+                if (restVoltage == null) restVoltage = v
+                return
+            }
             if (s.source != HondaDecoder.SOURCE) numeric++
             latestV[s.key] = v
             latestT[s.key] = t
@@ -647,6 +661,8 @@ object TripSummarizer {
         minAvgMax("module_voltage_min", "module_voltage_avg", "module_voltage_max", "module_voltage")
         minAvgMax("adapter_voltage_min", "adapter_voltage_avg", "adapter_voltage_max", "adapter_voltage")
         n["adapter_voltage_before_start"] = a.adapterBeforeStart
+        n["crank_voltage_min"] = a.crankVoltage.minOrNull
+        n["rest_voltage"] = a.restVoltage
         n["running_voltage_min"] = a.runningVoltage.minOrNull
         n["running_samples_below_11v"] = if (a.runningVoltage.n > 0) a.runningBelow11.toDouble() else null
         n["running_s"] = sec(a.runningMs)

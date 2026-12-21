@@ -128,6 +128,8 @@ object PidCatalog {
 
     private val nonPid = listOf(
         ch("adapter_voltage", "V", "OBD Module Voltage"),
+        ch("crank_voltage", "V", "Battery voltage while cranking (adapter)"),
+        ch("rest_voltage", "V", "Battery voltage before the start (adapter)"),
         ch("gps_lat", "deg", "Latitude (GPS)"),
         ch("gps_lon", "deg", "Longitude (GPS)"),
         ch("gps_alt_m", "m", "Altitude (GPS)"),

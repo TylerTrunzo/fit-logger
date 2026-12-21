@@ -17,7 +17,7 @@ object Readme {
 
     private fun pidHex(pid: Int) = "%02X".format(pid)
 
-    private val nonPidKeys = listOf("adapter_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m")
+    private val nonPidKeys = listOf("adapter_voltage", "crank_voltage", "rest_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m")
 
     fun sheetRows(appVersion: String, exportedAtUtc: String, rangeText: String): List<List<String>> {
         val r = ArrayList<List<String>>()
@@ -75,7 +75,12 @@ object Readme {
         add("Raw readings", "poll_stat for blocks", "The database's poll_stat table counts block requests (answered and unanswered) under pid = 0x220000 | DID, e.g. DID 2610 is pid 0x222610. Negative or missing replies are only counted there, never stored as samples.")
         for (k in nonPidKeys) {
             val c = PidCatalog.channel(k) ?: continue
-            val how = if (k == "adapter_voltage") "adapter ATRV read every 15 s" else "phone GPS"
+            val how = when (k) {
+                "adapter_voltage" -> "adapter ATRV read every 15 s"
+                "crank_voltage" -> "adapter ATRV, read back-to-back while waiting for the engine; the last 5 s before the engine started"
+                "rest_voltage" -> "median adapter ATRV more than 3 s before the engine started"
+                else -> "phone GPS"
+            }
             add("Channels", c.key, "${c.label}; unit ${c.unit}; $how")
         }
         for ((k, doc) in TripSummarizer.columnDocs) add("Summary columns", k, doc)

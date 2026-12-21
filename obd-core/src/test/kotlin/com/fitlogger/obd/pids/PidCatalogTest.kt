@@ -32,7 +32,7 @@ class PidCatalogTest {
 
     @Test fun keysUniqueAndSnakeCase() {
         val keys = PidCatalog.all.flatMap { it.channels }.map { it.key } +
-            listOf("adapter_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m")
+            listOf("adapter_voltage", "crank_voltage", "rest_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m")
         assertEquals(keys.size, keys.toSet().size)
         keys.forEach { assertTrue(Regex("^[a-z0-9_]+$").matches(it), it) }
         keys.forEach { assertTrue(PidCatalog.channel(it) != null, it) }

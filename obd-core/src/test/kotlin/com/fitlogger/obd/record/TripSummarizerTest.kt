@@ -192,6 +192,34 @@ class TripSummarizerTest {
         assertEquals(14.1, n["adapter_voltage_max"])
     }
 
+    @Test fun crankAndRestVoltage() {
+        val base = build {
+            at(0.0, "adapter_voltage", 12.6, "ADAPTER")
+            at(1.0, "rpm", 0.0)
+            at(2.0, "rpm", 800.0)
+            at(2.5, "adapter_voltage", 14.1, "ADAPTER")
+            at(3.0, "rpm", 800.0)
+        }
+        val crank = build {
+            at(-6.0, "rest_voltage", 12.6, "ADAPTER")
+            at(-5.0, "crank_voltage", 12.6, "ADAPTER")
+            at(-4.0, "crank_voltage", 9.8, "ADAPTER")
+            at(-3.0, "crank_voltage", 11.9, "ADAPTER")
+        }
+        val without = summarize(base).numbers
+        val with = summarize(crank + base).numbers
+        assertEquals(9.8, with["crank_voltage_min"])
+        assertEquals(12.6, with["rest_voltage"])
+        assertNull(without["crank_voltage_min"])
+        assertNull(without["rest_voltage"])
+        for (k in listOf(
+            "adapter_voltage_min", "adapter_voltage_avg", "adapter_voltage_max", "adapter_voltage_before_start",
+            "running_voltage_min", "running_samples_below_11v", "values_per_s",
+        )) assertEquals(without[k], with[k], k)
+        assertEquals(12.6, with["adapter_voltage_before_start"])
+        assertEquals(14.1, with["running_voltage_min"])
+    }
+
     @Test fun economyNullUnderHalfKm() {
         val s = build {
             steps(0.0, 40.0).forEach { at(it, "speed", 36.0); at(it, "maf_a", 10.0) } // 0.4 km
@@ -217,6 +245,7 @@ class TripSummarizerTest {
             "distance_km", "gps_distance_km", "speed_avg_kmh", "maf_avg_gs", "fuel_used_est_l", "coolant_start_c",
             "warmup_s", "dtc_count", "catalyst_temp_max_c", "running_voltage_min", "running_samples_below_11v",
             "adapter_voltage_before_start", "economy_est_l_per_100km", "fuel_est_lambda_missing_s", "moving_s",
+            "crank_voltage_min", "rest_voltage",
         )) assertNull(r.numbers[k], k)
         assertEquals(800.0, r.numbers["rpm_avg"])
         assertNull(r.texts["dtc_codes"])
@@ -505,7 +534,7 @@ class TripSummarizerTest {
         assertEquals("vehicle speed", r.texts["trip_distance_source"])
         assertEquals(r.numbers["distance_km"], r.numbers["trip_distance_km"])
         assertTrue(newNumberKeys.all { it in r.numbers } && "trip_distance_km" in r.numbers)
-        assertEquals(2, TripSummarizer.VERSION)
+        assertEquals(3, TripSummarizer.VERSION)
     }
 
     @Test fun odometerFirstAndLast() {

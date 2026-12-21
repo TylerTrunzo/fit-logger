@@ -16,7 +16,9 @@ data class Sample(val tMs: Long, val source: String, val key: String, val value:
  * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`, `gps_error`,
  * `honda_learning` (detail `on` / `off`, right after `trip_start`: whether this trip reads Honda blocks),
  * `learning_marker` (the guided parked test: detail `<step>:start`, `<step>:end`, rev steps `<step>:end rpm=<average>`,
- * `<step>:skipped`, or `aborted:moving` when the car moved).
+ * `<step>:skipped`, or `aborted:moving` when the car moved),
+ * `crank_voltage` (after `trip_start` or `reconnect`: `rest 12.5 V, min 10.2 V` when the start was watched, or
+ * `not seen: <why>`).
  */
 data class TripEvent(val tMs: Long, val type: String, val detail: String)
 
@@ -49,7 +51,15 @@ data class RecorderConfig(
     val idleDisconnectMs: Long = 180_000,
     /** How long to stay connected after a trip ended, to catch an engine restart (e.g. a stop-and-go errand). */
     val afterTripWatchMs: Long = 20 * 60_000L,
+    /** Between RPM checks while waiting for the engine, when [crankWatch] is off. */
     val waitPollMs: Long = 2_000,
+    /**
+     * While waiting for the engine, read the adapter voltage (ATRV) back-to-back instead of sleeping, to catch the
+     * battery dip while the engine cranks (`crank_voltage` / `rest_voltage` samples and a `crank_voltage` event).
+     */
+    val crankWatch: Boolean = true,
+    /** With [crankWatch]: how often RPM is checked between the back-to-back voltage reads. */
+    val crankRpmEveryMs: Long = 1_000,
     val adapterVoltageEveryMs: Long = 15_000,
     val maxPidsPerRequest: Int = 6,
     val multiRetryAfterMs: Long = 60_000,
