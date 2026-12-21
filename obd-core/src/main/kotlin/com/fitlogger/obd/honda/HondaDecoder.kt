@@ -4,7 +4,8 @@ import com.fitlogger.obd.record.Sample
 
 /**
  * A reading derived from a raw Honda block. [how] names the block, bytes and formula (for the README);
- * [confirmed] is false for values the findings do not prove (CVT fluid temperature).
+ * [confirmed] is false for values the findings do not prove (none at present; the CVT fluid temperature was accepted
+ * by the owner in v0.5.2 and the README states how it was checked).
  */
 data class DecodedChannel(val key: String, val unit: String, val label: String, val how: String, val confirmed: Boolean)
 

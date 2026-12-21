@@ -87,9 +87,9 @@ into one dataset. No AI inside the app. iPhone is out of scope.
    (exports and the workbook were never committed); the signing keystore is in the repo but protected by its secret
    password. The repository is public now: never commit personal details (location, travel plans, VIN, exports).
 2. Done 2026-12-21: the owner decided the CVT temperature loses "unconfirmed" (no thermometer or scan tool will be used).
-   Basis: overnight cold-soak agreement with coolant (1 °C vs 3 °C at −7 °C outside), slower warm-up than coolant,
+   Basis: overnight cold-soak agreement with coolant (1 °C vs 3 °C on a cold morning), slower warm-up than coolant,
    72–84 °C motorway plateau, same coding as the proven coolant/IAT bytes. The export README states this basis. There is
-   still no CVT temperature alarm: set a limit from the owner's long-trip data first.
+   still no CVT temperature alarm: set a limit from later trip data first.
 3. Done 2026-11-25: the owner's exports (trips 1–18, events, scan) were analysed in a cloud session (data not kept).
    Odometer `22 7022` bytes 6–8 = km (`docs/superpowers/cluster-scan-findings.md`); Honda blocks in
    `docs/superpowers/honda-decode-findings.md`. The CONFIRMED values are now built (v0.5.0).
