@@ -185,4 +185,34 @@ class PhoneSensorsTest {
         src.onEvent!!(PhoneSensorEvent(PhoneSensorKind.PRESSURE, 0L, 1000f))
         assertTrue(got.isEmpty())
     }
+
+    @Test fun lateEventForClosedSecondIsNotWrittenTwice() {
+        val b = PhoneSensorBinner()
+        b.add(PhoneSensorKind.PRESSURE, 0, 1000f)
+        // Another sensor two seconds later closes the pressure second 0.
+        assertEquals(1, b.add(PhoneSensorKind.ACCEL, 2_000, 0f, 0f, 0f).count { it.key == "phone_pressure" })
+        // A late pressure event for second 0 must not re-open it.
+        assertTrue(b.add(PhoneSensorKind.PRESSURE, 500, 1020f).isEmpty())
+        val out = b.add(PhoneSensorKind.ACCEL, 5_000, 0f, 0f, 0f) + b.add(PhoneSensorKind.PRESSURE, 6_000, 0f)
+        assertTrue(out.none { it.key == "phone_pressure" && it.tMs == 0L }, out.toString())
+    }
+
+    @Test fun oldCallbacksDoNothingAfterStop() {
+        val src = FakeSource()
+        val got = mutableListOf<Sample>()
+        val p = PhoneSensors(src, { 10_000L }, { 0L }, { got += it }, {})
+        p.start()
+        val oldEvent = src.onEvent!!
+        val oldBattery = src.onBattery!!
+        oldEvent(PhoneSensorEvent(PhoneSensorKind.PRESSURE, 0L, 1000f))
+        p.stop()
+        oldEvent(PhoneSensorEvent(PhoneSensorKind.PRESSURE, 5_000_000_000L, 1000f)) // would close second 10 if alive
+        oldBattery(PhoneBatteryReading(50, 100, 250, 0, 0))
+        assertTrue(got.isEmpty())
+        p.start()
+        oldBattery(PhoneBatteryReading(50, 100, 250, 0, 0))
+        assertTrue(got.isEmpty(), "a callback of an earlier start stays dead after a restart")
+        src.onBattery!!(PhoneBatteryReading(50, 100, 250, 0, 0))
+        assertTrue(got.isNotEmpty())
+    }
 }

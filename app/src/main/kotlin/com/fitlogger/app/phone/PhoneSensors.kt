@@ -55,8 +55,8 @@ fun batteryToSamples(tMs: Long, r: PhoneBatteryReading): List<Sample> = buildLis
  * second: the mean of each axis for the accelerometer (m/s²) and gyroscope (rad/s → deg/s), the mean pressure
  * (hPa → kPa), and the largest vector magnitude for linear acceleration (m/s²). A second is complete when the same
  * sensor reports in a later second, or when any sensor reports two seconds later (so a sensor that goes quiet is not
- * held back). The second still open when recording stops is dropped. Events older than a sensor's open second and
- * non-finite values are ignored. Not thread-safe: feed it from one thread.
+ * held back). The second still open when recording stops is dropped. Events older than a sensor's open second, events
+ * for a second already written and non-finite values are ignored. Not thread-safe: feed it from one thread.
  */
 class PhoneSensorBinner {
     private class Bin(val second: Long) {
@@ -69,6 +69,9 @@ class PhoneSensorBinner {
 
     private val open = HashMap<PhoneSensorKind, Bin>()
 
+    /** The last second written per sensor: a late event for it (or earlier) is dropped, so no second is written twice. */
+    private val lastEmitted = HashMap<PhoneSensorKind, Long>()
+
     /** Adds one event at wall time [wallMs]; returns the samples of every second this event completed. */
     fun add(kind: PhoneSensorKind, wallMs: Long, x: Float, y: Float = 0f, z: Float = 0f): List<Sample> {
         val out = ArrayList<Sample>()
@@ -78,10 +81,12 @@ class PhoneSensorBinner {
             if ((k == kind && b.second < second) || b.second <= second - 2) {
                 emit(k, b, out)
                 open.remove(k)
+                lastEmitted[k] = b.second
             }
         }
         val values = if (kind == PhoneSensorKind.PRESSURE) listOf(x) else listOf(x, y, z)
-        if (values.all { it.isFinite() }) {
+        val written = lastEmitted[kind]
+        if (values.all { it.isFinite() } && (written == null || second > written)) {
             val b = open[kind]
             if (b == null || b.second == second) {
                 (b ?: Bin(second).also { open[kind] = it }).apply {
@@ -136,6 +141,9 @@ class AndroidPhoneSensorSource(private val context: Context) : PhoneSensorSource
     private var listener: SensorEventListener? = null
     private var batteryTick: Runnable? = null
 
+    /** Set by [stop] so a battery tick that is running never re-posts itself to a quitting looper. */
+    @Volatile private var stopped = false
+
     private val kinds = mapOf(
         Sensor.TYPE_ACCELEROMETER to PhoneSensorKind.ACCEL,
         Sensor.TYPE_GYROSCOPE to PhoneSensorKind.GYRO,
@@ -146,6 +154,7 @@ class AndroidPhoneSensorSource(private val context: Context) : PhoneSensorSource
     @Synchronized
     override fun start(onEvent: (PhoneSensorEvent) -> Unit, onBattery: (PhoneBatteryReading) -> Unit, onError: (Throwable) -> Unit) {
         if (thread != null) return
+        stopped = false
         val t = HandlerThread("phone-sensors").also { it.start() }
         val h = Handler(t.looper)
         thread = t
@@ -175,7 +184,9 @@ class AndroidPhoneSensorSource(private val context: Context) : PhoneSensorSource
             for (type in kinds.keys) {
                 try {
                     val s = sm.getDefaultSensor(type) ?: continue
-                    sm.registerListener(l, s, SensorManager.SENSOR_DELAY_GAME, h)
+                    if (!sm.registerListener(l, s, SensorManager.SENSOR_DELAY_GAME, h)) {
+                        onError(IllegalStateException("could not register phone sensor ${s.name} (type $type)"))
+                    }
                 } catch (x: Exception) {
                     onError(x)
                 }
@@ -188,7 +199,7 @@ class AndroidPhoneSensorSource(private val context: Context) : PhoneSensorSource
                 } catch (x: Throwable) {
                     onError(x)
                 }
-                h.postDelayed(this, PHONE_BATTERY_EVERY_MS)
+                if (!stopped) h.postDelayed(this, PHONE_BATTERY_EVERY_MS)
             }
         }
         batteryTick = tick
@@ -212,6 +223,7 @@ class AndroidPhoneSensorSource(private val context: Context) : PhoneSensorSource
     @Synchronized
     override fun stop() {
         val t = thread ?: return
+        stopped = true
         listener?.let { l -> runCatching { (context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.unregisterListener(l) } }
         batteryTick?.let { handler?.removeCallbacks(it) }
         t.quitSafely()
@@ -241,6 +253,9 @@ class PhoneSensors(
         this(AndroidPhoneSensorSource(context.applicationContext), wallNow, SystemClock::elapsedRealtimeNanos, onSamples, onError)
 
     private var started = false
+
+    /** Bumped by every [start] and [stop]: callbacks of an earlier start see a stale value and do nothing. */
+    @Volatile private var generation = 0L
     private var lastErrorLoggedMs: Long? = null
     private var errorLoggedThisTrip = false
 
@@ -251,9 +266,11 @@ class PhoneSensors(
         lastErrorLoggedMs = null
         errorLoggedThisTrip = false
         val binner = PhoneSensorBinner() // a fresh one per start: a stopped trip's open second is dropped
+        val gen = ++generation
         try {
             source.start(
                 { e ->
+                    if (gen != generation) return@start
                     try {
                         val wallMs = fixWallMs(wallNow(), elapsedNanos(), e.elapsedNanos)
                         val out = binner.add(e.kind, wallMs, e.x, e.y, e.z)
@@ -263,6 +280,7 @@ class PhoneSensors(
                     }
                 },
                 { r ->
+                    if (gen != generation) return@start
                     try {
                         val out = batteryToSamples(wallNow(), r)
                         if (out.isNotEmpty()) onSamples(out)
@@ -270,7 +288,7 @@ class PhoneSensors(
                         reportError(t)
                     }
                 },
-                ::reportError,
+                { t -> if (gen == generation) reportError(t) },
             )
         } catch (t: Throwable) {
             reportError(t)
@@ -281,6 +299,7 @@ class PhoneSensors(
     fun stop() {
         if (!started) return
         started = false
+        generation++
         try {
             source.stop()
         } catch (t: Throwable) {
