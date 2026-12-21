@@ -24,6 +24,12 @@ data class CrankVoltage(val crank: List<VoltReading>, val rest: VoltReading, val
         /** Readings older than this before the engine was seen running are the resting battery. */
         const val REST_BEFORE_MS = 3_000L
 
+        /**
+         * True when the watch's oldest buffered reading ([oldestMs]) is at least [CRANK_WINDOW_MS] before the engine
+         * was seen running ([detectedMs]); a shorter watch cannot tell a crank from a running engine's readings.
+         */
+        fun watchedLongEnough(oldestMs: Long, detectedMs: Long): Boolean = oldestMs <= detectedMs - CRANK_WINDOW_MS
+
         /** Null when there are no readings. [readings] must be time-ordered. */
         fun of(readings: List<VoltReading>, detectedMs: Long): CrankVoltage? {
             if (readings.isEmpty()) return null

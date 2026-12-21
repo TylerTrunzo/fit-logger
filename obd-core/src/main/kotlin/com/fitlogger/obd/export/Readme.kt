@@ -77,7 +77,7 @@ object Readme {
             val c = PidCatalog.channel(k) ?: continue
             val how = when (k) {
                 "adapter_voltage" -> "adapter ATRV read every 15 s"
-                "crank_voltage" -> "adapter ATRV, read back-to-back while waiting for the engine; the last 5 s before the engine started"
+                "crank_voltage" -> "adapter ATRV, read back-to-back while waiting for the engine; the last 5 s before the engine was seen running; the per-trip CSV keeps every reading (All Readings averages per second, which smooths the dip)"
                 "rest_voltage" -> "median adapter ATRV more than 3 s before the engine started"
                 else -> "phone GPS"
             }

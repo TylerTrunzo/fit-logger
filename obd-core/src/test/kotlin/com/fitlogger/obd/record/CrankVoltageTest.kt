@@ -13,6 +13,11 @@ class CrankVoltageTest {
         assertEquals(7.0, CrankVoltage.median(listOf(7.0)))
     }
 
+    @Test fun watchedLongEnough() {
+        assertEquals(true, CrankVoltage.watchedLongEnough(5_000, 10_000))
+        assertEquals(false, CrankVoltage.watchedLongEnough(5_001, 10_000))
+    }
+
     @Test fun noReadingsIsNull() = assertNull(CrankVoltage.of(emptyList(), 10_000))
 
     @Test fun crankWindowRestAndMin() {
