@@ -63,8 +63,8 @@ private class FakeCar(
     val override: (String, Int) -> String? = { _, _ -> null },
     /** From this time on, every write fails like a dropped Bluetooth link. */
     val failAtMs: Long? = null,
-    /** The adapter's battery voltage reading (ATRV) at a time. */
-    val volts: (Long) -> Double = { 12.4 },
+    /** The adapter's battery voltage reading (ATRV) at a time; null = the adapter does not answer (a timeout). */
+    val volts: (Long) -> Double? = { 12.4 },
 ) {
     private var protocol = "6"
     /** Every command with the virtual time it was answered. */
@@ -114,7 +114,7 @@ private class FakeCar(
             cmd == "ATZ" -> ok("ELM327 v1.4")
             cmd == "ATI" -> ok("ELM327 v1.4b")
             cmd == "STDI" -> ok("OBDLink MX+ r1")
-            cmd == "ATRV" -> ok(String.format(java.util.Locale.ROOT, "%.1fV", volts(t)))
+            cmd == "ATRV" -> volts(t)?.let { ok(String.format(java.util.Locale.ROOT, "%.1fV", it)) } ?: emptyList()
             cmd.startsWith("AT") -> ok("OK")
             cmd in bitmaps -> if (protocol == "7") ok(*frames(bitmaps.getValue(cmd))) else ok("NO DATA")
             cmd == "0600" -> ok(*frames("460080000000"))
@@ -150,7 +150,7 @@ class TripRecorderTest {
         dtc07: String = "4700",
         override: (String, Int) -> String? = { _, _ -> null },
         failAtMs: Long? = null,
-        volts: (Long) -> Double = { 12.4 },
+        volts: (Long) -> Double? = { 12.4 },
     ) = FakeCar(clock(), rpm, 112, dtc03, dtc07, override, failAtMs, volts)
 
     /** Runs until the flow completes, [stop] holds, or virtual time passes [untilMs] (checked at each status). */
@@ -548,5 +548,57 @@ class TripRecorderTest {
         // Only the 15 s adapter_voltage samples are handed over while waiting.
         val adapter = sink.samples.filter { it.key == "adapter_voltage" }
         assertTrue(adapter.size in 11..14, "${adapter.size}")
+    }
+
+    /** RPM replies by occurrence of the single `010C` request (1 = length learning, 2 = the wait's first check). */
+    private fun rpmByCheck(reply: (Int) -> String?): (String, Int) -> String? = { cmd, n -> if (cmd == "010C") reply(n) else null }
+
+    @Test fun crankWatchFirstCheckUnansweredThenRunningIsTooShort() = runTest {
+        val sink = FakeRecordSink()
+        // Reconnect with the engine running: the first check gets no answer, the next one (1 s later) sees 800 rpm.
+        val car = car(override = rpmByCheck { n -> if (n == 2) "NO DATA" else null }, volts = { 14.1 })
+        record(car, sink, untilMs = 15_000)
+        assertEquals(1, sink.starts.size)
+        assertEquals(listOf("not seen: watch too short"), sink.events.filter { it.type == "crank_voltage" }.map { it.detail })
+        assertTrue(sink.samples.none { it.key == "crank_voltage" || it.key == "rest_voltage" })
+    }
+
+    @Test fun crankWatchGenuineCrankTwoSecondsInIsTooShort() = runTest {
+        val sink = FakeRecordSink()
+        // Engine off at the first two checks, running at the third (about 2 s after the wait started).
+        val car = car(override = rpmByCheck { n -> if (n == 2 || n == 3) "410C0000" else null }, volts = { 12.6 })
+        record(car, sink, untilMs = 15_000)
+        assertEquals(1, sink.starts.size)
+        assertEquals(listOf("not seen: watch too short"), sink.events.filter { it.type == "crank_voltage" }.map { it.detail })
+        assertTrue(sink.samples.none { it.key == "crank_voltage" || it.key == "rest_voltage" })
+    }
+
+    @Test fun crankWatchKeepsRpmChecksOnTimeWhenAtrvTimesOut() = runTest {
+        val sink = FakeRecordSink()
+        // The adapter stops answering ATRV once the wait runs; the engine starts at 40 s.
+        val car = car(rpm = { t -> if (t < 40_000) 0 else 800 }, volts = { t -> if (t < 8_000) 12.6 else null })
+        record(car, sink, untilMs = 45_000)
+        val start = sink.starts.single()
+        val checks = car.waitRpmChecks(start).filter { it > 10_000 }
+        assertTrue(checks.size >= 15, "$checks")
+        assertTrue(checks.zipWithNext().all { (a, b) -> b - a <= 1_600 }, "$checks")
+    }
+
+    @Test fun crankWatchStopsAfterItsMaximumTime() = runTest {
+        val sink = FakeRecordSink()
+        val car = car(rpm = { t -> if (t < 60_000) 0 else 800 })
+        record(car, sink, untilMs = 70_000, config = RecorderConfig(crankWatchMaxMs = 30_000))
+        val start = sink.starts.single()
+        val checks = car.waitRpmChecks(start)
+        val waitStart = checks.first()
+        val burst = checks.filter { it < waitStart + 29_000 }
+        val plain = checks.filter { it > waitStart + 31_000 }
+        assertTrue(burst.zipWithNext().all { (a, b) -> b - a in 1_000..1_300 }, "$burst")
+        assertTrue(plain.size >= 5 && plain.zipWithNext().all { (a, b) -> b - a >= 2_000 }, "$plain")
+        // No back-to-back ATRV once the watch ended: only the 15 s adapter_voltage reads.
+        val atrv = car.log.filter { it.second == "ATRV" && it.first in (waitStart + 31_000) until start }.map { it.first }
+        assertTrue(atrv.size <= 2, "$atrv")
+        assertEquals(listOf("not seen: watch ended after 30 s"), sink.events.filter { it.type == "crank_voltage" }.map { it.detail })
+        assertTrue(sink.samples.none { it.key == "crank_voltage" || it.key == "rest_voltage" })
     }
 }

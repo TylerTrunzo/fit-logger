@@ -22,7 +22,7 @@ const val PHONE_SOURCE = "PHONE"
  * `learning_marker` (the guided parked test: detail `<step>:start`, `<step>:end`, rev steps `<step>:end rpm=<average>`,
  * `<step>:skipped`, or `aborted:moving` when the car moved),
  * `crank_voltage` (after `trip_start` or `reconnect`: `rest 12.5 V, min 10.2 V` when the start was watched, or
- * `not seen: <why>`).
+ * `not seen: <why>`: engine already running, watch too short, no adapter voltage reading, watch ended after N s).
  */
 data class TripEvent(val tMs: Long, val type: String, val detail: String)
 
@@ -64,6 +64,8 @@ data class RecorderConfig(
     val crankWatch: Boolean = true,
     /** With [crankWatch]: how often RPM is checked between the back-to-back voltage reads. */
     val crankRpmEveryMs: Long = 1_000,
+    /** With [crankWatch]: the back-to-back voltage reads stop after this long in one wait; the plain wait takes over. */
+    val crankWatchMaxMs: Long = 600_000,
     val adapterVoltageEveryMs: Long = 15_000,
     val maxPidsPerRequest: Int = 6,
     val multiRetryAfterMs: Long = 60_000,

@@ -20,7 +20,7 @@ object Readme {
     /** How a non-PID channel is made: adapter voltage, phone GPS, or one of the phone's own sensors. */
     internal fun nonPidHow(key: String): String = when (key) {
         "adapter_voltage" -> "adapter ATRV read every 15 s"
-        "crank_voltage" -> "adapter ATRV, read back-to-back while waiting for the engine; the last 5 s before the engine started"
+        "crank_voltage" -> "adapter ATRV, read back-to-back while waiting for the engine; the last 5 s before the engine was seen running; the per-trip CSV keeps every reading (All Readings averages per second, which smooths the dip)"
         "rest_voltage" -> "median adapter ATRV more than 3 s before the engine started"
         "phone_accel_x", "phone_accel_y", "phone_accel_z" ->
             "phone sensor (accelerometer), phone axes not car axes, includes gravity; mean of each second"
