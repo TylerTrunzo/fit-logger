@@ -50,4 +50,29 @@ class ScanReadmeTest {
         assertEquals(planned, ScanReadme.moduleAsked(i, "30"))
         assertEquals(0L, ScanReadme.moduleAsked(i.copy(requestsPerModule = emptyMap()), "30"))
     }
+
+    @Test
+    fun fullModuleScanReadme() {
+        val planned = ScanPlan.moduleFull("30").size.toLong()
+        assertEquals(65536L, planned)
+        // 30 fully read plus its 1A87 probe, 40 partly, 28 (VSA, last) not started; the engine and the cluster are not swept
+        val i = ScanReadmeInput(
+            exportedAtUtc = "2026-11-20T11:00:00Z", startedUtc = "2026-11-20T10:00:00Z", finishedUtc = "2026-11-20T10:50:00Z",
+            status = "paused", pauseReason = "stopped", appVersion = "0.5.4", adapterId = null, vin = null,
+            totalRequests = planned + 1 + 100, outcomes = mapOf("positive" to 10L), answers = 0, discoveryAsked = 256,
+            modules = listOf("0E", "28", "30", "40", "60"), requestsPerModule = mapOf("30" to planned + 1, "40" to 100L, "60" to 2L),
+            transcriptIncluded = false, kind = ScanKind.MODULES_FULL, identProbed = setOf("30"),
+        )
+        val readme = ScanReadme.markdown(i)
+        assertTrue(readme.startsWith("# Fit Logger full module scan\n"), readme)
+        assertTrue("65536" in readme, readme)
+        assertTrue("  - 30: $planned / $planned\n" in readme, readme)
+        assertTrue("  - 40: 100 / $planned\n" in readme, readme)
+        assertTrue("  - 28: 0 / $planned\n" in readme, readme)
+        // the VSA module is listed last, as it is swept last; the engine and the cluster get no line
+        assertTrue(readme.indexOf("  - 40:") < readme.indexOf("  - 28:"), readme)
+        assertTrue("  - 0E:" !in readme && "  - 60:" !in readme, readme)
+        assertTrue("except the engine ECU" in readme && "instrument cluster" in readme && "full cluster scan" in readme, readme)
+        assertTrue("Only services 22 and 1A" in readme, readme)
+    }
 }

@@ -49,7 +49,7 @@ import java.time.ZoneId
 private data class RunInfo(val run: ScanRunEntity, val replies: Int)
 
 /**
- * Settings → Honda scan: four scans (the Honda scan, the full cluster scan, the module scan and the listen test, which only listens), each with what it does, Start / Resume / Stop, its progress and its scan file.
+ * Settings → Honda scan: five scans (the Honda scan, the full cluster scan, the module scan, the full module scan and the listen test, which only listens), each with what it does, Start / Resume / Stop, its progress and its scan file.
  * The standard Honda scan and the full cluster scan (odometer search) keep separate runs; only one runs at a time.
  */
 @Composable
@@ -119,6 +119,13 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
         Text("Parked, engine running. Finds every computer in the car that answers and reads it. About 5 minutes per computer found.")
         ScanSection(ScanKind.MODULES, infos[ScanKind.MODULES], running, serviceKind, status)
 
+        Text("Full module scan", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Parked, engine running. Asks every computer except the engine and the instrument cluster for every " +
+                "identifier. About 1 hour per computer; you can stop and resume, and it carries on where it stopped.",
+        )
+        ScanSection(ScanKind.MODULES_FULL, infos[ScanKind.MODULES_FULL], running, serviceKind, status)
+
         Text("Listen to the car", style = MaterialTheme.typography.headlineSmall)
         Text("Parked, engine running. Listens for about 30 seconds; sends nothing to the car.")
         listenResult?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
@@ -183,7 +190,7 @@ private fun ScanSection(kind: ScanKind, info: RunInfo?, running: Boolean, servic
                     Text(ScanService.progressText(progress, kind).replaceFirstChar { it.uppercase() })
                 } else {
                     if (kind == ScanKind.STANDARD) Text(ScanService.stepText(progress.step))
-                    if (kind == ScanKind.MODULES) Text(ScanService.moduleScanStepText(progress.step))
+                    if (kind == ScanKind.MODULES || kind == ScanKind.MODULES_FULL) Text(ScanService.moduleScanStepText(progress.step))
                     Text("Module ${progress.module}")
                     Text("${progress.done} of ${progress.total} requests in this part")
                 }

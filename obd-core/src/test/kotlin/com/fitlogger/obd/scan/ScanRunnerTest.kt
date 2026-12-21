@@ -625,6 +625,78 @@ class ScanRunnerTest {
         assertEquals(ScanKind.STANDARD, ScanKind.of(null))
     }
 
+    /** [moduleCar], plus the cluster 60 answering the functional 22F190 (so it is found like any module). */
+    private val fullModuleCar = Car(special = { header, cmd, n ->
+        if (header == "DB33F1" && cmd == "22F190") {
+            ok(sf(ENG, "62F19041"), sf("18DAF140", "62F19042"), sf("18DAF160", "62F19043"))
+        } else {
+            moduleCar.special(header, cmd, n)
+        }
+    })
+
+    @Test fun modulesFullKindName() {
+        assertEquals("modules_full", ScanKind.MODULES_FULL.dbName)
+        assertEquals(ScanKind.MODULES_FULL, ScanKind.of("modules_full"))
+    }
+
+    @Test fun modulesFullKindSweepsEveryModuleButEngineAndClusterWithVsaLast() = runTest {
+        val plan = TinyPlan()
+        val sink = MemSink()
+        val f = fake(fullModuleCar)
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), plan, ScanKind.MODULES_FULL).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        // 28, 30, 40 and 60 answered discovery: never the engine 0E or the cluster 60; 28 (VSA) after the higher 30 and 40
+        assertTrue(sink.modules().containsAll(listOf("0E", "28", "30", "40", "60")))
+        assertEquals(listOf("30", "40", "28"), plan.fullCalls)
+        assertTrue(plan.smartCalls.isEmpty())
+        assertTrue(plan.mode19Calls.isEmpty())
+        // the same wide discovery as the module scan first
+        assertEquals(
+            listOf(
+                "DA0EF1" to "22F190", "DA28F1" to "22F190", "DA30F1" to "22F190", "DB33F1" to "22F190",
+                "DA0EF1" to "1A87", "DA28F1" to "1A87", "DA30F1" to "1A87",
+            ),
+            scanRequests(f).take(7),
+        )
+        assertEquals(listOf("DA30F1", "DA40F1", "DA28F1"), scanRequests(f).drop(7).map { it.first }.distinct())
+        assertTrue(scanRequests(f).none { it.first == "DA60F1" })
+        assertEquals(listOf("22F190", "1A87"), scanRequests(f).filter { it.first == "DA0EF1" }.map { it.second })
+        // read-only: only service 22 and the 1A87 probe, besides the AT setup and the 010C / 010D parked checks
+        assertTrue(scanRequests(f).all { it.second.startsWith("22") || it.second == "1A87" }, "${scanRequests(f)}")
+        assertTrue(sent(f).all { it.startsWith("AT") || it.startsWith("22") || it == "1A87" || it == "010C" || it == "010D" })
+        // every planned identifier of each swept module stored once (F190 of 28 and 30 already came from discovery)
+        for (m in listOf("28", "30", "40")) {
+            val planned = plan.moduleFull(m).map { it.command }.toSet()
+            assertTrue(sink.stored.filter { it.module == m }.map { it.request }.toSet().containsAll(planned), m)
+        }
+        assertEquals(sink.stored.size, sink.stored.map { it.module to it.request }.toSet().size)
+        assertEquals(listOf(ScanStep.DISCOVER, ScanStep.MODULES), statuses.filterIsInstance<ScanStatus.Progress>().map { it.step }.distinct())
+    }
+
+    @Test fun modulesFullKindResumes() = runTest {
+        val full = MemSink()
+        ScanRunner.run(fake(fullModuleCar), full, NullSink, clock(), TinyPlan(), ScanKind.MODULES_FULL).toList()
+
+        // a second run on the same sink sends nothing new
+        val again = fake(fullModuleCar)
+        val repeat = ScanRunner.run(again, full, NullSink, clock(), TinyPlan(), ScanKind.MODULES_FULL).toList()
+        assertEquals(ScanStatus.Finished, repeat.last())
+        assertTrue(scanRequests(again).isEmpty(), "${scanRequests(again)}")
+
+        // paused by moving mid-run, then resumed parked: every request ends up stored once
+        val moving = Car(speed = { if (testScheduler.currentTime >= 60_000) 5 else 0 }, special = fullModuleCar.special)
+        val sink = MemSink()
+        val first = ScanRunner.run(fake(moving, delayMs = 2_000), sink, NullSink, clock(), TinyPlan(), ScanKind.MODULES_FULL).toList()
+        assertEquals(ScanStatus.Paused("moving"), first.last())
+        assertTrue(sink.stored.size in 1 until full.stored.size, "${sink.stored.size} of ${full.stored.size}")
+        val f = fake(fullModuleCar)
+        val second = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.MODULES_FULL).toList()
+        assertEquals(ScanStatus.Finished, second.last())
+        assertEquals(full.stored.map { it.module to it.request }.toSet(), sink.stored.map { it.module to it.request }.toSet())
+        assertEquals(full.stored.size, sink.stored.size)
+    }
+
     /** The car for the listen test: [heard11] / [heard29] is what `ATMA` prints on ATSP6 / ATSP7; a lone CR stops it. */
     /** [stop] is the reply to the lone stop CR; a command in [refuse] is answered `?`. */
     private fun listenFake(

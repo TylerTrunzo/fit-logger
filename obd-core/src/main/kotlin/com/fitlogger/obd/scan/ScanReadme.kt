@@ -22,17 +22,17 @@ data class ScanReadmeInput(
     val answers: Long,
     /** How many distinct addresses (of [DISCOVERY_TARGETS]) discovery has asked so far. */
     val discoveryAsked: Int,
-    /** Modules that answered discovery (any reply; for [ScanKind.MODULES] either probe), in address order. */
+    /** Modules that answered discovery (any reply; for [ScanKind.MODULES] and [ScanKind.MODULES_FULL] either probe), in address order. */
     val modules: List<String>,
     /** Stored requests per module address. */
     val requestsPerModule: Map<String, Long>,
     val transcriptIncluded: Boolean,
-    /** What the run asked: the standard Honda scan, the full cluster scan, the module scan or the listen test. */
+    /** What the run asked: the standard Honda scan, the full cluster scan, the module scan, the full module scan or the listen test. */
     val kind: ScanKind = ScanKind.STANDARD,
     /** For a [ScanKind.LISTEN] run: what each listened protocol heard. */
     val listen: List<ListenResult> = emptyList(),
     /**
-     * For a [ScanKind.MODULES] run: modules with a stored `1A87` discovery row ([ScanPlan.IDENT_PROBE]). That row is
+     * For a [ScanKind.MODULES] or [ScanKind.MODULES_FULL] run: modules with a stored `1A87` discovery row ([ScanPlan.IDENT_PROBE]). That row is
      * extra to the module's planned sweep, so step 2's "asked / planned" count leaves it out.
      */
     val identProbed: Set<String> = emptySet(),
@@ -80,10 +80,13 @@ object ScanReadme {
     fun markdown(i: ScanReadmeInput): String = if (i.kind == ScanKind.LISTEN) BusListen.readme(i) else buildString {
         fun count(o: String) = i.outcomes[o] ?: 0L
         val cluster = i.kind == ScanKind.CLUSTER_FULL
-        val moduleScan = i.kind == ScanKind.MODULES
+        val fullModules = i.kind == ScanKind.MODULES_FULL
+        // The full module scan shares the module scan's discovery, so most of its text too.
+        val moduleScan = i.kind == ScanKind.MODULES || fullModules
         appendLine(
             when {
                 cluster -> "# Fit Logger full cluster scan (odometer search)"
+                fullModules -> "# Fit Logger full module scan"
                 moduleScan -> "# Fit Logger module scan"
                 else -> "# Fit Logger Honda scan"
             },
@@ -100,6 +103,20 @@ object ScanReadme {
                     "($CLUSTER_IDENTIFIERS in all) and stored every answer. It only reads: it never changes a setting, " +
                     "clears a code, or writes anything to the car. Only service 22 (read data by identifier) was used. " +
                     "No other module was asked.",
+            )
+        } else if (fullModules) {
+            appendLine(
+                "A read-only scan that looks for every computer (module) in the car that answers on the OBD port, and " +
+                    "reads every identifier of each one it finds. Step 1 found the modules the same way as the module " +
+                    "scan: it asked every physical address 00 to FF (except F1, the scan tool's own address) for its " +
+                    "identification in two ways, `22 F190` (read data by identifier F190) and `1A 87` (read ECU " +
+                    "identification, the older KWP way some modules use), plus `22 F190` once to the functional broadcast " +
+                    "address. Step 2 asked every module that answered either question, except the engine ECU (module " +
+                    "$ENGINE, which the Honda scan covers) and the instrument cluster (module $CLUSTER, which the full " +
+                    "cluster scan covers), for EVERY identifier from 0000 to FFFF with service 22, $CLUSTER_IDENTIFIERS " +
+                    "identifiers per module. The modules were read in address order, except the VSA module " +
+                    "(${ScanPlan.VSA}), which was read last. It only reads: it never changes a setting, clears a code, or " +
+                    "writes anything to the car. Only services 22 and 1A (both read services) were used.",
             )
         } else if (moduleScan) {
             appendLine(
@@ -149,12 +166,19 @@ object ScanReadme {
         if (moduleScan) {
             appendLine("- Step 1, finding modules: asked ${i.discoveryAsked} of $DISCOVERY_TARGETS addresses; ${i.modules.size} module(s) answered" +
                 (if (i.modules.isEmpty()) "." else ": ${i.modules.joinToString(", ")}."))
-            val others = i.modules.filter { it != ENGINE }
+            val others = if (fullModules) ScanPlan.fullSweepModules(i.modules) else i.modules.filter { it != ENGINE }
             if (others.isEmpty()) {
                 appendLine("- Step 2, reading the modules found: none found yet.")
             } else {
-                appendLine("- Step 2, reading the modules found (identifiers asked / planned; the engine ECU $ENGINE is left to the Honda scan):")
-                for (m in others) appendLine("  - $m: ${moduleAsked(i, m)} / ${ScanPlan.moduleSmart(m).size}")
+                appendLine(
+                    if (fullModules) {
+                        "- Step 2, reading the modules found (identifiers asked / planned, in the order they are read; the " +
+                            "engine ECU $ENGINE is left to the Honda scan and the instrument cluster $CLUSTER to the full cluster scan):"
+                    } else {
+                        "- Step 2, reading the modules found (identifiers asked / planned; the engine ECU $ENGINE is left to the Honda scan):"
+                    },
+                )
+                for (m in others) appendLine("  - $m: ${moduleAsked(i, m)} / ${modulePlanned(i.kind, m)}")
             }
             appendLine("- Modules the gateway does not expose on the OBD port cannot show up; that is a finding, not a failure.")
         } else if (cluster) {
@@ -231,6 +255,10 @@ object ScanReadme {
     private const val ENGINE = ScanPlan.ENGINE
     private const val CLUSTER = ScanPlan.CLUSTER
     private const val CLUSTER_IDENTIFIERS = 0x10000
+
+    /** Identifiers step 2 of a module scan of [kind] plans for [module]: the full sweep's or the smart sweep's size. */
+    internal fun modulePlanned(kind: ScanKind, module: String): Int =
+        if (kind == ScanKind.MODULES_FULL) ScanPlan.moduleFull(module).size else ScanPlan.moduleSmart(module).size
 
     /** A module scan's planned identifiers asked of [module]: its stored rows without its `1A87` discovery row. */
     internal fun moduleAsked(i: ScanReadmeInput, module: String): Long =

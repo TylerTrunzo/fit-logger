@@ -68,9 +68,10 @@ sealed interface ScanStatus {
 /**
  * The resumable, read-only Honda scan. A [ScanKind.STANDARD] run asks discovery, the engine and the other modules; a
  * [ScanKind.CLUSTER_FULL] run asks only [ScanPlanSource.moduleFull] of the cluster; a [ScanKind.MODULES] run asks
- * [ScanPlanSource.moduleDiscovery] and then the smart sweep of every module found; a [ScanKind.LISTEN] run only
- * listens ([BusListen]). Every command goes through an
- * [ElmSession] with the scan guard profile.
+ * [ScanPlanSource.moduleDiscovery] and then the smart sweep of every module found; a [ScanKind.MODULES_FULL] run
+ * asks the same discovery and then [ScanPlanSource.moduleFull] of every module found except the engine and the cluster,
+ * the VSA module last ([ScanPlan.fullSweepModules]); a [ScanKind.LISTEN] run only listens ([BusListen]). Every command
+ * goes through an [ElmSession] with the scan guard profile.
  * It runs only while the engine ECU reports RPM > 0 and speed 0, checked before the first request and every
  * [CHECK_EVERY_MS]; otherwise it stores what it has, emits [ScanStatus.Paused] and sends nothing more. Requests
  * already in [ScanSink.done] are skipped, so a later run continues where the last one stopped. The caller owns
@@ -127,6 +128,7 @@ object ScanRunner {
                 ScanKind.STANDARD -> scan.execute(plan)
                 ScanKind.CLUSTER_FULL -> scan.executeCluster(plan)
                 ScanKind.MODULES -> scan.executeModules(plan)
+                ScanKind.MODULES_FULL -> scan.executeModulesFull(plan)
                 ScanKind.LISTEN -> scan.executeListen()
             }
         } finally {
@@ -196,6 +198,20 @@ object ScanRunner {
             if (!sweep(plan.moduleDiscovery())) return
             flush()
             for (m in foundModules()) if (!sweep(plan.moduleSmart(m))) return
+            flush()
+            out.emit(ScanStatus.Finished)
+        }
+
+        /**
+         * The full module scan: the same start and wide discovery as [executeModules], then every identifier 0000 to
+         * FFFF of every module found except the engine, the tester and the cluster (the full cluster scan covers it),
+         * in address order with the VSA module last.
+         */
+        suspend fun executeModulesFull(plan: ScanPlanSource) {
+            if (!start()) return
+            if (!sweep(plan.moduleDiscovery())) return
+            flush()
+            for (m in ScanPlan.fullSweepModules(foundModules())) if (!sweep(plan.moduleFull(m))) return
             flush()
             out.emit(ScanStatus.Finished)
         }
