@@ -350,6 +350,9 @@ internal class Recorder(
         }
     }
 
+    /** Why the last crank watch stopped without seeing the engine start; set by [watchCrank]. */
+    private var watchStopped: String? = null
+
     /**
      * [waitForEngine] with the crank watch: between RPM checks (every [RecorderConfig.crankRpmEveryMs]) the adapter
      * voltage is read back-to-back and the last [CrankVoltage.BUFFER_MS] of readings kept, so the battery dip while
@@ -359,8 +362,6 @@ internal class Recorder(
      * timeout a late reply could arrive after the next command, and the RPM check would then read a voltage reply
      * and never see the engine start. The plain wait has the old, proven spacing.
      */
-    private var watchStopped: String? = null
-
     private suspend fun watchCrank(ecu: EcuInfo, idleSince: Long, idleLimitMs: Long): Boolean? {
         val watchStart = clock()
         val readings = ArrayDeque<VoltReading>()
