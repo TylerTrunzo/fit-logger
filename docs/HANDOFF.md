@@ -1,6 +1,6 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-21: **v0.5.2** (Dashboard rework: RPM in, tank and battery voltage out; CVT temperature no longer labelled unconfirmed; `VERSION` 0.5.2) merged into `main`; the release workflow publishes it on merge. v0.5.1 (PR #11) added the Dashboard and the lost-link search. The repository is public.
+Last updated 2026-12-21: **v0.5.2** (checked on the road and frozen, see Next item 0; Dashboard rework: RPM in, tank and battery voltage out; CVT temperature no longer labelled unconfirmed; `VERSION` 0.5.2) merged into `main`; the release workflow publishes it on merge. v0.5.1 (PR #11) added the Dashboard and the lost-link search. The repository is public.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
 
 ## Dashboard (v0.5.1, reworked in v0.5.2)
@@ -82,6 +82,15 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   master-spreadsheet integration.
 
 ## Next
+0. Done 2026-12-21: **v0.5.2 checked on the road.** Four drives (trips 35–38): no gaps, rpm in ~95 % of seconds,
+   coolant/CVT every 1–2 s (never near the 10 s dash limit), no codes, no warnings; short ~12.2–12.5 V dips at low load
+   (Honda charge control) stayed well under the 60 s battery rule. The owner says the Dashboard looks right. The app is
+   **frozen**: no changes until the owner asks. Open findings for the next version, to settle with more data:
+   - Trip distance (wheel speeds) reads ~2.4 % high: 213 km vs 208 km on both the car odometer and GPS (trips 27–34).
+     The raw × 1.60 factor came from GPS speed ratios; recalibrate against the odometer over a long distance.
+   - The per-trip fuel estimate reads low against the pump: one tank of cold short trips was ~6.9 L/100 km estimated vs
+     8.5 at the pump. The owner records fill-ups in their own ownership workbook (not the app's Fill-ups screen), so
+     pump figures come from the owner, not from the export. Calibrate the estimate (and the distance) from those fills.
 1. Done 2026-12-17: **v0.5.0 released** (PR #9 merged). GitHub billing was not fixed; the owner made the repository
    **public** instead (Actions are free on public repos), and CI and the release ran. Nothing personal is in the repo
    (exports and the workbook were never committed); the signing keystore is in the repo but protected by its secret
