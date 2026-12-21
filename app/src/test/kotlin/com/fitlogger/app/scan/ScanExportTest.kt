@@ -240,6 +240,20 @@ class ScanExportTest {
     }
 
     @Test
+    fun fullModuleScanFileName() {
+        val zone = ZoneId.of("Europe/Belgrade")
+        val day = Instant.parse("2026-11-20T10:00:00Z").toEpochMilli()
+        assertEquals(
+            "honda-full-module-scan-2026-11-20.zip",
+            ScanExport.fileName(day, zone, setOf("honda-module-scan-2026-11-20.zip"), ScanKind.MODULES_FULL),
+        )
+        assertEquals(
+            "honda-full-module-scan-2026-11-20-2.zip",
+            ScanExport.fileName(day, zone, setOf("honda-full-module-scan-2026-11-20.zip"), ScanKind.MODULES_FULL),
+        )
+    }
+
+    @Test
     fun moduleScanReadmeAndModulesFoundByEitherProbe() {
         val moduleRows = listOf(
             reply("0E", 0x22, "F190", "22F190", vinResponse, "positive"),

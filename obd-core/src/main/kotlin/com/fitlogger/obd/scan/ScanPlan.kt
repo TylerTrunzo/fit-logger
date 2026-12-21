@@ -10,13 +10,18 @@ enum class ScanStep { DISCOVER, ENGINE, MODULES, LISTEN }
  * What a scan run asks. [STANDARD] is the Honda scan (discovery, the engine sweep, the other modules);
  * [CLUSTER_FULL] asks only the instrument cluster (module [ScanPlan.CLUSTER]) for every Mode 22 identifier, to find
  * the odometer. [MODULES] is the shorter module scan: a wider discovery ([ScanPlanSource.moduleDiscovery]) and the
- * smart sweep of every module that answered, without the engine sweep. [LISTEN] only listens to the bus
+ * smart sweep of every module that answered, without the engine sweep. [MODULES_FULL] is the full module scan: the
+ * same wide discovery, then every Mode 22 identifier ([ScanPlanSource.moduleFull]) of every module found except the
+ * engine and the cluster, the VSA module last ([ScanPlan.fullSweepModules]). [LISTEN] only listens to the bus
  * ([BusListen]). [dbName] is the `scan_run.kind` value.
  */
 enum class ScanKind(val dbName: String) {
     STANDARD("standard"),
     CLUSTER_FULL("cluster_full"),
     MODULES("modules"),
+
+    /** The full module scan: [MODULES]'s discovery, then identifiers 0000 to FFFF of each module found. */
+    MODULES_FULL("modules_full"),
 
     /** The listen-only test ([BusListen]): does the car broadcast its own frames on the OBD port? */
     LISTEN("listen"),
@@ -87,6 +92,9 @@ object ScanPlan : ScanPlanSource {
 
     /** The instrument cluster (requests `DA60F1`, answers `18DAF160`). */
     const val CLUSTER = "60"
+
+    /** The VSA (stability control) module; most of its data is known, so the full module scan sweeps it last. */
+    const val VSA = "28"
     private const val ENGINE_HEADER = "DA0EF1"
     private const val FUNCTIONAL_HEADER = "DB33F1"
     private const val TESTER = 0xF1
@@ -113,6 +121,15 @@ object ScanPlan : ScanPlanSource {
         IDENT_PROBE -> !module.equals(ENGINE, ignoreCase = true)
         else -> false
     }
+
+    /**
+     * The modules a [ScanKind.MODULES_FULL] run sweeps, in sweep order: [modules] (two-hex addresses, as found by
+     * discovery) without the [ENGINE] (the Honda scan covers it) and the [CLUSTER] (the full cluster scan covers it),
+     * in address order but with [VSA] last, so the never-scanned computers come first.
+     */
+    fun fullSweepModules(modules: List<String>): List<String> =
+        modules.map { it.uppercase() }.filter { it != ENGINE && it != CLUSTER }.distinct()
+            .sortedWith(compareBy<String>({ it == VSA }, { it.toIntOrNull(16) ?: Int.MAX_VALUE }, { it }))
 
     val SMART_RANGES: List<IntRange> = listOf(
         0x0000..0x0FFF, 0x1000..0x10FF, 0x2000..0x20FF, 0x3000..0x30FF, 0x4000..0x40FF, 0x5000..0x50FF,

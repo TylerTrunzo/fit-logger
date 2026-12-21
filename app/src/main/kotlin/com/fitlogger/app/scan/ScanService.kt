@@ -462,10 +462,11 @@ class ScanService : Service() {
             ScanKind.STANDARD -> "Honda scan"
             ScanKind.CLUSTER_FULL -> "Full cluster scan"
             ScanKind.MODULES -> "Module scan"
+            ScanKind.MODULES_FULL -> "Full module scan"
             ScanKind.LISTEN -> "Listen test"
         }
 
-        /** The module scan's two steps (it has no engine step). */
+        /** The module scan's and the full module scan's two steps (they have no engine step). */
         fun moduleScanStepText(step: ScanStep): String = when (step) {
             ScanStep.DISCOVER -> "Step 1 of 2: finding computers"
             ScanStep.ENGINE, ScanStep.MODULES, ScanStep.LISTEN -> "Step 2 of 2: reading computers"
@@ -475,6 +476,12 @@ class ScanService : Service() {
             ScanKind.STANDARD -> "${stepText(p.step)}, module ${p.module}, ${p.done} of ${p.total}"
             ScanKind.CLUSTER_FULL -> "module ${p.module}, ${p.done} of ${p.total} identifiers"
             ScanKind.MODULES -> "${moduleScanStepText(p.step)}, module ${p.module}, ${p.done} of ${p.total}"
+            ScanKind.MODULES_FULL ->
+                if (p.step == ScanStep.DISCOVER) {
+                    "${moduleScanStepText(p.step)}, module ${p.module}, ${p.done} of ${p.total}"
+                } else {
+                    "module ${p.module}, ${p.done} of ${p.total} identifiers"
+                }
             ScanKind.LISTEN -> if (p.done >= p.total) "listening done" else "listening on ${p.module} CAN, part ${p.done + 1} of ${p.total}"
         }
 

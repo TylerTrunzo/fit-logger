@@ -1,6 +1,7 @@
 package com.fitlogger.app.scan
 
 import com.fitlogger.app.data.ScanDao
+import com.fitlogger.app.data.ScanDone
 import com.fitlogger.app.data.ScanProbeReply
 import com.fitlogger.app.data.ScanReplyEntity
 import com.fitlogger.obd.scan.ScanPlan
@@ -13,7 +14,7 @@ import com.fitlogger.obd.scan.ScanSink
  * continues where the stored rows end. Every call does database I/O: never on the main thread.
  */
 class RoomScanSink(private val dao: ScanDao, private val runId: Long) : ScanSink {
-    override fun done(): Set<Pair<String, String>> = dao.doneRequests(runId).mapTo(HashSet()) { it.module to it.request }
+    override fun done(): Set<Pair<String, String>> = doneSet(dao.doneRequests(runId))
 
     /** One `@Insert` of the list: Room runs it in a single transaction. */
     override fun records(batch: List<ScanRecord>) {
@@ -51,5 +52,18 @@ class RoomScanSink(private val dao: ScanDao, private val runId: Long) : ScanSink
         fun discoveredModules(rows: List<ScanProbeReply>): List<String> =
             rows.filter { ScanPlan.isDiscoveryProbe(it.module, it.request) }
                 .flatMap { ScanRunner.respondingModules(it.response) }.distinct().sorted()
+
+        /**
+         * [rows] as (module, request) pairs, sized up front, with one shared String per distinct module and request:
+         * the cursor gives every row its own copies, and a full module scan stores some 330,000 rows over a handful of
+         * modules and 65,536 requests.
+         */
+        fun doneSet(rows: List<ScanDone>): HashSet<Pair<String, String>> {
+            val strings = HashMap<String, String>()
+            fun shared(v: String) = strings.getOrPut(v) { v }
+            val out = HashSet<Pair<String, String>>(rows.size * 4 / 3 + 1)
+            for (r in rows) out += shared(r.module) to shared(r.request)
+            return out
+        }
     }
 }

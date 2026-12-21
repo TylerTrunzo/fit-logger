@@ -188,7 +188,8 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
 
         /**
          * `honda-scan-<local date of the run's start>.zip` (`honda-cluster-scan-…` for a [ScanKind.CLUSTER_FULL] run,
-         * `honda-module-scan-…` for a [ScanKind.MODULES] run, `honda-listen-…` for a [ScanKind.LISTEN] run);
+         * `honda-module-scan-…` for a [ScanKind.MODULES] run, `honda-full-module-scan-…` for a [ScanKind.MODULES_FULL]
+         * run, `honda-listen-…` for a [ScanKind.LISTEN] run);
          * with `-2`, `-3`, … when a file of that name is in [taken].
          */
         fun fileName(startedMs: Long, zone: ZoneId, taken: Set<String>, kind: ScanKind = ScanKind.STANDARD): String {
@@ -196,6 +197,7 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
                 ScanKind.STANDARD -> "honda-scan-"
                 ScanKind.CLUSTER_FULL -> "honda-cluster-scan-"
                 ScanKind.MODULES -> "honda-module-scan-"
+                ScanKind.MODULES_FULL -> "honda-full-module-scan-"
                 ScanKind.LISTEN -> "honda-listen-"
             }
             val base = prefix + DAY.format(Instant.ofEpochMilli(startedMs).atZone(zone))
