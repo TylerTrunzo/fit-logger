@@ -91,6 +91,17 @@ into one dataset. No AI inside the app. iPhone is out of scope.
    - The per-trip fuel estimate reads low against the pump: one tank of cold short trips was ~6.9 L/100 km estimated vs
      8.5 at the pump. The owner records fill-ups in their own ownership workbook (not the app's Fill-ups screen), so
      pump figures come from the owner, not from the export. Calibrate the estimate (and the distance) from those fills.
+   - **Owner's priorities for the next work (2026-12-21), nothing committed yet:**
+     (a) accuracy: distance and fuel calibration above, then a CVT temperature warning with its limit set from trip data;
+     (b) more Honda values, proven first: battery current, brake pressure, steering angle, yaw/lateral/longitudinal g;
+     owner tests still wanted for A/C (warm day) and one full-throttle run (item 4);
+     (c) trip helpers: offline plain-language DTC meanings with a "continue / stop soon / stop now" hint, a Share button
+     on Backups, a low-storage warning, phone temperature and battery logging.
+     The owner does **not** want in-app trends, charts, road-trip summaries or maintenance screens: they export often
+     and have the data analysed outside the app. They asked whether a rewrite in another language would give more
+     readings per second: no. The rate is set by the car's question-and-answer time over the adapter, not by the app.
+     Options that could raise it: rebalance the poll tiers, and a listen-only test of the bus (`ATMA`, already
+     allowed by the guard for diagnostics). Note that the export averages to one row per second.
 1. Done 2026-12-17: **v0.5.0 released** (PR #9 merged). GitHub billing was not fixed; the owner made the repository
    **public** instead (Actions are free on public repos), and CI and the release ran. Nothing personal is in the repo
    (exports and the workbook were never committed); the signing keystore is in the repo but protected by its secret
