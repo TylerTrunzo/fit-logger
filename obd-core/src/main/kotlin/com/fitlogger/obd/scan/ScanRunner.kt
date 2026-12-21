@@ -65,7 +65,8 @@ sealed interface ScanStatus {
 
 /**
  * The resumable, read-only Honda scan. A [ScanKind.STANDARD] run asks discovery, the engine and the other modules; a
- * [ScanKind.CLUSTER_FULL] run asks only [ScanPlanSource.moduleFull] of the cluster. Every command goes through an
+ * [ScanKind.CLUSTER_FULL] run asks only [ScanPlanSource.moduleFull] of the cluster; a [ScanKind.LISTEN] run only
+ * listens ([BusListen]). Every command goes through an
  * [ElmSession] with the scan guard profile.
  * It runs only while the engine ECU reports RPM > 0 and speed 0, checked before the first request and every
  * [CHECK_EVERY_MS]; otherwise it stores what it has, emits [ScanStatus.Paused] and sends nothing more. Requests
@@ -119,6 +120,7 @@ object ScanRunner {
             when (kind) {
                 ScanKind.STANDARD -> scan.execute(plan)
                 ScanKind.CLUSTER_FULL -> scan.executeCluster(plan)
+                ScanKind.LISTEN -> scan.executeListen()
             }
         } finally {
             // Also on cancellation (the owner stopped) or a lost link: keep what was asked so far. Non-suspending.
@@ -187,6 +189,30 @@ object ScanRunner {
             if (!start()) return
             if (!sweep(plan.moduleFull(ScanPlan.CLUSTER))) return
             flush()
+            out.emit(ScanStatus.Finished)
+        }
+
+        /**
+         * The listen-only test: the same start and parked check, then silent monitoring (`ATCSM1`) and
+         * [BusListen.LISTEN_MS] of `ATMA` per [ListenProtocol]; one record each. Nothing else is sent (no recheck:
+         * the whole test is shorter than [CHECK_EVERY_MS]). A protocol already stored is skipped on resume.
+         * Progress carries the protocol's label as its module.
+         */
+        suspend fun executeListen() {
+            if (!start()) return
+            val protocols = ListenProtocol.entries
+            val todo = protocols.filter { (BusListen.MODULE to it.request) !in done }
+            if (todo.isNotEmpty()) session.command("ATCSM1")
+            for (p in todo) {
+                out.emit(ScanStatus.Progress(ScanStep.LISTEN, p.label, p.ordinal, protocols.size))
+                session.command(p.atsp)
+                val t = clock()
+                val raw = session.monitor(BusListen.LISTEN_MS)
+                val heard = BusListen.parse(raw, p.idHexLength).frames > 0
+                store(ScanRecord(BusListen.MODULE, 0, p.ident, t, p.request, raw, if (heard) "positive" else "no_reply", null))
+                flush()
+            }
+            out.emit(ScanStatus.Progress(ScanStep.LISTEN, protocols.last().label, protocols.size, protocols.size))
             out.emit(ScanStatus.Finished)
         }
 

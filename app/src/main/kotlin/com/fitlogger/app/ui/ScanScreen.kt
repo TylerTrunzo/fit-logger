@@ -35,6 +35,7 @@ import com.fitlogger.app.scan.ScanExport
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.app.scan.ScanService
 import com.fitlogger.app.scan.ScanServiceLogic
+import com.fitlogger.obd.scan.BusListen
 import com.fitlogger.obd.scan.ScanKind
 import com.fitlogger.obd.scan.ScanStatus
 import kotlinx.coroutines.CancellationException
@@ -48,7 +49,7 @@ import java.time.ZoneId
 private data class RunInfo(val run: ScanRunEntity, val replies: Int)
 
 /**
- * Settings → Honda scan: two scans, each with what it does, Start / Resume / Stop, its progress and its scan file.
+ * Settings → Honda scan: three scans (the last, the listen test, only listens), each with what it does, Start / Resume / Stop, its progress and its scan file.
  * The standard Honda scan and the full cluster scan (odometer search) keep separate runs; only one runs at a time.
  */
 @Composable
@@ -59,6 +60,7 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
     val serviceKind by ScanService.kind.collectAsState()
     var infos by remember { mutableStateOf<Map<ScanKind, RunInfo>>(emptyMap()) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var listenResult by remember { mutableStateOf<String?>(null) }
 
     // Database reads off the main thread; reloaded when the scan starts or ends and after each progress step.
     LaunchedEffect(running, status, resumeTick) {
@@ -73,6 +75,15 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
             }
         }
         infos = loaded.getOrNull() ?: emptyMap()
+        // The listen test's result in plain words, once it finished (two stored rows).
+        listenResult = infos[ScanKind.LISTEN]?.run?.takeIf { it.status == ScanServiceLogic.DONE }?.let { run ->
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val rows = FitDatabase.get(context).scans().repliesForRun(run.id)
+                    BusListen.resultText(BusListen.results(rows.filter { it.module == BusListen.MODULE }.map { it.ident to it.response }))
+                }.getOrNull()
+            }
+        }
         loadError = loaded.exceptionOrNull()?.let { "Could not read the scan: ${it.message ?: it.javaClass.simpleName}" }
     }
 
@@ -103,6 +114,11 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
                 "Read-only; can be stopped and resumed.",
         )
         ScanSection(ScanKind.CLUSTER_FULL, infos[ScanKind.CLUSTER_FULL], running, serviceKind, status)
+
+        Text("Listen to the car", style = MaterialTheme.typography.headlineSmall)
+        Text("Parked, engine running. Listens for 30 seconds; sends nothing to the car.")
+        listenResult?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+        ScanSection(ScanKind.LISTEN, infos[ScanKind.LISTEN], running, serviceKind, status)
 
         OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to Settings") }
     }
@@ -159,9 +175,13 @@ private fun ScanSection(kind: ScanKind, info: RunInfo?, running: Boolean, servic
             Text("Status: ${stateText(active, myStatus, run)}", style = MaterialTheme.typography.titleMedium)
             val progress = myStatus as? ScanStatus.Progress
             if (active && progress != null) {
-                if (kind == ScanKind.STANDARD) Text(ScanService.stepText(progress.step))
-                Text("Module ${progress.module}")
-                Text("${progress.done} of ${progress.total} requests in this part")
+                if (kind == ScanKind.LISTEN) {
+                    Text(ScanService.progressText(progress, kind).replaceFirstChar { it.uppercase() })
+                } else {
+                    if (kind == ScanKind.STANDARD) Text(ScanService.stepText(progress.step))
+                    Text("Module ${progress.module}")
+                    Text("${progress.done} of ${progress.total} requests in this part")
+                }
             }
             pauseReason(myStatus, run)?.let { Text("Last pause: ${ScanServiceLogic.pauseText(it)}") }
             info?.let { Text("Replies stored: ${it.replies}") }

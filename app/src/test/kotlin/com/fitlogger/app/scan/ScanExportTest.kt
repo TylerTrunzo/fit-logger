@@ -192,6 +192,31 @@ class ScanExportTest {
     }
 
     @Test
+    fun listenFileNameAndBusListenCsv() {
+        val zone = ZoneId.of("Europe/Belgrade")
+        assertEquals("honda-listen-2026-11-20.zip", ScanExport.fileName(started, zone, setOf("honda-scan-2026-11-20.zip"), ScanKind.LISTEN))
+        assertEquals("honda-listen-2026-11-20-2.zip", ScanExport.fileName(started, zone, setOf("honda-listen-2026-11-20.zip"), ScanKind.LISTEN))
+
+        val rows = listOf(
+            reply("bus", 0, "listen_11bit", "ATSP6 ATMA", "1A00102\r3B4AA\r1A00103\rSTOPPED\r\r>", "positive"),
+            reply("bus", 0, "listen_29bit", "ATSP7 ATMA", "STOPPED\r\r>", "no_reply"),
+        )
+        val z = zipOf(Source(run(kind = "listen")) { rows.asSequence() }, null)
+        assertEquals(listOf("scan_replies.csv", "scan_answers.csv", "modules.csv", "bus_listen.csv", "README.md"), z.keys.toList())
+        assertEquals(
+            listOf("protocol,id,frames,frames_per_s", "11-bit,all,3,0.20", "11-bit,1A0,2,0.13", "11-bit,3B4,1,0.07", "29-bit,all,0,0.00", ""),
+            text(z, "bus_listen.csv").split("\r\n"),
+        )
+        assertTrue(text(z, "scan_replies.csv").contains(",bus,00,listen_11bit,"))
+        val readme = text(z, "README.md")
+        assertTrue(readme.startsWith("# Fit Logger listen test"), readme)
+        assertTrue("Heard 3 messages from 2 senders (11-bit: 3 · 29-bit: 0)." in readme, readme)
+
+        // other kinds get no bus_listen.csv
+        assertFalse("bus_listen.csv" in zipOf(Source(run()) { rows().asSequence() }, null))
+    }
+
+    @Test
     fun fileNameUsesLocalDateAndNeverOverwrites() {
         val zone = ZoneId.of("Europe/Belgrade")
         val late = Instant.parse("2026-11-20T23:30:00Z").toEpochMilli() // already the 21st in Belgrade

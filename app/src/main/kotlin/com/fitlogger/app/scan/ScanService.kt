@@ -454,17 +454,20 @@ class ScanService : Service() {
             ScanStep.DISCOVER -> "Step 1 of 3: finding modules"
             ScanStep.ENGINE -> "Step 2 of 3: engine"
             ScanStep.MODULES -> "Step 3 of 3: other modules"
+            ScanStep.LISTEN -> "Listening to the car"
         }
 
         /** The scan's name in the notification. */
         fun kindText(kind: ScanKind): String = when (kind) {
             ScanKind.STANDARD -> "Honda scan"
             ScanKind.CLUSTER_FULL -> "Full cluster scan"
+            ScanKind.LISTEN -> "Listen test"
         }
 
         fun progressText(p: ScanStatus.Progress, kind: ScanKind = ScanKind.STANDARD): String = when (kind) {
             ScanKind.STANDARD -> "${stepText(p.step)}, module ${p.module}, ${p.done} of ${p.total}"
             ScanKind.CLUSTER_FULL -> "module ${p.module}, ${p.done} of ${p.total} identifiers"
+            ScanKind.LISTEN -> if (p.done >= p.total) "listening done" else "listening on ${p.module} CAN, part ${p.done + 1} of ${p.total}"
         }
 
         /** The `scan_started` detail: `run 5`, `run 5 resumed`; a cluster run adds its kind (`run 6 cluster_full`). */
