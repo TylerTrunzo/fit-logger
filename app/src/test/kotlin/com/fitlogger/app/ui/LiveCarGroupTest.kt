@@ -36,10 +36,10 @@ class LiveCarGroupTest {
     }
 
     @Test
-    fun unconfirmedLabel() {
+    fun cvtLabel() {
         val label = carRows(emptyMap(), now, false).map { it.first }.single { it.contains("fluid") }
-        assertEquals("CVT fluid temperature (unconfirmed)", label)
-        assertEquals("100.0 °F", rows(mapOf("cvt_fluid_temp" to (37.7778 to now)), imperial = true)["CVT fluid temperature (unconfirmed)"])
+        assertEquals("CVT fluid temperature", label)
+        assertEquals("100.0 °F", rows(mapOf("cvt_fluid_temp" to (37.7778 to now)), imperial = true)["CVT fluid temperature"])
     }
 
     @Test

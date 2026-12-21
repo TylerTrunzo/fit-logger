@@ -23,7 +23,7 @@ fun carRows(latest: Map<String, Pair<Double, Long>>, nowMs: Long, imperial: Bool
     }
     return listOf(
         row("Car odometer", "odometer_car", CAR_ODOMETER_STALE_MS) { Units.display("odometer_car", it, imperial) },
-        row(PidCatalog.channel("cvt_fluid_temp")?.label ?: "CVT fluid temperature (unconfirmed)", "cvt_fluid_temp") {
+        row(PidCatalog.channel("cvt_fluid_temp")?.label ?: "CVT fluid temperature", "cvt_fluid_temp") {
             Units.display("cvt_fluid_temp", it, imperial)
         },
         row("CVT ratio", "cvt_ratio") { String.format(Locale.US, "%.2f", it) },

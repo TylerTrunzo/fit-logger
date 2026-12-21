@@ -44,9 +44,10 @@ class DashboardLogicTest {
         assertEquals("8.5", v.headline)
         assertEquals("L/100 km this trip (estimate)", v.headlineLabel)
         assertEquals("90.0", v.coolant)
-        assertEquals("14.1", v.battery)
-        assertEquals(listOf("Tank %", "Distance km", "Time h:min", "Coolant °C", "Battery V", "CVT °C (unconfirmed)"),
-            listOf(v.tankLabel, v.distanceLabel, v.timeLabel, v.coolantLabel, v.batteryLabel, v.cvtLabel))
+        assertEquals("1500", v.rpm)
+        assertEquals("80.0", v.cvt)
+        assertEquals(listOf("RPM", "Distance km", "Time h:min", "Coolant °C", "CVT °C"),
+            listOf(v.rpmLabel, v.distanceLabel, v.timeLabel, v.coolantLabel, v.cvtLabel))
     }
 
     @Test
@@ -166,7 +167,8 @@ class DashboardLogicTest {
         assertEquals("Distance mi", v.distanceLabel)
         assertEquals("194.0", v.coolant)
         assertEquals("Coolant °F", v.coolantLabel)
-        assertEquals("CVT °F (unconfirmed)", v.cvtLabel)
+        assertEquals("CVT °F", v.cvtLabel)
+        assertEquals("RPM", v.rpmLabel)
     }
 
     @Test
@@ -176,9 +178,11 @@ class DashboardLogicTest {
     }
 
     @Test
-    fun tank() {
-        assertEquals("62", view().tank)
-        assertEquals(dash, view(rec(normal + latest("fuel_level" to 62.4, ageMs = 61_000))).tank)
+    fun rpm() {
+        assertEquals("1500", view().rpm)
+        assertEquals("2346", view(rec(normal + latest("rpm" to 2345.6))).rpm)
+        assertEquals(dash, view(rec(normal + latest("rpm" to 1500.0, ageMs = 10_001))).rpm)
+        assertEquals(dash, view(rec(normal - "rpm")).rpm)
     }
 
     @Test
@@ -203,7 +207,7 @@ class DashboardLogicTest {
         assertEquals("L/100 km last trip (estimate)", v.headlineLabel)
         assertEquals("20.0", v.distance)
         assertEquals("0:30", v.time)
-        assertEquals(listOf(dash, dash, dash, dash), listOf(v.coolant, v.battery, v.cvt, v.tank))
+        assertEquals(listOf(dash, dash, dash), listOf(v.coolant, v.cvt, v.rpm))
         val n = view(null)
         assertEquals(dash, n.headline)
         assertEquals("No trips yet", n.headlineLabel)

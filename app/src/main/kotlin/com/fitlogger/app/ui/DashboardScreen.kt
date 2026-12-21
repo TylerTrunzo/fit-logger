@@ -61,7 +61,7 @@ private val GREEN = Color(0xFF1B5E20)
 private val RED = Color(0xFFB71C1C)
 private val GREY = Color(0xFF424242)
 
-/** The glanceable dashboard: status bar, this trip's fuel estimate, tank / distance / time, coolant / battery / CVT. */
+/** The glanceable dashboard: status bar, this trip's fuel estimate, RPM / distance / time, coolant / CVT. */
 @Composable
 fun DashboardScreen(resumeTick: Int) {
     val context = LocalContext.current
@@ -139,7 +139,7 @@ private fun Headline(v: DashView) {
 @Composable
 private fun Numbers(v: DashView) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        Cell(v.tankLabel, v.tank, 40, Modifier.weight(1f))
+        Cell(v.rpmLabel, v.rpm, 40, Modifier.weight(1f))
         Cell(v.distanceLabel, v.distance, 40, Modifier.weight(1f))
         Cell(v.timeLabel, v.time, 40, Modifier.weight(1f))
     }
@@ -149,7 +149,6 @@ private fun Numbers(v: DashView) {
 private fun Bottom(v: DashView) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
         Cell(v.coolantLabel, v.coolant, 24, Modifier.weight(1f))
-        Cell(v.batteryLabel, v.battery, 24, Modifier.weight(1f))
         Cell(v.cvtLabel, v.cvt, 24, Modifier.weight(1f))
     }
 }

@@ -4,7 +4,8 @@ import com.fitlogger.obd.record.Sample
 
 /**
  * A reading derived from a raw Honda block. [how] names the block, bytes and formula (for the README);
- * [confirmed] is false for values the findings do not prove (CVT fluid temperature).
+ * [confirmed] is false for values the findings do not prove (none at present; the CVT fluid temperature was accepted
+ * by the owner in v0.5.2 and the README states how it was checked).
  */
 data class DecodedChannel(val key: String, val unit: String, val label: String, val how: String, val confirmed: Boolean)
 
@@ -20,7 +21,7 @@ object HondaDecoder {
         DecodedChannel(key, unit, label, how, confirmed)
 
     val channels: List<DecodedChannel> = listOf(
-        ch("cvt_fluid_temp", "°C", "CVT fluid temperature (unconfirmed)", "2301 b26 - 40", confirmed = false),
+        ch("cvt_fluid_temp", "°C", "CVT fluid temperature", "2301 b26 - 40"),
         ch("cvt_drive_pulley_rpm", "rpm", "CVT drive pulley speed", "2301 b9-10"),
         ch("cvt_driven_pulley_rpm", "rpm", "CVT driven pulley speed", "2301 b11-12"),
         ch("cvt_ratio", "ratio", "CVT ratio (drive / driven)", "2301 b9-10 / b11-12, only when driven is at least 300 rpm"),

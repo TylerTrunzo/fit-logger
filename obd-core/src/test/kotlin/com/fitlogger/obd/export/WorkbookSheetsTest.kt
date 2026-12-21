@@ -253,7 +253,7 @@ class WorkbookSheetsTest {
         assertEquals(12.0, at("Moving TC median gap rpm"))
         assertEquals(500.0, at("Moving TC sample count"))
         assertEquals(480.0, at("Moving samples <=50 rpm"))
-        assertEquals("CVT temperature unconfirmed; Fit Logger 0.5.0, trip 7", at("Notes / source"))
+        assertEquals("Fit Logger 0.5.0, trip 7", at("Notes / source"))
     }
 
     @Test

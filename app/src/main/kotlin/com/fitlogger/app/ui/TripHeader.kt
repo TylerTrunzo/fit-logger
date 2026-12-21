@@ -59,7 +59,7 @@ fun headerRows(
         val temps = if (end != null) Units.display("cvt_fluid_temp_start_c", start, imperial) + " → " + Units.display("cvt_fluid_temp_end_c", end, imperial)
         else Units.display("cvt_fluid_temp_start_c", start, imperial)
         val max = n["cvt_fluid_temp_max_c"]?.let { ", max " + Units.display("cvt_fluid_temp_max_c", it, imperial) }.orEmpty()
-        rows += "CVT fluid" to "$temps$max (unconfirmed)"
+        rows += "CVT fluid" to "$temps$max"
     }
 
     n["speed_moving_avg_kmh"]?.let { avg ->

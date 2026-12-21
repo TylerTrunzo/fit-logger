@@ -23,11 +23,6 @@ class TripHeaderTest {
         mapOf("trip_distance_source" to "wheels"),
     )
 
-    @Test fun cvtSummaryKeysAreLabelledUnconfirmed() {
-        assertEquals("cvt_fluid_temp_max_c (unconfirmed)", summaryKeyLabel("cvt_fluid_temp_max_c"))
-        assertEquals("cvt_ratio_min", summaryKeyLabel("cvt_ratio_min"))
-    }
-
     @Test fun fullTripRowsInOrder() {
         val rows = headerRows(full, TankResult.Closed(6.0), none, false, 2)
         assertEquals(
@@ -69,10 +64,9 @@ class TripHeaderTest {
         assertEquals(null, tank(TankResult.NoFillUps))
     }
 
-    @Test fun cvtRowSaysUnconfirmed() {
+    @Test fun cvtRow() {
         val v = headerRows(full, TankResult.NoFillUps, none, false).toMap()["CVT fluid"]!!
-        assertEquals("40.0 °C → 70.0 °C, max 75.0 °C (unconfirmed)", v)
-        assertTrue(v.endsWith("(unconfirmed)"))
+        assertEquals("40.0 °C → 70.0 °C, max 75.0 °C", v)
     }
 
     @Test fun imperialUnits() {
@@ -80,7 +74,7 @@ class TripHeaderTest {
         assertEquals("47.0 mpg · 0.1 gal used", m["Fuel (estimate)"])
         assertEquals("39.2 mpg", m["Tank (real)"])
         assertEquals("6.2 mi (wheels)", m["Distance"])
-        assertEquals("104.0 °F → 158.0 °F, max 167.0 °F (unconfirmed)", m["CVT fluid"])
+        assertEquals("104.0 °F → 158.0 °F, max 167.0 °F", m["CVT fluid"])
         assertTrue(m["Avg speed"]!!.startsWith("18.6 mph"))
         assertFalse(m.values.any { it.contains("km") })
     }

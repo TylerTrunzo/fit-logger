@@ -192,7 +192,6 @@ object WorkbookSheets {
         fun num(k: String): Double? = s.numbers[k]
         val notes = listOfNotNull(
             c.tags.joinToString(";").ifEmpty { null }, c.note,
-            if (num("cvt_fluid_temp_end_c") != null || num("cvt_fluid_temp_max_c") != null) "CVT temperature unconfirmed" else null,
             "Fit Logger $appVersion, trip ${meta.tripId}",
         )
         return listOf(
