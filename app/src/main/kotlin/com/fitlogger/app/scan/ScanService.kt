@@ -55,8 +55,8 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Foreground service that runs the Honda scan ([ScanRunner]) of the [ScanKind] named by [EXTRA_KIND] (the standard
- * scan or the full cluster scan) against the chosen adapter and stores it through [RoomScanSink]. Each kind keeps its
+ * Foreground service that runs the Honda scan ([ScanRunner]) of the [ScanKind] named by [EXTRA_KIND] (any of
+ * its kinds) against the chosen adapter and stores it through [RoomScanSink]. Each kind keeps its
  * own runs: a start resumes the latest unfinished run of its kind. It owns the Bluetooth link while it runs and is
  * exclusive with trip logging and the diagnostic capture: a running capture refuses it, and a TripService session
  * (probing, waiting or recording) is stopped first; while it runs [isRunning] makes TripService refuse to start and the

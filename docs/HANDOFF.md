@@ -1,7 +1,26 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-21: **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
+Last updated 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
+
+## v0.5.4 (full module scan) and the first v0.5.3 results from the car
+- **Listen test result (2026-12-21, v0.5.3, parked, engine running):** 0 frames in 15 s on 11-bit and 0 in 15 s on 29-bit
+  (`ATCSM1`, `ATSP6`/`ATSP7`, `ATMA`; the engine answered `010C` just before; each window ended with `STOPPED` after the
+  stop CR). The car broadcasts nothing on the OBD port (a gateway keeps its traffic inside), so listening cannot replace
+  polling. That idea is closed; more readings per second can only come from rebalancing the poll tiers.
+- **Module scan result (2026-12-21, v0.5.3):** finished in 36 min, 37,369 requests. Seven modules answer: `0E` engine,
+  `28` VSA (part 57114-T5R), `30` electric power steering (39990-T5R / 53200-T5R), `53` SRS unit (77959-T5R / 77960),
+  `60` meter (78109-T5A / 78100), `B0` (36161-T5R / 36160; probably the front camera, not confirmed), `EF`
+  (38897-T5A / 38890; not identified). Only the engine answers `22F190`; the others reject it with NRC 31, and every
+  module rejects `1A87` with NRC 11. In the smart ranges, 30 / 53 / 60 / B0 / EF answer only F100, F110, F112 and F181
+  (identification); 28 also answers its known 40xx blocks (4000–4008, 4030–4039, 4070–4073). No new live data.
+- **Why that is not the last word:** the smart ranges are 6,144 of 65,536 identifiers (`ScanPlan.SMART_RANGES`). The
+  cluster's odometer `22 7022` lies outside them and only the full cluster scan found it.
+- **Full module scan** (`ScanKind.MODULES_FULL`, db name `modules_full`, Settings → Honda scan): the wide discovery, then
+  mode 22 for every identifier 0000–FFFF of every module found except the engine (the Honda scan covers it) and the
+  cluster (the full cluster scan covers it), VSA `28` last. About 1 hour per module (57 ms per request on the car),
+  resumable like the others. Zip `honda-full-module-scan-<date>.zip`. Only services 22 and 1A; no schema change.
+- Not yet seen: an export of a drive made with v0.5.3 (phone sensors, crank voltage), and this scan on the car.
 
 ## v0.5.3 (more data)
 - **Phone sensors** (`app/.../phone/PhoneSensors.kt`, Settings switch "Phone sensors", default on, read per connection): source
@@ -117,6 +136,9 @@ into one dataset. No AI inside the app. iPhone is out of scope.
    - The per-trip fuel estimate reads low against the pump: one tank of cold short trips was ~6.9 L/100 km estimated vs
      8.5 at the pump. The owner records fill-ups in their own ownership workbook (not the app's Fill-ups screen), so
      pump figures come from the owner, not from the export. Calibrate the estimate (and the distance) from those fills.
+   - **Update 2026-12-21 (evening):** ideas (2) listen test and (5) module scan below are done; results are in the
+     "v0.5.4" section at the top. (2) is closed (the bus is silent on the OBD port). (5) continues with the Full
+     module scan of v0.5.4. Ideas (4) phone sensors and (6) crank voltage are built (v0.5.3) but no drive export seen yet.
    - **Owner's priorities for the next work (2026-12-21), nothing committed yet:**
      (a) accuracy: distance and fuel calibration above, then a CVT temperature warning with its limit set from trip data;
      (b) more Honda values, proven first: battery current, brake pressure, steering angle, yaw/lateral/longitudinal g;
