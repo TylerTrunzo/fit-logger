@@ -259,7 +259,7 @@ class ScanExportTest {
         assertTrue("only reads" in readme)
         assertTrue("Only services 22 and 1A (both read services) were used." in readme)
         assertTrue("3 module(s) answered: 0E, 28, 30." in readme, readme)
-        assertTrue("  - 30: 3 / 6144" in readme) // 22F190, 1A87 and 220000 stored for 30
+        assertTrue("  - 30: 2 / 6144" in readme, readme) // 22F190 and 220000 of the plan; the 1A87 probe is extra
         assertTrue("  - 28: 1 / 6144" in readme)
         assertFalse("  - 0E:" in readme)
         assertFalse("Step 2, the engine ECU" in readme)

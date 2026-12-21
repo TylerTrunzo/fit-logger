@@ -169,7 +169,7 @@ private fun ScanSection(kind: ScanKind, info: RunInfo?, running: Boolean, servic
             },
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (canResume) "Resume scan" else "Start scan") }
-        if (running) Text("The other scan is running. Stop it first.")
+        if (running) Text("Another scan is running. Stop it first.")
     }
     if (btMissing) Text("Bluetooth is not allowed yet. Use \"Setup and permissions\" in Settings.", color = MaterialTheme.colorScheme.error)
     if (mine) lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }

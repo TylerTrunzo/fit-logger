@@ -72,6 +72,7 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
         val perModule = HashMap<String, Long>()
         val discovered = HashSet<String>()
         val found = LinkedHashMap<String, Found>()
+        val identProbed = HashSet<String>()
         var vin: String? = null
 
         zip.putNextEntry(ZipEntry(REPLIES))
@@ -82,6 +83,7 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
             // A module answering either discovery probe (22F190, or the module scan's 1A87) is found.
             if (ScanPlan.isDiscoveryProbe(r.module, r.request)) {
                 for (m in ScanRunner.respondingModules(r.response)) found.getOrPut(m) { Found(m, "DA${m}F1", r.response) }
+                if (r.request.equals(ScanPlan.IDENT_PROBE, ignoreCase = true)) identProbed += r.module
             }
             if (kind == ScanKind.LISTEN && r.module == BusListen.MODULE) listenRaw += r.ident to r.response
             if (r.request == DISCOVERY) {
@@ -124,7 +126,7 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
                     status = run.status, pauseReason = run.pauseReason, appVersion = run.appVersion, adapterId = run.adapterId,
                     vin = finalVin, totalRequests = total, outcomes = outcomes, answers = answers, discoveryAsked = discovered.size,
                     modules = found.keys.sorted(), requestsPerModule = perModule, transcriptIncluded = hasTranscript,
-                    kind = kind, listen = listen,
+                    kind = kind, listen = listen, identProbed = identProbed,
                 ),
             ).toByteArray(Charsets.UTF_8),
         )

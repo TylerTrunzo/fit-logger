@@ -31,6 +31,11 @@ data class ScanReadmeInput(
     val kind: ScanKind = ScanKind.STANDARD,
     /** For a [ScanKind.LISTEN] run: what each listened protocol heard. */
     val listen: List<ListenResult> = emptyList(),
+    /**
+     * For a [ScanKind.MODULES] run: modules with a stored `1A87` discovery row ([ScanPlan.IDENT_PROBE]). That row is
+     * extra to the module's planned sweep, so step 2's "asked / planned" count leaves it out.
+     */
+    val identProbed: Set<String> = emptySet(),
 )
 
 /** The README of a Honda scan file, plus the VIN read out of the engine's stored `22F190` reply. */
@@ -149,7 +154,7 @@ object ScanReadme {
                 appendLine("- Step 2, reading the modules found: none found yet.")
             } else {
                 appendLine("- Step 2, reading the modules found (identifiers asked / planned; the engine ECU $ENGINE is left to the Honda scan):")
-                for (m in others) appendLine("  - $m: ${i.requestsPerModule[m] ?: 0L} / ${ScanPlan.moduleSmart(m).size}")
+                for (m in others) appendLine("  - $m: ${moduleAsked(i, m)} / ${ScanPlan.moduleSmart(m).size}")
             }
             appendLine("- Modules the gateway does not expose on the OBD port cannot show up; that is a finding, not a failure.")
         } else if (cluster) {
@@ -226,6 +231,10 @@ object ScanReadme {
     private const val ENGINE = ScanPlan.ENGINE
     private const val CLUSTER = ScanPlan.CLUSTER
     private const val CLUSTER_IDENTIFIERS = 0x10000
+
+    /** A module scan's planned identifiers asked of [module]: its stored rows without its `1A87` discovery row. */
+    internal fun moduleAsked(i: ScanReadmeInput, module: String): Long =
+        ((i.requestsPerModule[module] ?: 0L) - if (module in i.identProbed) 1L else 0L).coerceAtLeast(0L)
 
     internal fun statusText(s: String) = when (s) {
         "done" -> "finished"
