@@ -1,6 +1,7 @@
 package com.fitlogger.app.scan
 
 import com.fitlogger.app.data.ScanDao
+import com.fitlogger.app.data.ScanProbeReply
 import com.fitlogger.app.data.ScanReplyEntity
 import com.fitlogger.obd.scan.ScanPlan
 import com.fitlogger.obd.scan.ScanRecord
@@ -29,10 +30,10 @@ class RoomScanSink(private val dao: ScanDao, private val runId: Long) : ScanSink
 
     /**
      * Every stored `22F190` reply is a discovery row: the engine sweep's and the smart scans' own `22F190` to a module
-     * share that row (same module and request), so they are never asked twice.
+     * share that row (same module and request), so they are never asked twice. A `1A87` reply counts too, except the
+     * engine's (the standard scan's engine 1A sweep): only the module scan probes other addresses with it.
      */
-    override fun modules(): List<String> =
-        dao.responsesTo(runId, DISCOVERY_REQUEST).flatMap { ScanRunner.respondingModules(it) }.distinct().sorted()
+    override fun modules(): List<String> = discoveredModules(dao.repliesTo(runId, PROBES))
 
     override fun positiveDids(module: String): List<Int> =
         dao.idents(runId, module, MODE_22, POSITIVE).mapNotNull { id -> id.takeIf { it.length == 4 }?.toIntOrNull(16) }
@@ -40,10 +41,15 @@ class RoomScanSink(private val dao: ScanDao, private val runId: Long) : ScanSink
     override fun dtcs(): List<String> =
         dao.positiveResponses(runId, ScanPlan.ENGINE, DTC_SERVICES).flatMap { ScanRunner.engineDtcs(it) }
 
-    private companion object {
-        const val DISCOVERY_REQUEST = "22F190"
-        const val MODE_22 = 0x22
-        const val POSITIVE = "positive"
-        val DTC_SERVICES = listOf(0x03, 0x07, 0x0A)
+    companion object {
+        private const val MODE_22 = 0x22
+        private const val POSITIVE = "positive"
+        private val DTC_SERVICES = listOf(0x03, 0x07, 0x0A)
+        private val PROBES = listOf(ScanPlan.DISCOVERY_PROBE, ScanPlan.IDENT_PROBE)
+
+        /** Module addresses answering the discovery probes among [rows] ([ScanPlan.isDiscoveryProbe]), in address order. */
+        fun discoveredModules(rows: List<ScanProbeReply>): List<String> =
+            rows.filter { ScanPlan.isDiscoveryProbe(it.module, it.request) }
+                .flatMap { ScanRunner.respondingModules(it.response) }.distinct().sorted()
     }
 }

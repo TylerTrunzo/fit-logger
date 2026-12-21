@@ -5,6 +5,7 @@ import com.fitlogger.app.data.ScanReplyEntity
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.obd.export.Csv
 import com.fitlogger.obd.scan.ScanKind
+import com.fitlogger.obd.scan.ScanPlan
 import com.fitlogger.obd.scan.ScanReadme
 import com.fitlogger.obd.scan.ScanReadmeInput
 import com.fitlogger.obd.scan.ScanRunner
@@ -75,9 +76,12 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
             total++
             outcomes.merge(r.outcome, 1L, Long::plus)
             perModule.merge(r.module, 1L, Long::plus)
+            // A module answering either discovery probe (22F190, or the module scan's 1A87) is found.
+            if (ScanPlan.isDiscoveryProbe(r.module, r.request)) {
+                for (m in ScanRunner.respondingModules(r.response)) found.getOrPut(m) { Found(m, "DA${m}F1", r.response) }
+            }
             if (r.request == DISCOVERY) {
                 discovered += r.module
-                for (m in ScanRunner.respondingModules(r.response)) found.getOrPut(m) { Found(m, "DA${m}F1", r.response) }
                 if (vin == null && r.module == ENGINE && r.outcome == POSITIVE) vin = ScanReadme.vin(r.response)
             }
         }
@@ -149,7 +153,7 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
         const val TRANSCRIPT = "scan_transcript.jsonl.gz"
         val HEADER = listOf("run_id", "module", "service_hex", "ident", "time_utc", "request", "response", "outcome", "nrc_hex")
 
-        private const val DISCOVERY = "22F190"
+        private const val DISCOVERY = ScanPlan.DISCOVERY_PROBE
         private const val ENGINE = "0E"
         private const val POSITIVE = "positive"
         private val NOT_SUPPORTED = setOf(0x11, 0x12, 0x31)
@@ -166,13 +170,15 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
         private fun utc(ms: Long): String = UTC_FMT.format(Instant.ofEpochMilli(ms))
 
         /**
-         * `honda-scan-<local date of the run's start>.zip` (`honda-cluster-scan-…` for a [ScanKind.CLUSTER_FULL] run);
+         * `honda-scan-<local date of the run's start>.zip` (`honda-cluster-scan-…` for a [ScanKind.CLUSTER_FULL] run,
+         * `honda-module-scan-…` for a [ScanKind.MODULES] run);
          * with `-2`, `-3`, … when a file of that name is in [taken].
          */
         fun fileName(startedMs: Long, zone: ZoneId, taken: Set<String>, kind: ScanKind = ScanKind.STANDARD): String {
             val prefix = when (kind) {
                 ScanKind.STANDARD -> "honda-scan-"
                 ScanKind.CLUSTER_FULL -> "honda-cluster-scan-"
+                ScanKind.MODULES -> "honda-module-scan-"
             }
             val base = prefix + DAY.format(Instant.ofEpochMilli(startedMs).atZone(zone))
             var name = "$base.zip"

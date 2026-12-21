@@ -39,8 +39,9 @@ interface ScanSink {
     fun records(batch: List<ScanRecord>)
 
     /**
-     * Modules found by DISCOVER: the address byte of every `18DAF1xx` frame in the stored `22F190` replies
-     * ([ScanRunner.respondingModules]), so the address comes from the response, not the request.
+     * Modules found by DISCOVER: the address byte of every `18DAF1xx` frame in the stored discovery probe replies
+     * (rows where [ScanPlan.isDiscoveryProbe] holds: `22F190`, and `1A87` to any module but the engine), via
+     * [ScanRunner.respondingModules], so the address comes from the response, not the request.
      */
     fun modules(): List<String>
 
@@ -65,7 +66,8 @@ sealed interface ScanStatus {
 
 /**
  * The resumable, read-only Honda scan. A [ScanKind.STANDARD] run asks discovery, the engine and the other modules; a
- * [ScanKind.CLUSTER_FULL] run asks only [ScanPlanSource.moduleFull] of the cluster. Every command goes through an
+ * [ScanKind.CLUSTER_FULL] run asks only [ScanPlanSource.moduleFull] of the cluster; a [ScanKind.MODULES] run asks
+ * [ScanPlanSource.moduleDiscovery] and then the smart sweep of every module found. Every command goes through an
  * [ElmSession] with the scan guard profile.
  * It runs only while the engine ECU reports RPM > 0 and speed 0, checked before the first request and every
  * [CHECK_EVERY_MS]; otherwise it stores what it has, emits [ScanStatus.Paused] and sends nothing more. Requests
@@ -119,6 +121,7 @@ object ScanRunner {
             when (kind) {
                 ScanKind.STANDARD -> scan.execute(plan)
                 ScanKind.CLUSTER_FULL -> scan.executeCluster(plan)
+                ScanKind.MODULES -> scan.executeModules(plan)
             }
         } finally {
             // Also on cancellation (the owner stopped) or a lost link: keep what was asked so far. Non-suspending.
@@ -173,14 +176,30 @@ object ScanRunner {
             flush()
             if (!sweep(plan.engineMode24(sink.positiveDids(ScanPlan.ENGINE).distinct().sorted()))) return
             flush()
-            // Discovery's "func" record and anything that is not a plain address fail the MODULE pattern.
-            val modules = sink.modules().map { it.uppercase() }
-                .filter { MODULE.matches(it) && it != ScanPlan.ENGINE && it != TESTER }
-                .distinct().sortedBy { it.toInt(16) }
-            for (m in modules) if (!sweep(plan.moduleSmart(m))) return
+            for (m in foundModules()) if (!sweep(plan.moduleSmart(m))) return
             flush()
             out.emit(ScanStatus.Finished)
         }
+
+        /**
+         * The module scan: the same start, then the wide discovery (`22F190` and `1A87` to every address), then the
+         * smart sweep of every module that answered either probe, except the engine and the tester, in address order.
+         */
+        suspend fun executeModules(plan: ScanPlanSource) {
+            if (!start()) return
+            if (!sweep(plan.moduleDiscovery())) return
+            flush()
+            for (m in foundModules()) if (!sweep(plan.moduleSmart(m))) return
+            flush()
+            out.emit(ScanStatus.Finished)
+        }
+
+        /** [ScanSink.modules] without the engine, the tester and anything that is not a plain address, in address order. */
+        private fun foundModules(): List<String> =
+            // Discovery's "func" record and anything that is not a plain address fail the MODULE pattern.
+            sink.modules().map { it.uppercase() }
+                .filter { MODULE.matches(it) && it != ScanPlan.ENGINE && it != TESTER }
+                .distinct().sortedBy { it.toInt(16) }
 
         /** The full cluster sweep: the same start, precondition checks, pausing, batching and resume. */
         suspend fun executeCluster(plan: ScanPlanSource) {

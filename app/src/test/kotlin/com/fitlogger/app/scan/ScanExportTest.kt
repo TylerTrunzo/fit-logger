@@ -202,4 +202,52 @@ class ScanExportTest {
             ScanExport.fileName(late, zone, setOf("honda-scan-2026-11-21.zip", "honda-scan-2026-11-21-2.zip")),
         )
     }
+
+    @Test
+    fun moduleScanFileName() {
+        val zone = ZoneId.of("Europe/Belgrade")
+        val day = Instant.parse("2026-11-20T10:00:00Z").toEpochMilli()
+        assertEquals("honda-module-scan-2026-11-20.zip", ScanExport.fileName(day, zone, setOf("honda-scan-2026-11-20.zip"), ScanKind.MODULES))
+        assertEquals(
+            "honda-module-scan-2026-11-20-2.zip",
+            ScanExport.fileName(day, zone, setOf("honda-module-scan-2026-11-20.zip"), ScanKind.MODULES),
+        )
+    }
+
+    @Test
+    fun moduleScanReadmeAndModulesFoundByEitherProbe() {
+        val moduleRows = listOf(
+            reply("0E", 0x22, "F190", "22F190", vinResponse, "positive"),
+            reply("28", 0x22, "F190", "22F190", "18DAF128037F2211\r\r>", "negative", 0x11),
+            reply("30", 0x22, "F190", "22F190", "NO DATA\r\r>", "no_reply"),
+            reply("0E", 0x1A, "87", "1A87", "18DAF10E045A870304\r\r>", "positive"),
+            reply("30", 0x1A, "87", "1A87", "18DAF130045A870102\r\r>", "positive"),
+            reply("30", 0x22, "0000", "220000", "18DAF130037F2231\r\r>", "negative", 0x31),
+        )
+        val z = zipOf(Source(run(status = "paused", pause = "moving", kind = "modules")) { moduleRows.asSequence() }, null)
+        val modules = text(z, "modules.csv").split("\r\n")
+        assertTrue(modules.any { it.startsWith("30,DA30F1,") }, "found by 1A87 only") // 30 answered only 1A87
+        assertTrue(modules.any { it.startsWith("28,DA28F1,") })
+        val readme = text(z, "README.md")
+        assertTrue(readme.startsWith("# Fit Logger module scan\n"), readme.lineSequence().first())
+        assertTrue("`1A 87`" in readme && "`22 F190`" in readme)
+        assertTrue("only reads" in readme)
+        assertTrue("Only services 22 and 1A (both read services) were used." in readme)
+        assertTrue("3 module(s) answered: 0E, 28, 30." in readme, readme)
+        assertTrue("  - 30: 3 / 6144" in readme) // 22F190, 1A87 and 220000 stored for 30
+        assertTrue("  - 28: 1 / 6144" in readme)
+        assertFalse("  - 0E:" in readme)
+        assertFalse("Step 2, the engine ECU" in readme)
+        assertTrue("JHMGK5H55KX000001" in readme)
+        assertTrue("not finished" in readme.lowercase())
+    }
+
+    @Test
+    fun standardExportIgnoresTheEngine1A87() {
+        // the standard scan's engine 1A sweep is not a discovery probe, even if a stray frame shows another address
+        val std = rows() + reply("0E", 0x1A, "87", "1A87", "18DAF10E045A870304\r18DAF150045A870506\r\r>", "positive")
+        val z = zipOf(Source(run()) { std.asSequence() }, null)
+        val modules = text(z, "modules.csv").split("\r\n").filter { it.isNotEmpty() }.drop(1).map { it.substringBefore(",") }
+        assertEquals(listOf("0E", "28"), modules)
+    }
 }
