@@ -83,4 +83,30 @@ class ReadmeTest {
         assertTrue("fuel_ups.csv" in md)
         assertTrue("1.60" in md && "GPS" in md)
     }
+
+    @Test
+    fun readmeListsEveryNonPidChannelWithHowItIsMade() {
+        val md = Readme.markdown("0.5.3", "2026-12-21T00:00:00Z", "r")
+        fun line(k: String) = md.lines().first { it.startsWith("- **$k**") }
+        for (k in PidCatalog.nonPidKeys) {
+            val c = PidCatalog.channel(k)!!
+            assertTrue(c.label in line(k) && "unit ${c.unit}" in line(k), k)
+        }
+        assertTrue("adapter ATRV read every 15 s" in line("adapter_voltage"))
+        for (k in listOf("gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m")) {
+            assertTrue("phone GPS" in line(k), k)
+        }
+        for (k in PidCatalog.nonPidKeys.filter { it.startsWith("phone_") }) {
+            assertTrue("phone GPS" !in line(k), k)
+            assertTrue("phone" in line(k).substringAfter("unit "), k)
+        }
+        for (k in listOf("phone_accel_x", "phone_gyro_y", "phone_lin_accel_max")) {
+            assertTrue("phone sensor" in line(k) && "phone axes not car axes" in line(k), k)
+        }
+        assertTrue("mean of each second" in line("phone_accel_z") && "mean of each second" in line("phone_pressure"))
+        assertTrue("largest vector magnitude within each second" in line("phone_lin_accel_max"))
+        for (k in listOf("phone_battery_pct", "phone_battery_temp", "phone_charging", "phone_thermal")) {
+            assertTrue("every 15 s" in line(k), k)
+        }
+    }
 }

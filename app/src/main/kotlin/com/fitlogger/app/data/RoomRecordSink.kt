@@ -61,7 +61,12 @@ class RoomRecordSink(
     }
 
     /** GPS fixes; dropped while no trip is open. */
-    @Synchronized fun gpsSamples(batch: List<Sample>) {
+    fun gpsSamples(batch: List<Sample>) = openTripOnly(batch)
+
+    /** Readings of the phone's own sensors (source PHONE); dropped while no trip is open. */
+    fun phoneSamples(batch: List<Sample>) = openTripOnly(batch)
+
+    @Synchronized private fun openTripOnly(batch: List<Sample>) {
         if (tripId != null) buffer(batch)
         flushIfDue()
     }

@@ -5,15 +5,19 @@ import com.fitlogger.obd.honda.BlockClass
 import com.fitlogger.obd.honda.BlockId
 
 /**
- * One logged reading. [source] is the ECU response header (`18DAF10E`), `GPS` or `ADAPTER`. [raw] is hex and is set
+ * One logged reading. [source] is the ECU response header (`18DAF10E`), `GPS`, `ADAPTER` or [PHONE_SOURCE] (the phone's
+ * own sensors: motion, barometer, battery, thermal status). [raw] is hex and is set
  * only when the data could not be decoded (then [value] is null). A Honda data block is always raw: key `did_2610`
  * (lower-case identifier), [raw] = the data bytes after `62 DD DD`, source = the module's header (`18DAF128` = VSA).
  */
 data class Sample(val tMs: Long, val source: String, val key: String, val value: Double?, val raw: String?)
 
+/** [Sample.source] of readings from the phone's own sensors (keys `phone_*`). They are phone readings, never car readings. */
+const val PHONE_SOURCE = "PHONE"
+
 /**
  * Types: `connected`, `disconnected`, `trip_start`, `trip_end`, `ecu_timeout`, `multi_pid_fallback`, `unlogged_driving`,
- * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`, `gps_error`,
+ * `link_lost`, `reconnect`, `idle_disconnect`, `paused`, `resumed`, `app_restart`, `note`, `gps_error`, `phone_sensor_error`,
  * `honda_learning` (detail `on` / `off`, right after `trip_start`: whether this trip reads Honda blocks),
  * `learning_marker` (the guided parked test: detail `<step>:start`, `<step>:end`, rev steps `<step>:end rpm=<average>`,
  * `<step>:skipped`, or `aborted:moving` when the car moved),

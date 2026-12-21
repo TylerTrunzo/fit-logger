@@ -26,6 +26,7 @@ import com.fitlogger.app.data.RoomTripStore
 import com.fitlogger.app.data.TripCloser
 import com.fitlogger.app.gps.GpsSampler
 import com.fitlogger.app.honda.PrefsBlockClassStore
+import com.fitlogger.app.phone.PhoneSensors
 import com.fitlogger.app.scan.ScanService
 import com.fitlogger.app.ui.Prefs
 import com.fitlogger.app.warn.LiveWarnings
@@ -341,6 +342,10 @@ class TripService : Service() {
         s.marker = { detail -> sink.eventOnOpenTrip(TripEvent(wall.now(), LEARNING_MARKER, detail)) }
         // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
         val gps = GpsSampler(this, { wall.now() }, { sink.gpsSamples(it) }) { logGpsError(sink, wall.now(), it) }
+        // Phone readings, on the same wall clock; the sink drops them while no trip is open.
+        val phone = PhoneSensors(this, { wall.now() }, { sink.phoneSamples(it) }) {
+            logGpsError(sink, wall.now(), it, PHONE_SENSOR_ERROR)
+        }
         var transport: BluetoothSppTransport? = null
         var carriedStats: List<PollStat> = emptyList()
         // Per session, keyed by trip: a reconnect that continues a trip must not raise its alerts again.
@@ -365,7 +370,7 @@ class TripService : Service() {
                 runCatching { AutoStartState.onConnected(applicationContext) }
                 wall = newWallClock()
                 acquireWakeLock() // renews the timeout for each connection
-                val ended = runConnection(s, t, recSink, sink, gps, wall, liveWarnings)
+                val ended = runConnection(s, t, recSink, sink, gps, phone, wall, liveWarnings)
                 t.close()
                 transport = null
                 carriedStats = ended?.stats.orEmpty()
@@ -393,6 +398,7 @@ class TripService : Service() {
             s.marker = null
             withContext(NonCancellable) {
                 runCatching { gps.stop() }
+                runCatching { phone.stop() }
                 runCatching { transport?.close() }
                 val reason = s.endReason ?: STOPPED
                 runCatching {
@@ -416,14 +422,14 @@ class TripService : Service() {
     }
 
     /**
-     * Writes a `gps_error` event off the GPS thread (a database write may wait on the sink's lock); failures here are
-     * swallowed so a GPS problem can never take the service down. Rate-limited by [GpsSampler] (rare), so a short-lived
-     * thread per event is enough.
+     * Writes a `gps_error` (or [type], e.g. `phone_sensor_error`) event off the sensor thread (a database write may wait
+     * on the sink's lock); failures here are swallowed so a GPS or phone sensor problem can never take the service down.
+     * Rate-limited by [GpsSampler] / [PhoneSensors] (rare), so a short-lived thread per event is enough.
      */
-    private fun logGpsError(sink: RoomRecordSink, tMs: Long, t: Throwable) {
+    private fun logGpsError(sink: RoomRecordSink, tMs: Long, t: Throwable, type: String = "gps_error") {
         val detail = "${t.javaClass.name}: ${t.message ?: ""}".trim()
         runCatching {
-            Thread({ runCatching { sink.event(TripEvent(tMs, "gps_error", detail)) } }, "gps-error-log").start()
+            Thread({ runCatching { sink.event(TripEvent(tMs, type, detail)) } }, "$type-log").start()
         }
     }
 
@@ -434,6 +440,7 @@ class TripService : Service() {
         recSink: ServiceSink,
         sink: RoomRecordSink,
         gps: GpsSampler,
+        phone: PhoneSensors,
         wall: WallClock,
         liveWarnings: LiveWarnings,
     ): RecorderStatus.Ended? = coroutineScope {
@@ -449,6 +456,7 @@ class TripService : Service() {
         try {
             // Read once per connection: a change in Settings applies from the next connection.
             val config = RecorderConfig(learning = Prefs.hondaLearning(this@TripService))
+            val phoneOn = Prefs.phoneSensors(this@TripService)
             TripRecorder.run(
                 t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm(), config, PrefsBlockClassStore(this@TripService), liveKeeper,
             ).collect { st ->
@@ -459,10 +467,12 @@ class TripService : Service() {
                         // GpsSampler counts itself started even when permission was missing: restart it each trip.
                         gps.stop()
                         gps.start()
+                        if (phoneOn) phone.start()
                         gpsOn = true
                     }
                 } else if (gpsOn) {
                     gps.stop()
+                    phone.stop()
                     gpsOn = false
                 }
                 if (st is RecorderStatus.Ended) ended = st
@@ -472,6 +482,7 @@ class TripService : Service() {
         } finally {
             ticker.cancel()
             gps.stop()
+            phone.stop()
             runCatching { transcript.close() }
         }
         ended
@@ -829,6 +840,7 @@ class TripService : Service() {
         private const val STOPPED = "stopped"
         private const val LINK_LOST = "link_lost"
         private const val LEARNING_MARKER = "learning_marker"
+        private const val PHONE_SENSOR_ERROR = "phone_sensor_error"
         private const val MANUAL_WINDOW_MS = 10 * 60_000L
         private const val MANUAL_INTERVAL_MS = 20_000L
         private const val DEFAULT_INTERVAL_MS = 20_000L

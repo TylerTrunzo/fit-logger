@@ -89,6 +89,7 @@ fun SettingsScreen(
     var chargingStart by remember { mutableStateOf(Prefs.chargingStart(context)) }
     var weatherOn by remember { mutableStateOf(Prefs.weatherOn(context)) }
     var hondaLearning by remember { mutableStateOf(Prefs.hondaLearning(context)) }
+    var phoneSensors by remember { mutableStateOf(Prefs.phoneSensors(context)) }
 
     var typed by remember { mutableStateOf("") }
     var alsoBackups by remember { mutableStateOf(false) }
@@ -188,6 +189,20 @@ fun SettingsScreen(
         Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)
         OutlinedButton(onClick = onOpenLearningTest, modifier = Modifier.fillMaxWidth()) { Text("Learning test") }
         Text("A guided 15-minute test while parked, so the decoder has exact moments to match.", style = MaterialTheme.typography.bodyMedium)
+
+        Text("Phone sensors", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (phoneSensors) "Phone sensors are on" else "Phone sensors are off", Modifier.weight(1f))
+            Switch(checked = phoneSensors, onCheckedChange = {
+                phoneSensors = it
+                Prefs.app(context).edit().putBoolean(Prefs.KEY_PHONE_SENSORS, it).apply()
+            })
+        }
+        Text(
+            "Records the phone's motion sensors, barometer, battery and temperature during trips.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)
 
         Text("Odometer entry unit", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

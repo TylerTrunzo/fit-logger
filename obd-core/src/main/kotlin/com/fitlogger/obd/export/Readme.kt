@@ -17,7 +17,23 @@ object Readme {
 
     private fun pidHex(pid: Int) = "%02X".format(pid)
 
-    private val nonPidKeys = listOf("adapter_voltage", "crank_voltage", "rest_voltage", "gps_lat", "gps_lon", "gps_alt_m", "gps_speed_kmh", "gps_bearing_deg", "gps_accuracy_m")
+    /** How a non-PID channel is made: adapter voltage, phone GPS, or one of the phone's own sensors. */
+    internal fun nonPidHow(key: String): String = when (key) {
+        "adapter_voltage" -> "adapter ATRV read every 15 s"
+        "crank_voltage" -> "adapter ATRV, read back-to-back while waiting for the engine; the last 5 s before the engine started"
+        "rest_voltage" -> "median adapter ATRV more than 3 s before the engine started"
+        "phone_accel_x", "phone_accel_y", "phone_accel_z" ->
+            "phone sensor (accelerometer), phone axes not car axes, includes gravity; mean of each second"
+        "phone_gyro_x", "phone_gyro_y", "phone_gyro_z" ->
+            "phone sensor (gyroscope), phone axes not car axes; mean of each second"
+        "phone_lin_accel_max" ->
+            "phone sensor (linear acceleration, gravity removed), phone axes not car axes; largest vector magnitude within each second"
+        "phone_pressure" -> "phone sensor (barometer); mean of each second"
+        "phone_battery_pct", "phone_battery_temp" -> "phone battery reading, every 15 s"
+        "phone_charging" -> "phone battery reading, every 15 s; 1 = plugged in, 0 = not"
+        "phone_thermal" -> "phone thermal status from Android, every 15 s; 0 none, 1 light, 2 moderate, 3 severe, 4 critical, 5 emergency, 6 shutdown"
+        else -> "phone GPS"
+    }
 
     fun sheetRows(appVersion: String, exportedAtUtc: String, rangeText: String): List<List<String>> {
         val r = ArrayList<List<String>>()
@@ -73,15 +89,9 @@ object Readme {
         add("Raw readings", "learning_marker events", "Events sheet and events.csv: written by the guided parked test (Live → Learning test) on the trip it ran in, at the moment each step started or ended, so block bytes can be matched to known changes (A/C on, fan speed, headlights, selector position, held rpm...). Detail is <step>:start, <step>:end, <step>:skipped (the owner skipped it, e.g. no seat heater) or aborted:moving (the car moved and the test stopped). Rev steps end with the measured average rpm, e.g. rev_2000:end rpm=2010. The trip summary's learning_test column says complete or partial.")
         add("Raw readings", "honda_id records", "Codes & Tests, kind honda_id: once per trip, the Honda identification blocks that answered; code is module:DID (e.g. 0E:F110), value is the data bytes as hex, undecoded.")
         add("Raw readings", "poll_stat for blocks", "The database's poll_stat table counts block requests (answered and unanswered) under pid = 0x220000 | DID, e.g. DID 2610 is pid 0x222610. Negative or missing replies are only counted there, never stored as samples.")
-        for (k in nonPidKeys) {
+        for (k in PidCatalog.nonPidKeys) {
             val c = PidCatalog.channel(k) ?: continue
-            val how = when (k) {
-                "adapter_voltage" -> "adapter ATRV read every 15 s"
-                "crank_voltage" -> "adapter ATRV, read back-to-back while waiting for the engine; the last 5 s before the engine started"
-                "rest_voltage" -> "median adapter ATRV more than 3 s before the engine started"
-                else -> "phone GPS"
-            }
-            add("Channels", c.key, "${c.label}; unit ${c.unit}; $how")
+            add("Channels", c.key, "${c.label}; unit ${c.unit}; ${nonPidHow(k)}")
         }
         for ((k, doc) in TripSummarizer.columnDocs) add("Summary columns", k, doc)
         for ((k, doc) in WorkbookSheets.contextColumnDocs) add("Summary columns", k, doc)
