@@ -41,6 +41,8 @@ object BusListen {
 
     /** How long each protocol is listened to. */
     const val LISTEN_MS = 15_000L
+    /** The most text one listen window stores (one database row); more is cut with a `(truncated)` line. */
+    const val MAX_STORED_CHARS = 1_000_000
 
     /** Longest CAN data field (8 bytes) in hex characters. */
     private const val MAX_DATA_HEX = 16

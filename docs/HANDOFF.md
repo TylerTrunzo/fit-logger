@@ -1,6 +1,6 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-21: **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
+Last updated 2026-12-21: **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
 
 ## v0.5.3 (more data)
@@ -8,15 +8,20 @@ GitHub billing is still unfixed; CI and releases run because the repository is p
   `PHONE`, per-second `phone_accel_x/y/z` (m/s², phone axes incl. gravity), `phone_gyro_x/y/z` (deg/s), `phone_lin_accel_max`,
   `phone_pressure` (kPa); every 15 s `phone_battery_pct`, `phone_battery_temp`, `phone_charging`, `phone_thermal`. Started and
   stopped with GPS; kept only while a trip is open; excluded from `values_per_s`. Phone axes are not car axes: align with GPS
-  heading/speed in analysis before comparing with the car's g values.
+  heading/speed in analysis before comparing with the car's g values. Gyro is stored in deg/s, not rad/s (an exception to "store
+  SI", like GPS degrees; labelled in the README).
 - **Crank voltage** (`obd-core/.../record/TripRecorder.kt` wait loop, `CrankVoltage.kt`): while waiting for the engine, ATRV is
-  read back-to-back (rpm still checked every 1 s; burst limited to the first 10 min of a wait; short ATRV timeouts). On start:
+  read back-to-back (rpm still checked every 1 s; burst limited to the first 10 min of a wait; normal 2 s ATRV timeout). The
+  first ATRV that gets no voltage ends the burst and the plain 2 s wait takes over ("not seen: adapter missed a voltage read"):
+  after a timeout a late reply could land after the next 010C and hide the start. Settings switch "Battery voltage at start"
+  (`Prefs.KEY_CRANK_WATCH`, default on, per connection) turns the burst off. On start:
   `crank_voltage` samples (last 5 s before the engine was seen running), one `rest_voltage` (median > 3 s before), event
   `crank_voltage` ("rest x V, min y V" or "not seen: ..." when the engine was already running or the watch was < 5 s). Summary
   columns `crank_voltage_min`, `rest_voltage`; `TripSummarizer.VERSION` 3 (old summaries are recalculated; their new columns are
   null). All Readings averages per second; the per-trip CSV keeps the true dip.
 - **Scan screen: "Listen to the car"** (`ScanKind.LISTEN`, `obd-core/.../scan/BusListen.kt`): parked, engine running; `ATCSM1`, then
-  15 s `ATMA` on ATSP6 (11-bit) and 15 s on ATSP7 (29-bit); listen-only. `monitor` stops reading at an early prompt (BUFFER FULL)
+  15 s `ATMA` on ATSP6 (11-bit) and 15 s on ATSP7 (29-bit); listen-only. One window's stored text is capped at 1,000,000 characters
+  (`BusListen.MAX_STORED_CHARS`, then a `(truncated)` line) to stay under Android's 2 MB cursor window. `monitor` stops reading at an early prompt (BUFFER FULL)
   without the stop CR (a lone CR would repeat ATMA). Zip `honda-listen-<date>.zip` with `bus_listen.csv`. This answers whether the
   car broadcasts on the OBD port (see Next, owner priorities).
 - **Scan screen: "Module scan"** (`ScanKind.MODULES`): discovery with `22F190` plus `1A87` to every address, then the smart mode 22

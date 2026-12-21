@@ -330,10 +330,12 @@ internal class Recorder(
     private suspend fun waitForEngine(ecu: EcuInfo, idleSince: Long, idleLimitMs: Long): Boolean {
         crankSeen = null
         if (!cfg.crankWatch) return pollEngine(ecu, idleSince, idleLimitMs)
+        watchStopped = null
         watchCrank(ecu, idleSince, idleLimitMs)?.let { return it }
-        // The crank watch ran its maximum time: the plain wait takes over, and a start it sees was not watched.
+        // The crank watch stopped (its maximum time, or the adapter missed a voltage read): the plain wait takes
+        // over, and a start it sees was not watched.
         val running = pollEngine(ecu, idleSince, idleLimitMs)
-        if (running) crankSeen = CrankResult.NotSeen("watch ended after ${cfg.crankWatchMaxMs / 1000} s")
+        if (running) crankSeen = CrankResult.NotSeen(watchStopped ?: "watch ended")
         return running
     }
 
@@ -352,8 +354,13 @@ internal class Recorder(
      * [waitForEngine] with the crank watch: between RPM checks (every [RecorderConfig.crankRpmEveryMs]) the adapter
      * voltage is read back-to-back and the last [CrankVoltage.BUFFER_MS] of readings kept, so the battery dip while
      * the engine cranks is caught. Sets [crankSeen] when the engine is seen running. Null when it ran
-     * [RecorderConfig.crankWatchMaxMs] without the engine starting or the idle limit passing.
+     * [RecorderConfig.crankWatchMaxMs] without the engine starting or the idle limit passing, or when a back-to-back
+     * voltage read got no voltage ([watchStopped] says which). Stopping at the first missed read matters: after a
+     * timeout a late reply could arrive after the next command, and the RPM check would then read a voltage reply
+     * and never see the engine start. The plain wait has the old, proven spacing.
      */
+    private var watchStopped: String? = null
+
     private suspend fun watchCrank(ecu: EcuInfo, idleSince: Long, idleLimitMs: Long): Boolean? {
         val watchStart = clock()
         val readings = ArrayDeque<VoltReading>()
@@ -363,15 +370,16 @@ internal class Recorder(
         }
         var firstCheck = true
         var nextRpmAt = clock()
-        // A stalled adapter must not push the next RPM check much past its time.
-        fun atrvTimeout() = (nextRpmAt - clock()).coerceIn(ATRV_BURST_MIN_TIMEOUT_MS, ATRV_BURST_MAX_TIMEOUT_MS)
         while (true) {
             if (clock() - idleSince >= idleLimitMs) return false
-            if (clock() - watchStart >= cfg.crankWatchMaxMs) return null
+            if (clock() - watchStart >= cfg.crankWatchMaxMs) {
+                watchStopped = "watch ended after ${cfg.crankWatchMaxMs / 1000} s"
+                return null
+            }
             flushSamples()
             if (clock() >= nextRpmAt) {
                 // Like the plain wait, an adapter_voltage sample (when due) comes before the first RPM check.
-                if (firstCheck && voltageSampleDue()) maybeVoltage(ATRV_BURST_MAX_TIMEOUT_MS)?.let(::keep)
+                if (firstCheck && voltageSampleDue()) maybeVoltage()?.let(::keep)
                 nextRpmAt = clock() + cfg.crankRpmEveryMs
                 if (engineRunning(ecu)) {
                     val detectedMs = clock()
@@ -388,8 +396,12 @@ internal class Recorder(
             } else {
                 val before = clock()
                 // The 15 s adapter_voltage read takes the place of one back-to-back read.
-                val r = if (voltageSampleDue()) maybeVoltage(atrvTimeout()) else readVolts(atrvTimeout())
-                r?.let(::keep)
+                val r = if (voltageSampleDue()) maybeVoltage() else readVolts()
+                if (r == null) {
+                    watchStopped = "adapter missed a voltage read"
+                    return null
+                }
+                keep(r)
                 // A read that took no time at all (an adapter error path) must not spin.
                 if (clock() == before) delay(CRANK_MIN_STEP_MS)
             }
@@ -657,9 +669,6 @@ internal class Recorder(
         const val CRANK_MIN_STEP_MS = 20L
         /** ATRV's reply timeout outside the crank watch (the session's default). */
         const val ATRV_TIMEOUT_MS = 2_000L
-        /** The crank watch's ATRV timeout: the time to the next RPM check, within these bounds. */
-        const val ATRV_BURST_MIN_TIMEOUT_MS = 50L
-        const val ATRV_BURST_MAX_TIMEOUT_MS = 500L
         const val MULTI_FAILS_TO_FALLBACK = 3
         /** No-response closes as `engine_off` when the last running-RPM reading is at most this old at the last answer. */
         const val KEY_OFF_RPM_WINDOW_MS = 5_000L

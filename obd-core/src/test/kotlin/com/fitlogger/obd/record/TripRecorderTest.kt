@@ -573,15 +573,19 @@ class TripRecorderTest {
         assertTrue(sink.samples.none { it.key == "crank_voltage" || it.key == "rest_voltage" })
     }
 
-    @Test fun crankWatchKeepsRpmChecksOnTimeWhenAtrvTimesOut() = runTest {
+    @Test fun crankWatchHandsOverToThePlainWaitWhenAtrvTimesOut() = runTest {
         val sink = FakeRecordSink()
         // The adapter stops answering ATRV once the wait runs; the engine starts at 40 s.
         val car = car(rpm = { t -> if (t < 40_000) 0 else 800 }, volts = { t -> if (t < 8_000) 12.6 else null })
         record(car, sink, untilMs = 45_000)
         val start = sink.starts.single()
-        val checks = car.waitRpmChecks(start).filter { it > 10_000 }
-        assertTrue(checks.size >= 15, "$checks")
-        assertTrue(checks.zipWithNext().all { (a, b) -> b - a <= 1_600 }, "$checks")
+        assertTrue(start < 43_000, "start seen late: $start")
+        assertEquals(listOf("not seen: adapter missed a voltage read"), sink.events.filter { it.type == "crank_voltage" }.map { it.detail })
+        // After the missed read: the plain wait's RPM spacing, and no more back-to-back ATRV.
+        val checks = car.waitRpmChecks(start).filter { it > 12_000 }
+        assertTrue(checks.size >= 5 && checks.zipWithNext().all { (a, b) -> b - a >= 2_000 }, "$checks")
+        val atrv = car.log.filter { it.second == "ATRV" && it.first in 12_000 until start }.map { it.first }
+        assertTrue(atrv.size <= 3, "$atrv")
     }
 
     @Test fun crankWatchStopsAfterItsMaximumTime() = runTest {

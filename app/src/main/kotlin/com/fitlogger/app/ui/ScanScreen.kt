@@ -49,7 +49,7 @@ import java.time.ZoneId
 private data class RunInfo(val run: ScanRunEntity, val replies: Int)
 
 /**
- * Settings → Honda scan: three scans (the last, the listen test, only listens), each with what it does, Start / Resume / Stop, its progress and its scan file.
+ * Settings → Honda scan: four scans (the Honda scan, the full cluster scan, the module scan and the listen test, which only listens), each with what it does, Start / Resume / Stop, its progress and its scan file.
  * The standard Honda scan and the full cluster scan (odometer search) keep separate runs; only one runs at a time.
  */
 @Composable

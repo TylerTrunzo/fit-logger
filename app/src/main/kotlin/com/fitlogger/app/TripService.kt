@@ -455,7 +455,10 @@ class TripService : Service() {
         var gpsOn = false
         try {
             // Read once per connection: a change in Settings applies from the next connection.
-            val config = RecorderConfig(learning = Prefs.hondaLearning(this@TripService))
+            val config = RecorderConfig(
+                learning = Prefs.hondaLearning(this@TripService),
+                crankWatch = Prefs.crankWatch(this@TripService),
+            )
             val phoneOn = Prefs.phoneSensors(this@TripService)
             TripRecorder.run(
                 t, recSink, transcript, wall::now, store.lastDistanceSinceClearKm(), config, PrefsBlockClassStore(this@TripService), liveKeeper,

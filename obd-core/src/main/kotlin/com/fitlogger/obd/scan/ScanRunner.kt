@@ -235,7 +235,9 @@ object ScanRunner {
                 val t = clock()
                 val raw = session.monitor(BusListen.LISTEN_MS)
                 val heard = BusListen.parse(raw, p.idHexLength).frames > 0
-                store(ScanRecord(BusListen.MODULE, 0, p.ident, t, p.request, raw, if (heard) "positive" else "no_reply", null))
+                // One stored row must stay well under Android's 2 MB cursor window, or the screen and export cannot read it.
+                val kept = if (raw.length > BusListen.MAX_STORED_CHARS) raw.take(BusListen.MAX_STORED_CHARS) + "\r(truncated)" else raw
+                store(ScanRecord(BusListen.MODULE, 0, p.ident, t, p.request, kept, if (heard) "positive" else "no_reply", null))
                 flush()
             }
             out.emit(ScanStatus.Progress(ScanStep.LISTEN, protocols.last().label, protocols.size, protocols.size))
