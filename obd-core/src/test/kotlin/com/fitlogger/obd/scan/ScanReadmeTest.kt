@@ -2,6 +2,7 @@ package com.fitlogger.obd.scan
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ScanReadmeTest {
@@ -30,5 +31,23 @@ class ScanReadmeTest {
     fun vinWithoutLengthByteStillWorks() {
         val raw = "18DAF10E101462F190314847\r18DAF10E2154455354303030\r18DAF10E2230303030303031\r\r>"
         assertEquals("1HGTEST0000000001", ScanReadme.vin(raw))
+    }
+
+    @Test
+    fun moduleScanCountLeavesOutThe1A87DiscoveryRow() {
+        val planned = ScanPlan.moduleSmart("30").size.toLong()
+        // 30 fully read (every planned identifier, its 22F190 among them) plus its 1A87 probe; 28 never got a 1A87
+        val i = ScanReadmeInput(
+            exportedAtUtc = "2026-11-20T11:00:00Z", startedUtc = "2026-11-20T10:00:00Z", finishedUtc = "2026-11-20T10:50:00Z",
+            status = "done", pauseReason = null, appVersion = "0.5.3", adapterId = null, vin = null,
+            totalRequests = planned + 1 + 5, outcomes = mapOf("positive" to planned + 6), answers = 0, discoveryAsked = 256,
+            modules = listOf("28", "30"), requestsPerModule = mapOf("30" to planned + 1, "28" to 5L), transcriptIncluded = false,
+            kind = ScanKind.MODULES, identProbed = setOf("30"),
+        )
+        val readme = ScanReadme.markdown(i)
+        assertTrue("  - 30: $planned / $planned\n" in readme, readme)
+        assertTrue("  - 28: 5 / $planned\n" in readme, readme)
+        assertEquals(planned, ScanReadme.moduleAsked(i, "30"))
+        assertEquals(0L, ScanReadme.moduleAsked(i.copy(requestsPerModule = emptyMap()), "30"))
     }
 }

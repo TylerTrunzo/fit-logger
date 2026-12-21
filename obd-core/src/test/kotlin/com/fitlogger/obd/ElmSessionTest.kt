@@ -105,6 +105,32 @@ class ElmSessionTest {
         assertEquals(3000L, testScheduler.currentTime)
     }
 
+    @Test fun monitorStoppedEarlyByTheAdapterSendsNoCarriageReturn() = runTest {
+        // BUFFER FULL ends monitoring with a prompt: a lone CR now would repeat ATMA on ELM/STN adapters
+        val fake = FakeAdapter(mapOf("ATMA" to listOf("1A0 8 00 11\r", "BUFFER FULL\r\r>"), "ATSP7" to listOf("OK\r\r>")))
+        val session = ElmSession(fake, NullSink, { 0L })
+        val heard = session.monitor(15_000)
+        assertEquals(listOf("ATMA\r"), fake.written)
+        assertTrue("1A0 8 00 11" in heard && "BUFFER FULL" in heard, heard)
+        assertEquals(0L, testScheduler.currentTime)
+        // the next command is clean: no late-reply wait, and its reply is its own
+        assertEquals(listOf("OK"), (session.command("ATSP7") as ElmResponse.Lines).lines)
+        assertEquals(listOf("ATMA\r", "ATSP7\r"), fake.written)
+        assertEquals(0L, testScheduler.currentTime)
+    }
+
+    @Test fun monitorWithNoPromptSendsTheStopAndHandlesTheTimeout() = runTest {
+        val fake = FakeAdapter(mapOf("ATMA" to listOf("1A0 8 00 11\r"), "" to emptyList(), "ATSP7" to listOf("OK\r\r>")))
+        val session = ElmSession(fake, NullSink, { 0L })
+        val heard = session.monitor(3000)
+        assertEquals(listOf("ATMA\r", "\r"), fake.written)
+        assertTrue("1A0 8 00 11" in heard, heard)
+        assertEquals(3000L + 2000L, testScheduler.currentTime)
+        // timed out: the next command first waits out the late-reply window, then gets its own reply
+        assertEquals(listOf("OK"), (session.command("ATSP7") as ElmResponse.Lines).lines)
+        assertEquals(5000L + 500L, testScheduler.currentTime) // the 500 ms late-reply window
+    }
+
     @Test fun guardProfileIsWiredThrough() = runTest {
         val scanFake = FakeAdapter(mapOf("22F190" to listOf("18DAF10E0662F19041\r\r>")))
         val r = ElmSession(scanFake, NullSink, { 0L }, GuardProfile.SCAN).command("22F190")

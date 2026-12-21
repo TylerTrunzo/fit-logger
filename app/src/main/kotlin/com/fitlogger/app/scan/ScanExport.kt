@@ -4,7 +4,9 @@ import com.fitlogger.app.data.ScanDao
 import com.fitlogger.app.data.ScanReplyEntity
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.obd.export.Csv
+import com.fitlogger.obd.scan.BusListen
 import com.fitlogger.obd.scan.ScanKind
+import com.fitlogger.obd.scan.ScanPlan
 import com.fitlogger.obd.scan.ScanReadme
 import com.fitlogger.obd.scan.ScanReadmeInput
 import com.fitlogger.obd.scan.ScanRunner
@@ -52,7 +54,7 @@ class RoomScanExportSource(private val dao: ScanDao) : ScanExportSource {
 
 /**
  * Writes the scan file: `scan_replies.csv`, `scan_answers.csv`, `modules.csv`, `README.md` and, when [transcript]
- * exists, `scan_transcript.jsonl.gz`. Rows are streamed from [source] (one pass for each CSV), so memory stays flat.
+ * exists, `scan_transcript.jsonl.gz`; a [ScanKind.LISTEN] run adds `bus_listen.csv`. Rows are streamed from [source] (one pass for each CSV), so memory stays flat.
  * Blocking I/O: call it off the main thread.
  */
 class ScanExport(private val source: ScanExportSource, private val clock: () -> Long = System::currentTimeMillis) {
@@ -60,6 +62,8 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
 
     fun writeZip(out: OutputStream, runId: Long, transcript: File?): ScanExportResult {
         val run = source.run(runId)
+        val kind = ScanKind.of(run.kind)
+        val listenRaw = ArrayList<Pair<String, String>>()
         val zip = ZipOutputStream(NonClosingStream(out))
         val entry = NonClosingStream(zip)
 
@@ -68,6 +72,7 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
         val perModule = HashMap<String, Long>()
         val discovered = HashSet<String>()
         val found = LinkedHashMap<String, Found>()
+        val identProbed = HashSet<String>()
         var vin: String? = null
 
         zip.putNextEntry(ZipEntry(REPLIES))
@@ -75,9 +80,14 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
             total++
             outcomes.merge(r.outcome, 1L, Long::plus)
             perModule.merge(r.module, 1L, Long::plus)
+            // A module answering either discovery probe (22F190, or the module scan's 1A87) is found.
+            if (ScanPlan.isDiscoveryProbe(r.module, r.request)) {
+                for (m in ScanRunner.respondingModules(r.response)) found.getOrPut(m) { Found(m, "DA${m}F1", r.response) }
+                if (r.request.equals(ScanPlan.IDENT_PROBE, ignoreCase = true)) identProbed += r.module
+            }
+            if (kind == ScanKind.LISTEN && r.module == BusListen.MODULE) listenRaw += r.ident to r.response
             if (r.request == DISCOVERY) {
                 discovered += r.module
-                for (m in ScanRunner.respondingModules(r.response)) found.getOrPut(m) { Found(m, "DA${m}F1", r.response) }
                 if (vin == null && r.module == ENGINE && r.outcome == POSITIVE) vin = ScanReadme.vin(r.response)
             }
         }
@@ -96,6 +106,16 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
         }
         zip.closeEntry()
 
+        val listen = BusListen.results(listenRaw)
+        if (kind == ScanKind.LISTEN) {
+            zip.putNextEntry(ZipEntry(BUS_LISTEN))
+            BufferedWriter(OutputStreamWriter(entry, Charsets.UTF_8)).also { w ->
+                for (row in BusListen.csvRows(listen)) w.write(Csv.line(row) + Csv.EOL)
+                w.flush()
+            }
+            zip.closeEntry()
+        }
+
         val finalVin = run.vin ?: vin
         val hasTranscript = transcript != null && transcript.isFile
         zip.putNextEntry(ZipEntry(README))
@@ -106,7 +126,7 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
                     status = run.status, pauseReason = run.pauseReason, appVersion = run.appVersion, adapterId = run.adapterId,
                     vin = finalVin, totalRequests = total, outcomes = outcomes, answers = answers, discoveryAsked = discovered.size,
                     modules = found.keys.sorted(), requestsPerModule = perModule, transcriptIncluded = hasTranscript,
-                    kind = ScanKind.of(run.kind),
+                    kind = kind, listen = listen, identProbed = identProbed,
                 ),
             ).toByteArray(Charsets.UTF_8),
         )
@@ -147,9 +167,10 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
         const val MODULES = "modules.csv"
         const val README = "README.md"
         const val TRANSCRIPT = "scan_transcript.jsonl.gz"
+        const val BUS_LISTEN = "bus_listen.csv"
         val HEADER = listOf("run_id", "module", "service_hex", "ident", "time_utc", "request", "response", "outcome", "nrc_hex")
 
-        private const val DISCOVERY = "22F190"
+        private const val DISCOVERY = ScanPlan.DISCOVERY_PROBE
         private const val ENGINE = "0E"
         private const val POSITIVE = "positive"
         private val NOT_SUPPORTED = setOf(0x11, 0x12, 0x31)
@@ -166,13 +187,16 @@ class ScanExport(private val source: ScanExportSource, private val clock: () -> 
         private fun utc(ms: Long): String = UTC_FMT.format(Instant.ofEpochMilli(ms))
 
         /**
-         * `honda-scan-<local date of the run's start>.zip` (`honda-cluster-scan-…` for a [ScanKind.CLUSTER_FULL] run);
+         * `honda-scan-<local date of the run's start>.zip` (`honda-cluster-scan-…` for a [ScanKind.CLUSTER_FULL] run,
+         * `honda-module-scan-…` for a [ScanKind.MODULES] run, `honda-listen-…` for a [ScanKind.LISTEN] run);
          * with `-2`, `-3`, … when a file of that name is in [taken].
          */
         fun fileName(startedMs: Long, zone: ZoneId, taken: Set<String>, kind: ScanKind = ScanKind.STANDARD): String {
             val prefix = when (kind) {
                 ScanKind.STANDARD -> "honda-scan-"
                 ScanKind.CLUSTER_FULL -> "honda-cluster-scan-"
+                ScanKind.MODULES -> "honda-module-scan-"
+                ScanKind.LISTEN -> "honda-listen-"
             }
             val base = prefix + DAY.format(Instant.ofEpochMilli(startedMs).atZone(zone))
             var name = "$base.zip"

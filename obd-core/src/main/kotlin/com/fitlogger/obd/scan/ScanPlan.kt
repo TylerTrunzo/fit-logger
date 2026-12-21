@@ -1,16 +1,25 @@
 package com.fitlogger.obd.scan
 
-/** The three steps of the Honda scan, in run order. */
-enum class ScanStep { DISCOVER, ENGINE, MODULES }
+/**
+ * The steps of a scan, in run order: [DISCOVER], [ENGINE] and [MODULES] for the Honda scan ([ScanKind.MODULES] skips
+ * [ENGINE]); [LISTEN] is the only step of the [ScanKind.LISTEN] test.
+ */
+enum class ScanStep { DISCOVER, ENGINE, MODULES, LISTEN }
 
 /**
  * What a scan run asks. [STANDARD] is the Honda scan (discovery, the engine sweep, the other modules);
  * [CLUSTER_FULL] asks only the instrument cluster (module [ScanPlan.CLUSTER]) for every Mode 22 identifier, to find
- * the odometer. [dbName] is the `scan_run.kind` value.
+ * the odometer. [MODULES] is the shorter module scan: a wider discovery ([ScanPlanSource.moduleDiscovery]) and the
+ * smart sweep of every module that answered, without the engine sweep. [LISTEN] only listens to the bus
+ * ([BusListen]). [dbName] is the `scan_run.kind` value.
  */
 enum class ScanKind(val dbName: String) {
     STANDARD("standard"),
     CLUSTER_FULL("cluster_full"),
+    MODULES("modules"),
+
+    /** The listen-only test ([BusListen]): does the car broadcast its own frames on the OBD port? */
+    LISTEN("listen"),
     ;
 
     companion object {
@@ -54,6 +63,19 @@ interface ScanPlanSource {
 
     /** Mode 22 for every identifier 0000 to FFFF of [module] (two hex digits): the [ScanKind.CLUSTER_FULL] sweep. */
     fun moduleFull(module: String): List<ScanRequest>
+
+    /**
+     * The [ScanKind.MODULES] discovery: every [discovery] request, then the KWP identification probe
+     * [ScanPlan.IDENT_PROBE] (`1A87`) to each physical address of [discovery] (`DAxxF1`, never the tester F1), in the
+     * same order. The functional address gets only `22F190`.
+     */
+    fun moduleDiscovery(): List<ScanRequest> {
+        val base = discovery()
+        val probes = base.filter { ScanPlan.isPhysicalModuleHeader(it.header) }.map {
+            ScanRequest(ScanStep.DISCOVER, it.module, it.header, 0x1A, ScanPlan.IDENT_PROBE_IDENT, ScanPlan.IDENT_PROBE)
+        }.distinctBy { it.header }
+        return base + probes
+    }
 }
 
 /**
@@ -68,6 +90,29 @@ object ScanPlan : ScanPlanSource {
     private const val ENGINE_HEADER = "DA0EF1"
     private const val FUNCTIONAL_HEADER = "DB33F1"
     private const val TESTER = 0xF1
+
+    /** Discovery's UDS probe (read the VIN / identifier F190), sent to every address by every discovery. */
+    const val DISCOVERY_PROBE = "22F190"
+
+    /** The [ScanKind.MODULES] discovery's second probe: KWP read ECU identification (service 1A, identifier 87). */
+    const val IDENT_PROBE = "1A87"
+    internal const val IDENT_PROBE_IDENT = "87"
+    private val PHYSICAL_MODULE_HEADER = Regex("DA([0-9A-F]{2})F1")
+
+    /** True for a physical request header `DAxxF1` whose address xx is not the tester F1. */
+    fun isPhysicalModuleHeader(header: String): Boolean =
+        PHYSICAL_MODULE_HEADER.matchEntire(header.uppercase())?.groupValues?.get(1)?.let { it != hex2(TESTER) } ?: false
+
+    /**
+     * Whether a stored row of ([module], [request]) is a discovery probe whose reply names modules: every
+     * [DISCOVERY_PROBE], and [IDENT_PROBE] to any module except the engine. The standard scan's engine sweep sends
+     * `1A87` to [ENGINE] (its 1A byte sweep), which is not a probe, so the standard scan's module list is unchanged.
+     */
+    fun isDiscoveryProbe(module: String, request: String): Boolean = when (request.uppercase()) {
+        DISCOVERY_PROBE -> true
+        IDENT_PROBE -> !module.equals(ENGINE, ignoreCase = true)
+        else -> false
+    }
 
     val SMART_RANGES: List<IntRange> = listOf(
         0x0000..0x0FFF, 0x1000..0x10FF, 0x2000..0x20FF, 0x3000..0x30FF, 0x4000..0x40FF, 0x5000..0x50FF,

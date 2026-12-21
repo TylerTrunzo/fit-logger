@@ -67,7 +67,7 @@ class ScanRunnerTest {
             batches += batch.size
         }
         override fun modules() =
-            stored.filter { it.request == "22F190" }.flatMap { ScanRunner.respondingModules(it.response) }.distinct()
+            stored.filter { ScanPlan.isDiscoveryProbe(it.module, it.request) }.flatMap { ScanRunner.respondingModules(it.response) }.distinct()
         override fun positiveDids(module: String) =
             stored.filter { it.module == module && it.service == 0x22 && it.outcome == "positive" }.map { it.ident.toInt(16) }
         override fun dtcs() =
@@ -524,5 +524,240 @@ class ScanRunnerTest {
         assertEquals(emptyList<String>(), ScanRunner.respondingModules("NO DATA\r\r>"))
         assertEquals(listOf("030100", "C12300"), ScanRunner.engineDtcs(sf(ENG, "43020301C123") + "\r\r>"))
         assertEquals(emptyList<String>(), ScanRunner.engineDtcs(sf(ENG, "4300") + "\r\r>"))
+    }
+
+    /** Module scan car: 30 answers only the 1A87 probe, the engine answers both, 28 and 40 as in [defaultReply]. */
+    private val moduleCar = Car(special = { header, cmd, _ ->
+        when {
+            header == "DA30F1" && cmd == "1A87" -> ok(sf("18DAF130", "5A870102"))
+            header == "DA0EF1" && cmd == "1A87" -> ok(sf(ENG, "5A870304"))
+            header == "DA28F1" && cmd == "1A87" -> ok(sf("18DAF128", "7F1A11"))
+            else -> null
+        }
+    })
+
+    @Test fun moduleKindFindsModulesByEitherProbe() = runTest {
+        val plan = TinyPlan()
+        val sink = MemSink()
+        val f = fake(moduleCar)
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), plan, ScanKind.MODULES).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        // 30 was found by 1A87 only, 40 by the functional 22F190; never the engine 0E, the tester or "func"
+        assertEquals(listOf("28", "30", "40"), plan.smartCalls)
+        // discovery: 22F190 to each target, then 1A87 to each physical one; no engine sweep, DTC reads or mode 19/24
+        assertEquals(
+            listOf(
+                "DA0EF1" to "22F190", "DA28F1" to "22F190", "DA30F1" to "22F190", "DB33F1" to "22F190",
+                "DA0EF1" to "1A87", "DA28F1" to "1A87", "DA30F1" to "1A87",
+            ),
+            scanRequests(f).take(7),
+        )
+        assertTrue(plan.mode19Calls.isEmpty())
+        assertTrue(scanRequests(f).filter { it.first == "DA0EF1" }.map { it.second } == listOf("22F190", "1A87"))
+        assertTrue(scanRequests(f).drop(7).all { it.second.startsWith("22") })
+        assertEquals(listOf("DA28F1", "DA30F1", "DA40F1"), scanRequests(f).drop(7).map { it.first }.distinct())
+        assertEquals("positive", rec(sink, "30", "1A87").outcome)
+        assertEquals("no_reply", rec(sink, "30", "22F190").outcome)
+        assertEquals(0x11, rec(sink, "28", "1A87").nrc)
+        assertEquals("positive", rec(sink, "0E", "1A87").outcome)
+        // F190 of 30 was already asked in discovery, so its sweep does not ask it again
+        assertEquals(listOf("22F190", "1A87", "220000", "220001", "220002"), sink.stored.filter { it.module == "30" }.map { it.request })
+        // the same init and parked check first; the short timing for both probes, the normal one for the sweep
+        val s = sent(f)
+        assertEquals(listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH1", "ATSP7"), s.take(6))
+        assertEquals(listOf("ATST32", "ATSHDA0EF1", "010C", "010D"), s.drop(6).take(4))
+        val firstProbe = s.indexOf("1A87")
+        val sweep = s.indexOf("220000")
+        assertTrue(s.subList(0, firstProbe).contains("ATST19"))
+        assertFalse(s.subList(s.indexOf("22F190"), firstProbe).contains("ATST32"))
+        assertTrue(s.subList(firstProbe, sweep).contains("ATST32"))
+        val steps = statuses.filterIsInstance<ScanStatus.Progress>().map { it.step }.distinct()
+        assertEquals(listOf(ScanStep.DISCOVER, ScanStep.MODULES), steps)
+        assertEquals(sink.stored.size, sink.stored.map { it.module to it.request }.toSet().size)
+    }
+
+    @Test fun moduleKindResumes() = runTest {
+        val full = MemSink()
+        ScanRunner.run(fake(moduleCar), full, NullSink, clock(), TinyPlan(), ScanKind.MODULES).toList()
+        // stop inside discovery (after the first 1A87) and inside a module sweep
+        for (cut in listOf(5, full.stored.size - 3)) {
+            val sink = MemSink(full.stored.take(cut))
+            val f = fake(moduleCar)
+            val plan = TinyPlan()
+            val statuses = ScanRunner.run(f, sink, NullSink, clock(), plan, ScanKind.MODULES).toList()
+            assertEquals(ScanStatus.Finished, statuses.last())
+            assertEquals(full.stored.drop(cut).map { it.request }, scanRequests(f).map { it.second })
+            assertEquals(full.stored.map { it.module to it.request }, sink.stored.map { it.module to it.request })
+            assertEquals("ATZ", sent(f).first())
+        }
+
+        // paused by moving mid-run, then resumed parked: every request ends up stored once
+        val moving = Car(speed = { if (testScheduler.currentTime >= 25_000) 5 else 0 }, special = moduleCar.special)
+        val sink = MemSink()
+        val first = ScanRunner.run(fake(moving, delayMs = 2_000), sink, NullSink, clock(), TinyPlan(), ScanKind.MODULES).toList()
+        assertEquals(ScanStatus.Paused("moving"), first.last())
+        assertTrue(sink.stored.size in 1 until full.stored.size, "${sink.stored.size} of ${full.stored.size}")
+        val second = ScanRunner.run(fake(moduleCar), sink, NullSink, clock(), TinyPlan(), ScanKind.MODULES).toList()
+        assertEquals(ScanStatus.Finished, second.last())
+        assertEquals(full.stored.map { it.module to it.request }.toSet(), sink.stored.map { it.module to it.request }.toSet())
+        assertEquals(full.stored.size, sink.stored.size)
+    }
+
+    @Test fun standardScanIgnoresEngine1A87ForModules() = runTest {
+        // the engine's 1A87 (its 1A byte sweep) carries a stray frame from another address: it is not a probe
+        val plan = TinyPlan(engineDids = 2, extraEngine = listOf(eng(0x1A, "87")))
+        val car = Car(special = { header, cmd, _ ->
+            if (header == "DA0EF1" && cmd == "1A87") ok(sf(ENG, "5A870304"), sf("18DAF150", "5A870506")) else null
+        })
+        val sink = MemSink()
+        val f = fake(car)
+        assertEquals(ScanStatus.Finished, ScanRunner.run(f, sink, NullSink, clock(), plan).toList().last())
+        assertTrue(rec(sink, "0E", "1A87").response.contains("18DAF150"))
+        assertEquals(listOf("28", "40"), plan.smartCalls)
+        // the standard discovery never sends 1A87 to another module
+        assertEquals(listOf("DA0EF1"), scanRequests(f).filter { it.second == "1A87" }.map { it.first })
+    }
+
+    @Test fun modulesKindName() {
+        assertEquals("modules", ScanKind.MODULES.dbName)
+        assertEquals(ScanKind.MODULES, ScanKind.of("modules"))
+        assertEquals(ScanKind.STANDARD, ScanKind.of(null))
+    }
+
+    /** The car for the listen test: [heard11] / [heard29] is what `ATMA` prints on ATSP6 / ATSP7; a lone CR stops it. */
+    /** [stop] is the reply to the lone stop CR; a command in [refuse] is answered `?`. */
+    private fun listenFake(
+        car: Car = Car(),
+        heard11: String = "1A00102\r3B4AA\r1A00103\r",
+        heard29: String = "",
+        stop: List<String> = ok("STOPPED"),
+        refuse: Set<String> = emptySet(),
+    ): FakeAdapter {
+        var header = ""
+        var protocol = ""
+        return FakeAdapter(emptyMap(), replyOverride = { key, _ ->
+            if (key.startsWith("ATSH")) header = key.removePrefix("ATSH")
+            if (key.startsWith("ATSP")) protocol = key
+            when {
+                key == "ATMA" -> listOf(if (protocol == "ATSP6") heard11 else heard29).filter { it.isNotEmpty() }
+                key == "" -> stop
+                key in refuse -> ok("?")
+                key.startsWith("AT") -> ok("OK")
+                header == "DA0EF1" && key == "010C" -> car.rpm()?.let { ok(sf(ENG, "410C%04X".format(it * 4))) } ?: ok("NO DATA")
+                header == "DA0EF1" && key == "010D" -> car.speed()?.let { ok(sf(ENG, "410D%02X".format(it))) } ?: ok("NO DATA")
+                else -> ok("NO DATA")
+            }
+        })
+    }
+
+    private val listenInit = listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH1", "ATSP7", "ATST32", "ATSHDA0EF1", "010C", "010D")
+
+    @Test fun listenKindOnlyListens() = runTest {
+        val sink = MemSink()
+        val f = listenFake()
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP6", "ATMA", "", "ATSP7", "ATMA", ""), sent(f))
+        // 15 s per protocol, nothing else waited for
+        assertEquals(2 * BusListen.LISTEN_MS, testScheduler.currentTime)
+
+        assertEquals(2, sink.stored.size)
+        val (a, b) = sink.stored
+        assertEquals(ScanRecord("bus", 0, "listen_11bit", 0, "ATSP6 ATMA", a.response, "positive", null), a)
+        assertTrue(a.response.contains("1A00102\r3B4AA") && a.response.contains("STOPPED"), a.response)
+        assertEquals(ScanRecord("bus", 0, "listen_29bit", BusListen.LISTEN_MS, "ATSP7 ATMA", b.response, "no_reply", null), b)
+        assertEquals(3, BusListen.parse(a.response, 3).frames)
+
+        val progress = statuses.filterIsInstance<ScanStatus.Progress>()
+        assertTrue(progress.all { it.step == ScanStep.LISTEN && it.total == 2 })
+        assertEquals(listOf("11-bit" to 0, "29-bit" to 1, "29-bit" to 2), progress.map { it.module to it.done })
+    }
+
+    @Test fun listenKindResumesSkippingAStoredProtocol() = runTest {
+        val first = ScanRecord("bus", 0, "listen_11bit", 0, "ATSP6 ATMA", "1A00102\r\r>", "positive", null)
+        val sink = MemSink(listOf(first))
+        val f = listenFake(heard29 = "18DAF10E0641000102\r")
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP7", "ATMA", ""), sent(f))
+        assertEquals(listOf("ATSP6 ATMA", "ATSP7 ATMA"), sink.stored.map { it.request })
+        assertEquals("positive", sink.stored[1].outcome)
+
+        // both stored: only the start and the parked check, then finished
+        val again = listenFake()
+        assertEquals(ScanStatus.Finished, ScanRunner.run(again, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList().last())
+        assertEquals(listenInit, sent(again))
+        assertEquals(2, sink.stored.size)
+    }
+
+    @Test fun listenKindNeedsTheEngineRunningAndParked() = runTest {
+        val sink = MemSink()
+        val f = listenFake(Car(rpm = { 0 }))
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+        assertEquals(ScanStatus.Paused("engine_off"), statuses.last())
+        assertFalse(sent(f).any { it == "ATMA" || it == "ATCSM1" })
+        assertTrue(sink.stored.isEmpty())
+
+        val moving = listenFake(Car(speed = { 20 }))
+        assertEquals(ScanStatus.Paused("moving"), ScanRunner.run(moving, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList().last())
+        assertFalse(sent(moving).any { it == "ATMA" })
+    }
+
+    @Test fun listenStoppedEarlyByBufferFullSendsNoStop() = runTest {
+        val sink = MemSink()
+        val f = listenFake(heard11 = "1A00102\r3B4AA\rBUFFER FULL\r\r>", heard29 = "18DAF10E0641000102\r")
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        // no lone CR after the 11-bit ATMA (it would repeat ATMA); the 29-bit one is stopped as usual
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP6", "ATMA", "ATSP7", "ATMA", ""), sent(f))
+        assertEquals(BusListen.LISTEN_MS, testScheduler.currentTime)
+        val (a, b) = sink.stored
+        assertEquals("ATSP6 ATMA", a.request)
+        assertEquals("positive", a.outcome)
+        assertTrue("BUFFER FULL" in a.response, a.response)
+        assertEquals("ATSP7 ATMA", b.request)
+        assertEquals("positive", b.outcome)
+        assertTrue("18DAF10E0641000102" in b.response && "1A00102" !in b.response, b.response)
+    }
+
+    @Test fun listenWithNoStopPromptStillFinishes() = runTest {
+        val sink = MemSink()
+        val f = listenFake(stop = emptyList())
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP6", "ATMA", "", "ATSP7", "ATMA", ""), sent(f))
+        assertEquals(listOf("ATSP6 ATMA", "ATSP7 ATMA"), sink.stored.map { it.request })
+        assertEquals("positive", sink.stored[0].outcome)
+    }
+
+    @Test fun listenRefusedProtocolIsNotListenedOrStored() = runTest {
+        val sink = MemSink()
+        val f = listenFake(refuse = setOf("ATSP7"))
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Paused(ScanRunner.ADAPTER_ERROR), statuses.last())
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP6", "ATMA", "", "ATSP7"), sent(f))
+        assertEquals(listOf("ATSP6 ATMA"), sink.stored.map { it.request })
+
+        // a resume asks the refused protocol again
+        val again = listenFake(heard29 = "18DAF10E0641000102\r")
+        assertEquals(ScanStatus.Finished, ScanRunner.run(again, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList().last())
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP7", "ATMA", ""), sent(again))
+        assertEquals(listOf("ATSP6 ATMA", "ATSP7 ATMA"), sink.stored.map { it.request })
+    }
+
+    @Test fun listenRefusedSilentModeListensToNothing() = runTest {
+        val sink = MemSink()
+        val f = listenFake(refuse = setOf("ATCSM1"))
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Paused(ScanRunner.ADAPTER_ERROR), statuses.last())
+        assertEquals(listenInit + "ATCSM1", sent(f))
+        assertTrue(sink.stored.isEmpty())
     }
 }

@@ -131,4 +131,57 @@ class ScanPlanTest {
         }
         assertFalse(all.isEmpty())
     }
+
+    @Test
+    fun moduleDiscoveryAsksBothProbesOfEveryAddress() {
+        val d = ScanPlan.moduleDiscovery()
+        assertEquals(256 + 255, d.size)
+        // the standard discovery first, unchanged
+        assertEquals(ScanPlan.discovery(), d.take(256))
+        val probes = d.drop(256)
+        assertTrue(probes.all { it.step == ScanStep.DISCOVER && it.service == 0x1A && it.ident == "87" && it.command == "1A87" })
+        assertEquals((0..0xFF).filter { it != 0xF1 }.map { "%02X".format(it) }, probes.map { it.module })
+        assertTrue(probes.all { it.header == "DA${it.module}F1" })
+        assertTrue(d.none { it.header == "DAF1F1" || it.module == "F1" }, "never the tester address")
+        assertTrue(probes.none { it.header == "DB33F1" }, "the functional address gets only 22F190")
+        // every physical address gets both probes
+        val byHeader = d.filter { it.header != "DB33F1" }.groupBy({ it.header }, { it.command })
+        assertEquals(255, byHeader.size)
+        assertTrue(byHeader.values.all { it == listOf("22F190", "1A87") })
+        // and the standard scan's discovery never asks 1A87
+        assertTrue(ScanPlan.discovery().none { it.command == "1A87" })
+    }
+
+    @Test
+    fun everyModuleScanRequestPassesScanGuard() {
+        // what a MODULES run can send: the wide discovery, then the smart sweep of any found address
+        val discovery = ScanPlan.moduleDiscovery()
+        val headers = HashSet<String>()
+        for (r in discovery) {
+            assertTrue(CommandGuard.allowed(r.command, SCAN), "refused ${r.command}")
+            assertEquals(r.service, r.command.substring(0, 2).toInt(16))
+            if (headers.add(r.header)) assertTrue(CommandGuard.allowed("ATSH${r.header}", SCAN), "refused ATSH${r.header}")
+        }
+        // the smart sweep's commands are the same for every module; its headers are discovery's physical ones
+        for (r in ScanPlan.moduleSmart("28")) assertTrue(CommandGuard.allowed(r.command, SCAN), "refused ${r.command}")
+        for (m in (0..0xFF).filter { it != 0xF1 && it != 0x0E }.map { "%02X".format(it) }) {
+            val first = ScanPlan.moduleSmart(m).first()
+            assertTrue(first.header in headers && CommandGuard.allowed("ATSH${first.header}", SCAN), "refused ATSH${first.header}")
+        }
+    }
+
+    @Test
+    fun discoveryProbeRows() {
+        assertTrue(ScanPlan.isDiscoveryProbe("28", "22F190"))
+        assertTrue(ScanPlan.isDiscoveryProbe("0E", "22F190"))
+        assertTrue(ScanPlan.isDiscoveryProbe("func", "22F190"))
+        assertTrue(ScanPlan.isDiscoveryProbe("28", "1A87"))
+        // the standard scan's engine 1A sweep is not a probe
+        assertFalse(ScanPlan.isDiscoveryProbe("0E", "1A87"))
+        assertFalse(ScanPlan.isDiscoveryProbe("28", "220000"))
+        assertFalse(ScanPlan.isDiscoveryProbe("28", "1A88"))
+        assertTrue(ScanPlan.isPhysicalModuleHeader("DA28F1"))
+        assertFalse(ScanPlan.isPhysicalModuleHeader("DAF1F1"))
+        assertFalse(ScanPlan.isPhysicalModuleHeader("DB33F1"))
+    }
 }

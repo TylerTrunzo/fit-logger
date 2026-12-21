@@ -39,8 +39,9 @@ interface ScanSink {
     fun records(batch: List<ScanRecord>)
 
     /**
-     * Modules found by DISCOVER: the address byte of every `18DAF1xx` frame in the stored `22F190` replies
-     * ([ScanRunner.respondingModules]), so the address comes from the response, not the request.
+     * Modules found by DISCOVER: the address byte of every `18DAF1xx` frame in the stored discovery probe replies
+     * (rows where [ScanPlan.isDiscoveryProbe] holds: `22F190`, and `1A87` to any module but the engine), via
+     * [ScanRunner.respondingModules], so the address comes from the response, not the request.
      */
     fun modules(): List<String>
 
@@ -56,7 +57,8 @@ sealed interface ScanStatus {
 
     /**
      * [reason]: `moving` (a real speed above 0), `engine_off` (RPM 0 or no RPM answer), `no_answer` (RPM answered
-     * but speed did not, after [ScanRunner.CHECK_ATTEMPTS] tries; never treated as moving) or `stopped`.
+     * but speed did not, after [ScanRunner.CHECK_ATTEMPTS] tries; never treated as moving), `adapter_error` (the
+     * listen test's adapter setting, `ATCSM1` or `ATSPx`, was not answered `OK`) or `stopped`.
      */
     data class Paused(val reason: String) : ScanStatus
 
@@ -65,7 +67,9 @@ sealed interface ScanStatus {
 
 /**
  * The resumable, read-only Honda scan. A [ScanKind.STANDARD] run asks discovery, the engine and the other modules; a
- * [ScanKind.CLUSTER_FULL] run asks only [ScanPlanSource.moduleFull] of the cluster. Every command goes through an
+ * [ScanKind.CLUSTER_FULL] run asks only [ScanPlanSource.moduleFull] of the cluster; a [ScanKind.MODULES] run asks
+ * [ScanPlanSource.moduleDiscovery] and then the smart sweep of every module found; a [ScanKind.LISTEN] run only
+ * listens ([BusListen]). Every command goes through an
  * [ElmSession] with the scan guard profile.
  * It runs only while the engine ECU reports RPM > 0 and speed 0, checked before the first request and every
  * [CHECK_EVERY_MS]; otherwise it stores what it has, emits [ScanStatus.Paused] and sends nothing more. Requests
@@ -74,6 +78,9 @@ sealed interface ScanStatus {
  */
 object ScanRunner {
     const val CHECK_EVERY_MS = 30_000L
+
+    /** The [ScanStatus.Paused] reason when the listen test's adapter setting was not answered `OK`. */
+    const val ADAPTER_ERROR = "adapter_error"
     const val BATCH_SIZE = 200
     const val PENDING_WAIT_MS = 5_000L
     const val BUSY_RETRIES = 3
@@ -119,6 +126,8 @@ object ScanRunner {
             when (kind) {
                 ScanKind.STANDARD -> scan.execute(plan)
                 ScanKind.CLUSTER_FULL -> scan.executeCluster(plan)
+                ScanKind.MODULES -> scan.executeModules(plan)
+                ScanKind.LISTEN -> scan.executeListen()
             }
         } finally {
             // Also on cancellation (the owner stopped) or a lost link: keep what was asked so far. Non-suspending.
@@ -173,14 +182,30 @@ object ScanRunner {
             flush()
             if (!sweep(plan.engineMode24(sink.positiveDids(ScanPlan.ENGINE).distinct().sorted()))) return
             flush()
-            // Discovery's "func" record and anything that is not a plain address fail the MODULE pattern.
-            val modules = sink.modules().map { it.uppercase() }
-                .filter { MODULE.matches(it) && it != ScanPlan.ENGINE && it != TESTER }
-                .distinct().sortedBy { it.toInt(16) }
-            for (m in modules) if (!sweep(plan.moduleSmart(m))) return
+            for (m in foundModules()) if (!sweep(plan.moduleSmart(m))) return
             flush()
             out.emit(ScanStatus.Finished)
         }
+
+        /**
+         * The module scan: the same start, then the wide discovery (`22F190` and `1A87` to every address), then the
+         * smart sweep of every module that answered either probe, except the engine and the tester, in address order.
+         */
+        suspend fun executeModules(plan: ScanPlanSource) {
+            if (!start()) return
+            if (!sweep(plan.moduleDiscovery())) return
+            flush()
+            for (m in foundModules()) if (!sweep(plan.moduleSmart(m))) return
+            flush()
+            out.emit(ScanStatus.Finished)
+        }
+
+        /** [ScanSink.modules] without the engine, the tester and anything that is not a plain address, in address order. */
+        private fun foundModules(): List<String> =
+            // Discovery's "func" record and anything that is not a plain address fail the MODULE pattern.
+            sink.modules().map { it.uppercase() }
+                .filter { MODULE.matches(it) && it != ScanPlan.ENGINE && it != TESTER }
+                .distinct().sortedBy { it.toInt(16) }
 
         /** The full cluster sweep: the same start, precondition checks, pausing, batching and resume. */
         suspend fun executeCluster(plan: ScanPlanSource) {
@@ -188,6 +213,47 @@ object ScanRunner {
             if (!sweep(plan.moduleFull(ScanPlan.CLUSTER))) return
             flush()
             out.emit(ScanStatus.Finished)
+        }
+
+        /**
+         * The listen-only test: the same start and parked check, then silent monitoring (`ATCSM1`) and
+         * [BusListen.LISTEN_MS] of `ATMA` per [ListenProtocol]; one record each. Nothing else is sent (no recheck:
+         * the whole test is shorter than [CHECK_EVERY_MS]). A protocol already stored is skipped on resume. If
+         * `ATCSM1` or a protocol's `ATSPx` is not answered `OK`, it stores nothing for that protocol and pauses with
+         * [ADAPTER_ERROR].
+         * Progress carries the protocol's label as its module.
+         */
+        suspend fun executeListen() {
+            if (!start()) return
+            val protocols = ListenProtocol.entries
+            val todo = protocols.filter { (BusListen.MODULE to it.request) !in done }
+            if (todo.isNotEmpty() && !accepted("ATCSM1")) return adapterRefused()
+            for (p in todo) {
+                out.emit(ScanStatus.Progress(ScanStep.LISTEN, p.label, p.ordinal, protocols.size))
+                // Not switched: no ATMA and no record for this protocol, so a resume asks it again.
+                if (!accepted(p.atsp)) return adapterRefused()
+                val t = clock()
+                val raw = session.monitor(BusListen.LISTEN_MS)
+                val heard = BusListen.parse(raw, p.idHexLength).frames > 0
+                // One stored row must stay well under Android's 2 MB cursor window, or the screen and export cannot read it.
+                val kept = if (raw.length > BusListen.MAX_STORED_CHARS) raw.take(BusListen.MAX_STORED_CHARS) + "\r(truncated)" else raw
+                store(ScanRecord(BusListen.MODULE, 0, p.ident, t, p.request, kept, if (heard) "positive" else "no_reply", null))
+                flush()
+            }
+            out.emit(ScanStatus.Progress(ScanStep.LISTEN, protocols.last().label, protocols.size, protocols.size))
+            out.emit(ScanStatus.Finished)
+        }
+
+        /** True when the adapter answered [cmd] (an AT setting) with `OK`; false for a timeout, `?` or an error. */
+        private suspend fun accepted(cmd: String): Boolean {
+            val r = session.command(cmd)
+            return r is ElmResponse.Lines && r.lines.any { it.trim().equals("OK", ignoreCase = true) }
+        }
+
+        /** The adapter refused a setting: keep what is stored and pause with `adapter_error`. */
+        private suspend fun adapterRefused() {
+            flush()
+            out.emit(ScanStatus.Paused(ADAPTER_ERROR))
         }
 
         /** Resets and sets up the adapter, then checks the car is parked with the engine running. */

@@ -133,6 +133,14 @@ class RoomRecordSinkTest {
         assertEquals(listOf("gps_lat"), trip().samples.map { it.key })
     }
 
+    @Test fun phoneSamplesOnlyDuringTrip() {
+        sink.phoneSamples(listOf(s(now, "phone_pressure", 101.3, "PHONE")))
+        sink.tripStarted(now, report)
+        sink.phoneSamples(listOf(s(now + 1000, "phone_accel_x", 0.1, "PHONE")))
+        sink.close()
+        assertEquals(listOf("phone_accel_x"), trip().samples.map { it.key })
+    }
+
     @Test fun latestAdapterSampleBeforeStartKeptOthersDropped() {
         sink.samples(listOf(s(now - 30_000, "adapter_voltage", 12.4, "ADAPTER"), s(now - 30_000, "rpm", 0.0)))
         sink.samples(listOf(s(now - 15_000, "adapter_voltage", 12.5, "ADAPTER")))

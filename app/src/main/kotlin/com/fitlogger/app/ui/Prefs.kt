@@ -60,6 +60,12 @@ object Prefs {
     /** Boolean, default true: read the Honda data blocks during trips (applies from the next connection). */
     const val KEY_HONDA_LEARNING = "honda_learning"
     const val DEFAULT_HONDA_LEARNING = true
+    /** Boolean, default true: record the phone's own sensors during trips (applies from the next connection). */
+    const val KEY_PHONE_SENSORS = "phone_sensors"
+    const val DEFAULT_PHONE_SENSORS = true
+    /** Boolean, default true: read the adapter voltage back-to-back while waiting for the engine (applies from the next connection). */
+    const val KEY_CRANK_WATCH = "crank_watch"
+    const val DEFAULT_CRANK_WATCH = true
     /** String: JSON of each Honda block's remembered class (a scheduling hint kept between trips). */
     const val KEY_HONDA_CLASSES = "honda_block_classes"
 
@@ -73,6 +79,8 @@ object Prefs {
     fun weatherOn(c: Context): Boolean = app(c).getBoolean(KEY_WEATHER_ON, DEFAULT_WEATHER_ON)
     fun chargingStart(c: Context): Boolean = app(c).getBoolean(KEY_CHARGING_START, DEFAULT_CHARGING_START)
     fun hondaLearning(c: Context): Boolean = app(c).getBoolean(KEY_HONDA_LEARNING, DEFAULT_HONDA_LEARNING)
+    fun phoneSensors(c: Context): Boolean = app(c).getBoolean(KEY_PHONE_SENSORS, DEFAULT_PHONE_SENSORS)
+    fun crankWatch(c: Context): Boolean = app(c).getBoolean(KEY_CRANK_WATCH, DEFAULT_CRANK_WATCH)
     fun setupDone(c: Context): Boolean = app(c).getBoolean(KEY_SETUP_DONE, false)
     fun lastBackupMs(c: Context): Long? = app(c).getLong(KEY_LAST_BACKUP_MS, -1).takeIf { it >= 0 }
 }

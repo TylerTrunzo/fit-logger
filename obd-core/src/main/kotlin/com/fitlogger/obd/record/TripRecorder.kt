@@ -147,6 +147,14 @@ internal class Recorder(
     private var lastFlushAt = start
     private var lastVoltageAt: Long? = null
 
+    /** What the crank watch saw at the last engine start; written into the trip right after it starts, then cleared. */
+    private var crankSeen: CrankResult? = null
+
+    private sealed interface CrankResult {
+        data class NotSeen(val why: String) : CrankResult
+        data class Seen(val voltage: CrankVoltage) : CrankResult
+    }
+
     /** Trips recorded (started or continued) on this connection; once above 0 the engine watch runs [RecorderConfig.afterTripWatchMs]. */
     var tripsThisConnection = 0
         private set
@@ -288,30 +296,140 @@ internal class Recorder(
         return p
     }
 
-    private suspend fun maybeVoltage() {
+    /** The `adapter_voltage` sample, at most every [RecorderConfig.adapterVoltageEveryMs]; the reading, or null. */
+    private suspend fun maybeVoltage(timeoutMs: Long = ATRV_TIMEOUT_MS): VoltReading? {
         val now = clock()
-        if (lastVoltageAt.let { it != null && now - it < cfg.adapterVoltageEveryMs }) return
+        if (lastVoltageAt.let { it != null && now - it < cfg.adapterVoltageEveryMs }) return null
         lastVoltageAt = now
-        val r = session.command("ATRV")
+        val r = readVolts(timeoutMs) ?: return null
+        addValue(r.tMs, "ADAPTER", "adapter_voltage", r.volts)
+        return r
+    }
+
+    private fun voltageSampleDue() = lastVoltageAt.let { it == null || clock() - it >= cfg.adapterVoltageEveryMs }
+
+    /** One ATRV reading, or null if the adapter gave no voltage. */
+    private suspend fun readVolts(timeoutMs: Long = ATRV_TIMEOUT_MS): VoltReading? {
+        val r = session.command("ATRV", timeoutMs)
         val v = (r as? ElmResponse.Lines)?.lines?.firstNotNullOfOrNull { VOLTS.find(it)?.groupValues?.get(1)?.toDoubleOrNull() }
-        if (v != null) addValue(clock(), "ADAPTER", "adapter_voltage", v)
+        return v?.let { VoltReading(clock(), it) }
+    }
+
+    /** One RPM request; true when the engine answers with RPM above 0. */
+    private suspend fun engineRunning(ecu: EcuInfo): Boolean {
+        val p = request(ecu, "010C")
+        val rpm = if (p != null && p.size >= 4 && p[0] == 0x41.toByte() && p[1] == 0x0C.toByte()) {
+            PidCatalog.get(0x0C)?.decode?.invoke(p.copyOfRange(2, p.size))?.firstOrNull()
+        } else {
+            null
+        }
+        return rpm != null && rpm > 0
     }
 
     /** Polls RPM until it is above 0 (true) or the engine has been off for [idleLimitMs] since [idleSince] (false). */
     private suspend fun waitForEngine(ecu: EcuInfo, idleSince: Long, idleLimitMs: Long): Boolean {
+        crankSeen = null
+        if (!cfg.crankWatch) return pollEngine(ecu, idleSince, idleLimitMs)
+        watchStopped = null
+        watchCrank(ecu, idleSince, idleLimitMs)?.let { return it }
+        // The crank watch stopped (its maximum time, or the adapter missed a voltage read): the plain wait takes
+        // over, and a start it sees was not watched.
+        val running = pollEngine(ecu, idleSince, idleLimitMs)
+        if (running) crankSeen = CrankResult.NotSeen(watchStopped ?: "watch ended")
+        return running
+    }
+
+    /** The plain wait: RPM every [RecorderConfig.waitPollMs]. */
+    private suspend fun pollEngine(ecu: EcuInfo, idleSince: Long, idleLimitMs: Long): Boolean {
         while (true) {
             if (clock() - idleSince >= idleLimitMs) return false
             maybeVoltage()
             flushSamples()
-            val p = request(ecu, "010C")
-            val rpm = if (p != null && p.size >= 4 && p[0] == 0x41.toByte() && p[1] == 0x0C.toByte()) {
-                PidCatalog.get(0x0C)?.decode?.invoke(p.copyOfRange(2, p.size))?.firstOrNull()
-            } else {
-                null
-            }
-            if (rpm != null && rpm > 0) return true
+            if (engineRunning(ecu)) return true
             delay(cfg.waitPollMs)
         }
+    }
+
+    /** Why the last crank watch stopped without seeing the engine start; set by [watchCrank]. */
+    private var watchStopped: String? = null
+
+    /**
+     * [waitForEngine] with the crank watch: between RPM checks (every [RecorderConfig.crankRpmEveryMs]) the adapter
+     * voltage is read back-to-back and the last [CrankVoltage.BUFFER_MS] of readings kept, so the battery dip while
+     * the engine cranks is caught. Sets [crankSeen] when the engine is seen running. Null when it ran
+     * [RecorderConfig.crankWatchMaxMs] without the engine starting or the idle limit passing, or when a back-to-back
+     * voltage read got no voltage ([watchStopped] says which). Stopping at the first missed read matters: after a
+     * timeout a late reply could arrive after the next command, and the RPM check would then read a voltage reply
+     * and never see the engine start. The plain wait has the old, proven spacing.
+     */
+    private suspend fun watchCrank(ecu: EcuInfo, idleSince: Long, idleLimitMs: Long): Boolean? {
+        val watchStart = clock()
+        val readings = ArrayDeque<VoltReading>()
+        fun keep(r: VoltReading) {
+            readings.addLast(r)
+            while (readings.first().tMs < r.tMs - CrankVoltage.BUFFER_MS) readings.removeFirst()
+        }
+        var firstCheck = true
+        var nextRpmAt = clock()
+        while (true) {
+            if (clock() - idleSince >= idleLimitMs) return false
+            if (clock() - watchStart >= cfg.crankWatchMaxMs) {
+                watchStopped = "watch ended after ${cfg.crankWatchMaxMs / 1000} s"
+                return null
+            }
+            flushSamples()
+            if (clock() >= nextRpmAt) {
+                // Like the plain wait, an adapter_voltage sample (when due) comes before the first RPM check.
+                if (firstCheck && voltageSampleDue()) maybeVoltage()?.let(::keep)
+                nextRpmAt = clock() + cfg.crankRpmEveryMs
+                if (engineRunning(ecu)) {
+                    val detectedMs = clock()
+                    crankSeen = when {
+                        firstCheck -> CrankResult.NotSeen("engine already running")
+                        readings.isEmpty() -> CrankResult.NotSeen("no adapter voltage reading")
+                        // Too little before the start to tell a crank from a running engine's readings.
+                        !CrankVoltage.watchedLongEnough(readings.first().tMs, detectedMs) -> CrankResult.NotSeen("watch too short")
+                        else -> CrankResult.Seen(CrankVoltage.of(readings.toList(), detectedMs)!!)
+                    }
+                    return true
+                }
+                firstCheck = false
+            } else {
+                val before = clock()
+                // The 15 s adapter_voltage read takes the place of one back-to-back read.
+                val r = if (voltageSampleDue()) maybeVoltage() else readVolts()
+                if (r == null) {
+                    watchStopped = "adapter missed a voltage read"
+                    return null
+                }
+                keep(r)
+                // A read that took no time at all (an adapter error path) must not spin.
+                if (clock() == before) delay(CRANK_MIN_STEP_MS)
+            }
+        }
+    }
+
+    /** Writes what the crank watch saw into the trip that just started or continued. */
+    private fun writeCrank() {
+        val c = crankSeen ?: return
+        crankSeen = null
+        when (c) {
+            is CrankResult.NotSeen -> event("crank_voltage", "not seen: ${c.why}")
+            is CrankResult.Seen -> {
+                val v = c.voltage
+                // Original times (before the trip start); they never count as trip readings for the live screen.
+                for (r in v.crank) addPreStart(r.tMs, "crank_voltage", r.volts)
+                addPreStart(v.rest.tMs, "rest_voltage", v.rest.volts)
+                flushSamples()
+                event("crank_voltage", v.detail)
+            }
+        }
+    }
+
+    private fun addPreStart(t: Long, key: String, v: Double) {
+        val s = Sample(t, "ADAPTER", key, v, null)
+        buffer += s
+        feedLive(s)
     }
 
     private suspend fun recordTrip(out: FlowCollector<RecorderStatus>, report: DiscoveryReport) {
@@ -338,6 +456,7 @@ internal class Recorder(
         } else {
             event("reconnect", "continuing trip started at $open")
         }
+        writeCrank()
         learner = if (learn) BlockScheduler(blocks, blockStore?.load().orEmpty(), priority) else null
         priorityReads = if (learn) PriorityBlocks(priority) else null
         odometer = if (odometerApplies(report)) OdometerTimer() else null
@@ -547,6 +666,10 @@ internal class Recorder(
         const val SAMPLE_BATCH_MS = 500L
         const val STATUS_EVERY_MS = 1_000L
         const val ERROR_BACKOFF_MS = 200L
+        /** The crank watch waits this long after a voltage read that took no time, so it never spins. */
+        const val CRANK_MIN_STEP_MS = 20L
+        /** ATRV's reply timeout outside the crank watch (the session's default). */
+        const val ATRV_TIMEOUT_MS = 2_000L
         const val MULTI_FAILS_TO_FALLBACK = 3
         /** No-response closes as `engine_off` when the last running-RPM reading is at most this old at the last answer. */
         const val KEY_OFF_RPM_WINDOW_MS = 5_000L
