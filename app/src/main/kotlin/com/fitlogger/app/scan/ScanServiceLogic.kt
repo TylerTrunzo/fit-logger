@@ -5,6 +5,7 @@ import com.fitlogger.app.auto.Trigger
 import com.fitlogger.app.data.ScanRunEntity
 import com.fitlogger.obd.record.RecorderStatus
 import com.fitlogger.obd.scan.ScanKind
+import com.fitlogger.obd.scan.ScanRunner
 import com.fitlogger.obd.scan.ScanStatus
 
 /** What [ScanService] does after a runner status. */
@@ -46,6 +47,7 @@ object ScanServiceLogic {
     const val MOVING = "moving"
     const val ENGINE_OFF = "engine_off"
     const val NO_ANSWER = "no_answer"
+    const val ADAPTER_ERROR = ScanRunner.ADAPTER_ERROR
 
     /** Only a real speed (`moving`) starts a trip; `engine_off` starts nothing; every other end probes. */
     fun onStatus(s: ScanStatus): ScanAction = when (s) {
@@ -53,7 +55,7 @@ object ScanServiceLogic {
         is ScanStatus.Paused -> when (s.reason) {
             MOVING -> ScanAction.ReleaseAndStartTrip
             ENGINE_OFF -> ScanAction.Release
-            else -> ScanAction.ReleaseAndProbe // no_answer, stopped
+            else -> ScanAction.ReleaseAndProbe // no_answer, adapter_error, stopped
         }
         ScanStatus.Finished -> ScanAction.ReleaseAndProbe
     }
@@ -77,6 +79,7 @@ object ScanServiceLogic {
         MOVING -> "the car moved"
         ENGINE_OFF -> "the engine is not running"
         NO_ANSWER -> "The car stopped answering for a moment — tap Resume scan"
+        ADAPTER_ERROR -> "The adapter did not accept a setting — tap Resume scan"
         STOPPED -> "stopped"
         else -> reason
     }

@@ -29,8 +29,10 @@ class ElmSession(
 
     /**
      * Diagnostic: passively listens to all bus traffic (`ATMA`) for [durationMs], then stops it by sending a
-     * lone carriage return and waits for the prompt. Sends nothing onto the car's bus (call `ATCSM1` first so
-     * the adapter does not even acknowledge frames). Returns everything heard, including the stop reply.
+     * lone carriage return and waits for the prompt. If the adapter stops by itself first (a `>` prompt, e.g. after
+     * `BUFFER FULL`), it returns at once and sends no carriage return. Sends nothing onto the car's bus (call
+     * `ATCSM1` first so the adapter does not even acknowledge frames). Returns everything heard, including the stop
+     * reply.
      */
     suspend fun monitor(durationMs: Long): String = lock.withLock {
         if (lastTimedOut) {
@@ -52,7 +54,10 @@ class ElmSession(
         }
         note(Dir.TX, "ATMA")
         transport.write("ATMA\r".toByteArray(Charsets.ISO_8859_1))
-        readUntil(durationMs, stopOnPrompt = false)
+        // Stop reading at a prompt: the adapter stopped by itself (BUFFER FULL, an error). Then send no CR, because a
+        // lone CR at an idle prompt repeats the last command (ATMA) on ELM/STN adapters and monitoring would restart.
+        readUntil(durationMs, stopOnPrompt = true)
+        if (raw.contains('>')) return@withLock raw.toString()
         note(Dir.TX, "(stop monitoring)")
         transport.write("\r".toByteArray(Charsets.ISO_8859_1))
         val before = raw.length

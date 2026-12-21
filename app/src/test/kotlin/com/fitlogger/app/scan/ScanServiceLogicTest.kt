@@ -80,6 +80,8 @@ class ScanServiceLogicTest {
         assertEquals("The car stopped answering for a moment — tap Resume scan", ScanServiceLogic.pauseText("no_answer"))
         assertEquals("the car moved", ScanServiceLogic.pauseText("moving"))
         assertEquals("the engine is not running", ScanServiceLogic.pauseText("engine_off"))
+        assertEquals("The adapter did not accept a setting — tap Resume scan", ScanServiceLogic.pauseText("adapter_error"))
+        assertEquals(ScanAction.ReleaseAndProbe, ScanServiceLogic.onStatus(ScanStatus.Paused("adapter_error")))
     }
 
     @Test

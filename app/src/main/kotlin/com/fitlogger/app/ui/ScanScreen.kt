@@ -120,7 +120,7 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
         ScanSection(ScanKind.MODULES, infos[ScanKind.MODULES], running, serviceKind, status)
 
         Text("Listen to the car", style = MaterialTheme.typography.headlineSmall)
-        Text("Parked, engine running. Listens for 30 seconds; sends nothing to the car.")
+        Text("Parked, engine running. Listens for about 30 seconds; sends nothing to the car.")
         listenResult?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
         ScanSection(ScanKind.LISTEN, infos[ScanKind.LISTEN], running, serviceKind, status)
 

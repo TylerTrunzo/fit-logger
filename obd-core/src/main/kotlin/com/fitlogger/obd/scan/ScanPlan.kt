@@ -1,6 +1,9 @@
 package com.fitlogger.obd.scan
 
-/** The three steps of the Honda scan, in run order, plus [LISTEN], the only step of the [ScanKind.LISTEN] test. */
+/**
+ * The steps of a scan, in run order: [DISCOVER], [ENGINE] and [MODULES] for the Honda scan ([ScanKind.MODULES] skips
+ * [ENGINE]); [LISTEN] is the only step of the [ScanKind.LISTEN] test.
+ */
 enum class ScanStep { DISCOVER, ENGINE, MODULES, LISTEN }
 
 /**

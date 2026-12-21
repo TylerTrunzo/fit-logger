@@ -27,7 +27,7 @@ data class ScanReadmeInput(
     /** Stored requests per module address. */
     val requestsPerModule: Map<String, Long>,
     val transcriptIncluded: Boolean,
-    /** What the run asked: the standard Honda scan, the full cluster scan or the module scan. */
+    /** What the run asked: the standard Honda scan, the full cluster scan, the module scan or the listen test. */
     val kind: ScanKind = ScanKind.STANDARD,
     /** For a [ScanKind.LISTEN] run: what each listened protocol heard. */
     val listen: List<ListenResult> = emptyList(),
@@ -248,6 +248,7 @@ object ScanReadme {
         "moving" -> "the car moved"
         "engine_off" -> "the engine stopped"
         "no_answer" -> "the engine ECU did not answer the speed check"
+        ScanRunner.ADAPTER_ERROR -> "the adapter did not accept a listen setting"
         "stopped" -> "stopped by the owner"
         else -> r
     }

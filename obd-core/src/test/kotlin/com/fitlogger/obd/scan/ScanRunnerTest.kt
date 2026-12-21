@@ -626,7 +626,14 @@ class ScanRunnerTest {
     }
 
     /** The car for the listen test: [heard11] / [heard29] is what `ATMA` prints on ATSP6 / ATSP7; a lone CR stops it. */
-    private fun listenFake(car: Car = Car(), heard11: String = "1A00102\r3B4AA\r1A00103\r", heard29: String = ""): FakeAdapter {
+    /** [stop] is the reply to the lone stop CR; a command in [refuse] is answered `?`. */
+    private fun listenFake(
+        car: Car = Car(),
+        heard11: String = "1A00102\r3B4AA\r1A00103\r",
+        heard29: String = "",
+        stop: List<String> = ok("STOPPED"),
+        refuse: Set<String> = emptySet(),
+    ): FakeAdapter {
         var header = ""
         var protocol = ""
         return FakeAdapter(emptyMap(), replyOverride = { key, _ ->
@@ -634,7 +641,8 @@ class ScanRunnerTest {
             if (key.startsWith("ATSP")) protocol = key
             when {
                 key == "ATMA" -> listOf(if (protocol == "ATSP6") heard11 else heard29).filter { it.isNotEmpty() }
-                key == "" -> ok("STOPPED")
+                key == "" -> stop
+                key in refuse -> ok("?")
                 key.startsWith("AT") -> ok("OK")
                 header == "DA0EF1" && key == "010C" -> car.rpm()?.let { ok(sf(ENG, "410C%04X".format(it * 4))) } ?: ok("NO DATA")
                 header == "DA0EF1" && key == "010D" -> car.speed()?.let { ok(sf(ENG, "410D%02X".format(it))) } ?: ok("NO DATA")
@@ -696,5 +704,60 @@ class ScanRunnerTest {
         val moving = listenFake(Car(speed = { 20 }))
         assertEquals(ScanStatus.Paused("moving"), ScanRunner.run(moving, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList().last())
         assertFalse(sent(moving).any { it == "ATMA" })
+    }
+
+    @Test fun listenStoppedEarlyByBufferFullSendsNoStop() = runTest {
+        val sink = MemSink()
+        val f = listenFake(heard11 = "1A00102\r3B4AA\rBUFFER FULL\r\r>", heard29 = "18DAF10E0641000102\r")
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        // no lone CR after the 11-bit ATMA (it would repeat ATMA); the 29-bit one is stopped as usual
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP6", "ATMA", "ATSP7", "ATMA", ""), sent(f))
+        assertEquals(BusListen.LISTEN_MS, testScheduler.currentTime)
+        val (a, b) = sink.stored
+        assertEquals("ATSP6 ATMA", a.request)
+        assertEquals("positive", a.outcome)
+        assertTrue("BUFFER FULL" in a.response, a.response)
+        assertEquals("ATSP7 ATMA", b.request)
+        assertEquals("positive", b.outcome)
+        assertTrue("18DAF10E0641000102" in b.response && "1A00102" !in b.response, b.response)
+    }
+
+    @Test fun listenWithNoStopPromptStillFinishes() = runTest {
+        val sink = MemSink()
+        val f = listenFake(stop = emptyList())
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Finished, statuses.last())
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP6", "ATMA", "", "ATSP7", "ATMA", ""), sent(f))
+        assertEquals(listOf("ATSP6 ATMA", "ATSP7 ATMA"), sink.stored.map { it.request })
+        assertEquals("positive", sink.stored[0].outcome)
+    }
+
+    @Test fun listenRefusedProtocolIsNotListenedOrStored() = runTest {
+        val sink = MemSink()
+        val f = listenFake(refuse = setOf("ATSP7"))
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Paused(ScanRunner.ADAPTER_ERROR), statuses.last())
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP6", "ATMA", "", "ATSP7"), sent(f))
+        assertEquals(listOf("ATSP6 ATMA"), sink.stored.map { it.request })
+
+        // a resume asks the refused protocol again
+        val again = listenFake(heard29 = "18DAF10E0641000102\r")
+        assertEquals(ScanStatus.Finished, ScanRunner.run(again, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList().last())
+        assertEquals(listenInit + listOf("ATCSM1", "ATSP7", "ATMA", ""), sent(again))
+        assertEquals(listOf("ATSP6 ATMA", "ATSP7 ATMA"), sink.stored.map { it.request })
+    }
+
+    @Test fun listenRefusedSilentModeListensToNothing() = runTest {
+        val sink = MemSink()
+        val f = listenFake(refuse = setOf("ATCSM1"))
+        val statuses = ScanRunner.run(f, sink, NullSink, clock(), TinyPlan(), ScanKind.LISTEN).toList()
+
+        assertEquals(ScanStatus.Paused(ScanRunner.ADAPTER_ERROR), statuses.last())
+        assertEquals(listenInit + "ATCSM1", sent(f))
+        assertTrue(sink.stored.isEmpty())
     }
 }

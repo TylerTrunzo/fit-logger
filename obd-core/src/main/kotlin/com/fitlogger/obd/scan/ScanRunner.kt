@@ -57,7 +57,8 @@ sealed interface ScanStatus {
 
     /**
      * [reason]: `moving` (a real speed above 0), `engine_off` (RPM 0 or no RPM answer), `no_answer` (RPM answered
-     * but speed did not, after [ScanRunner.CHECK_ATTEMPTS] tries; never treated as moving) or `stopped`.
+     * but speed did not, after [ScanRunner.CHECK_ATTEMPTS] tries; never treated as moving), `adapter_error` (the
+     * listen test's adapter setting, `ATCSM1` or `ATSPx`, was not answered `OK`) or `stopped`.
      */
     data class Paused(val reason: String) : ScanStatus
 
@@ -77,6 +78,9 @@ sealed interface ScanStatus {
  */
 object ScanRunner {
     const val CHECK_EVERY_MS = 30_000L
+
+    /** The [ScanStatus.Paused] reason when the listen test's adapter setting was not answered `OK`. */
+    const val ADAPTER_ERROR = "adapter_error"
     const val BATCH_SIZE = 200
     const val PENDING_WAIT_MS = 5_000L
     const val BUSY_RETRIES = 3
@@ -214,17 +218,20 @@ object ScanRunner {
         /**
          * The listen-only test: the same start and parked check, then silent monitoring (`ATCSM1`) and
          * [BusListen.LISTEN_MS] of `ATMA` per [ListenProtocol]; one record each. Nothing else is sent (no recheck:
-         * the whole test is shorter than [CHECK_EVERY_MS]). A protocol already stored is skipped on resume.
+         * the whole test is shorter than [CHECK_EVERY_MS]). A protocol already stored is skipped on resume. If
+         * `ATCSM1` or a protocol's `ATSPx` is not answered `OK`, it stores nothing for that protocol and pauses with
+         * [ADAPTER_ERROR].
          * Progress carries the protocol's label as its module.
          */
         suspend fun executeListen() {
             if (!start()) return
             val protocols = ListenProtocol.entries
             val todo = protocols.filter { (BusListen.MODULE to it.request) !in done }
-            if (todo.isNotEmpty()) session.command("ATCSM1")
+            if (todo.isNotEmpty() && !accepted("ATCSM1")) return adapterRefused()
             for (p in todo) {
                 out.emit(ScanStatus.Progress(ScanStep.LISTEN, p.label, p.ordinal, protocols.size))
-                session.command(p.atsp)
+                // Not switched: no ATMA and no record for this protocol, so a resume asks it again.
+                if (!accepted(p.atsp)) return adapterRefused()
                 val t = clock()
                 val raw = session.monitor(BusListen.LISTEN_MS)
                 val heard = BusListen.parse(raw, p.idHexLength).frames > 0
@@ -233,6 +240,18 @@ object ScanRunner {
             }
             out.emit(ScanStatus.Progress(ScanStep.LISTEN, protocols.last().label, protocols.size, protocols.size))
             out.emit(ScanStatus.Finished)
+        }
+
+        /** True when the adapter answered [cmd] (an AT setting) with `OK`; false for a timeout, `?` or an error. */
+        private suspend fun accepted(cmd: String): Boolean {
+            val r = session.command(cmd)
+            return r is ElmResponse.Lines && r.lines.any { it.trim().equals("OK", ignoreCase = true) }
+        }
+
+        /** The adapter refused a setting: keep what is stored and pause with `adapter_error`. */
+        private suspend fun adapterRefused() {
+            flush()
+            out.emit(ScanStatus.Paused(ADAPTER_ERROR))
         }
 
         /** Resets and sets up the adapter, then checks the car is parked with the engine running. */
