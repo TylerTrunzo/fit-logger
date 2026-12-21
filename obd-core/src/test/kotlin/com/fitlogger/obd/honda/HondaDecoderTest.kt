@@ -106,7 +106,7 @@ class HondaDecoderTest {
     @Test
     fun catalogKnowsDecodedChannels() {
         assertEquals("°C", PidCatalog.channel("cvt_fluid_temp")?.unit)
-        assertTrue(PidCatalog.channel("cvt_fluid_temp")!!.label.endsWith("(unconfirmed)"))
+        assertEquals("CVT fluid temperature", PidCatalog.channel("cvt_fluid_temp")!!.label)
         assertNotNull(PidCatalog.channel("rpm"))
         assertEquals("rpm", PidCatalog.channel("rpm")?.unit)
         assertEquals(null, PidCatalog.channel("nope"))

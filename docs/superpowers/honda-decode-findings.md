@@ -23,7 +23,7 @@ The engine computer runs the CVT. Blocks **2301** and **2322** hold the CVT spee
 
 | DID | Bytes | Formula | Unit | Meaning | Confidence |
 |---|---|---|---|---|---|
-| 2301 | b26 | `b26 - 40` | °C | **CVT fluid temperature** | LIKELY (strong) |
+| 2301 | b26 | `b26 - 40` | °C | **CVT fluid temperature** | ACCEPTED by owner 2026-12-21 (cold-soak match with coolant; no thermometer check) |
 | 2301 | b25 | raw | - | CVT fluid temperature sensor raw (falls as it warms) | LIKELY |
 | 2301 | b7-8 | `b7-8` | rpm | Engine speed | CONFIRMED (r 0.999 vs PID 0C, slope 0.995) |
 | 2301 | b9-10 | `b9-10` | rpm | **Drive (input) pulley speed** | CONFIRMED |

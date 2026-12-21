@@ -1,6 +1,7 @@
 package com.fitlogger.obd.record
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -520,7 +521,7 @@ class TripSummarizerTest {
         assertEquals(40.0, r.numbers["cvt_fluid_temp_avg_c"])
         assertEquals(50.0, r.numbers["cvt_fluid_temp_max_c"])
         assertEquals(40.0, r.numbers["cvt_fluid_temp_end_c"])
-        assertTrue(TripSummarizer.columnDocs.getValue("cvt_fluid_temp_avg_c").contains("UNCONFIRMED"))
+        assertFalse(TripSummarizer.columnDocs.getValue("cvt_fluid_temp_avg_c").contains("UNCONFIRMED"))
     }
 
     @Test fun ratioMinMax() {

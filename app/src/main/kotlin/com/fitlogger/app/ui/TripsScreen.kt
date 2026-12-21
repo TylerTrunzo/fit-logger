@@ -345,14 +345,10 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
                     Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = { doc = key to docText }).padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(summaryKeyLabel(key), Modifier.weight(1f), fontSize = 15.sp)
+                    Text(key, Modifier.weight(1f), fontSize = 15.sp)
                     Text(value ?: "-", Modifier.weight(1f), fontSize = 15.sp)
                 }
             }
         }
     }
 }
-
-/** Row label in the "All numbers" list: CVT fluid temperature is never proven, so its rows say so. */
-internal fun summaryKeyLabel(key: String): String =
-    if (key.startsWith("cvt_fluid_temp")) "$key (unconfirmed)" else key

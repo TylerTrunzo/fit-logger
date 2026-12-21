@@ -1,10 +1,10 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-17: **v0.5.1** (Dashboard tab + keep looking after a lost link; `VERSION` 0.5.1) merged into `main`; the release workflow publishes it on merge. v0.5.0 before it (PR #9). The repository is public.
+Last updated 2026-12-21: **v0.5.2** (Dashboard rework: RPM in, tank and battery voltage out; CVT temperature no longer labelled unconfirmed; `VERSION` 0.5.2) merged into `main`; the release workflow publishes it on merge. v0.5.1 (PR #11) added the Dashboard and the lost-link search. The repository is public.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
 
-## Dashboard (v0.5.1)
-First tab: status bar, this trip's fuel estimate, tank / distance / time, coolant / battery / CVT. Code: `ui/DashboardScreen.kt` (screen) and `ui/DashboardLogic.kt` (status rules, texts, staleness). Live totals come from `TripSummarizer.Live` through `LiveTotalsKeeper`, so they use the same arithmetic as the trip card. Owner steps: `docs/superpowers/v0.5.1-owner-checklist.md`.
+## Dashboard (v0.5.1, reworked in v0.5.2)
+First tab: status bar, this trip's fuel estimate, RPM / distance / time, coolant / CVT. The owner dropped the tank (PID 2F sloshes: ±5 points between 15 s reads, up to 40+) and the battery voltage number (the battery alarm in the status bar stays). Code: `ui/DashboardScreen.kt` (screen) and `ui/DashboardLogic.kt` (status rules, texts, staleness). Live totals come from `TripSummarizer.Live` through `LiveTotalsKeeper`, so they use the same arithmetic as the trip card. Owner steps: `docs/superpowers/v0.5.1-owner-checklist.md`.
 After a lost link (reconnect window passed, trip closed as `link_lost`) the policy gets `RecorderIdle(linkLost = true)` and asks for a normal 15 min probe; the Live screen and notification say `adapter lost – looking again` until it connects or the search ends.
 Not yet checked on a phone: the fit-to-width text in portrait/landscape, and that the follow-up search start is accepted after a real link loss (relies on the battery-optimization exemption, like the other auto-starts).
 
@@ -60,7 +60,7 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   catalog (`HondaBlocks`). `VERSION` 0.4.0 gives versionCode 400. Installed on the owner's phone and working.
 - **v0.4.1 (released).** See its design above. `VERSION` is `0.4.1` (versionCode 401).
 - **v0.5.0 (built, PR #9, not yet released).** `VERSION` 0.5.0 (versionCode 500). It adds:
-  - Honda decoder (`HondaDecoder.kt` in `obd-core`): CVT fluid temperature (**unconfirmed**), CVT pulley speeds and ratio,
+  - Honda decoder (`HondaDecoder.kt` in `obd-core`): CVT fluid temperature (unconfirmed until v0.5.2; see below), CVT pulley speeds and ratio,
     torque-converter slip, input shaft speed, converter speed ratio, four wheel speeds + average (raw × 1.60, measured
     against GPS), selector P/R/N/D/L, and the car odometer from the cluster (module 60, `22 7022`). Decoding happens from
     the stored raw blocks whenever they are used, so old trips gain the values too.
@@ -71,7 +71,7 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   - Fill-ups in the app: database v4 (additive table `fuel_up`), "Log fill-up" and "Fill-ups" on the Trips screen, odometer
     filled from the car automatically when a recent reading exists, real full-to-full economy ("Tank (real)").
     **Owner decision 2026-12-12:** this reverses the 2026-11-21 rule that fill-ups live only in the master spreadsheet.
-  - Trip screen leads with a header card (Fuel (estimate), Tank (real), Distance, Odometer, CVT fluid (unconfirmed), Avg
+  - Trip screen leads with a header card (Fuel (estimate), Tank (real), Distance, Odometer, CVT fluid, Avg
     speed, Warnings), then "All numbers". Live screen has a "Car" group; the typed entry is "Odometer (type it in)".
   - Exports: Health / Drive Context columns filled, a "Fuel-ups" sheet and `fuel_ups.csv`, README decoder table.
   - The owner dropped the "Send to Claude" export idea; it was not built.
@@ -86,8 +86,10 @@ into one dataset. No AI inside the app. iPhone is out of scope.
    **public** instead (Actions are free on public repos), and CI and the release ran. Nothing personal is in the repo
    (exports and the workbook were never committed); the signing keystore is in the repo but protected by its secret
    password. The repository is public now: never commit personal details (location, travel plans, VIN, exports).
-2. Owner checks from `docs/superpowers/v0.5.0-owner-checklist.md`: confirm the CVT temperature against a known reference
-   so it can lose "unconfirmed"; compare the car odometer on the trip with the dashboard.
+2. Done 2026-12-21: the owner decided the CVT temperature loses "unconfirmed" (no thermometer or scan tool will be used).
+   Basis: overnight cold-soak agreement with coolant (1 °C vs 3 °C at −7 °C outside), slower warm-up than coolant,
+   72–84 °C motorway plateau, same coding as the proven coolant/IAT bytes. The export README states this basis. There is
+   still no CVT temperature alarm: set a limit from the owner's long-trip data first.
 3. Done 2026-11-25: the owner's exports (trips 1–18, events, scan) were analysed in a cloud session (data not kept).
    Odometer `22 7022` bytes 6–8 = km (`docs/superpowers/cluster-scan-findings.md`); Honda blocks in
    `docs/superpowers/honda-decode-findings.md`. The CONFIRMED values are now built (v0.5.0).
