@@ -1,6 +1,6 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-21: **v0.5.2** (Dashboard rework: RPM in, tank and battery voltage out; CVT temperature no longer labelled unconfirmed; `VERSION` 0.5.2) merged into `main`; the release workflow publishes it on merge. v0.5.1 (PR #11) added the Dashboard and the lost-link search. The repository is public.
+Last updated 2026-12-21: **v0.5.2** (checked on the road and frozen, see Next item 0; Dashboard rework: RPM in, tank and battery voltage out; CVT temperature no longer labelled unconfirmed; `VERSION` 0.5.2) merged into `main`; the release workflow publishes it on merge. v0.5.1 (PR #11) added the Dashboard and the lost-link search. The repository is public.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
 
 ## Dashboard (v0.5.1, reworked in v0.5.2)
@@ -82,6 +82,41 @@ into one dataset. No AI inside the app. iPhone is out of scope.
   master-spreadsheet integration.
 
 ## Next
+0. Done 2026-12-21: **v0.5.2 checked on the road.** Four drives (trips 35–38): no gaps, rpm in ~95 % of seconds,
+   coolant/CVT every 1–2 s (never near the 10 s dash limit), no codes, no warnings; short ~12.2–12.5 V dips at low load
+   (Honda charge control) stayed well under the 60 s battery rule. The owner says the Dashboard looks right. The app is
+   **frozen**: no changes until the owner asks. Open findings for the next version, to settle with more data:
+   - Trip distance (wheel speeds) reads ~2.4 % high: 213 km vs 208 km on both the car odometer and GPS (trips 27–34).
+     The raw × 1.60 factor came from GPS speed ratios; recalibrate against the odometer over a long distance.
+   - The per-trip fuel estimate reads low against the pump: one tank of cold short trips was ~6.9 L/100 km estimated vs
+     8.5 at the pump. The owner records fill-ups in their own ownership workbook (not the app's Fill-ups screen), so
+     pump figures come from the owner, not from the export. Calibrate the estimate (and the distance) from those fills.
+   - **Owner's priorities for the next work (2026-12-21), nothing committed yet:**
+     (a) accuracy: distance and fuel calibration above, then a CVT temperature warning with its limit set from trip data;
+     (b) more Honda values, proven first: battery current, brake pressure, steering angle, yaw/lateral/longitudinal g;
+     owner tests still wanted for A/C (warm day) and one full-throttle run (item 4);
+     (c) trip helpers: offline plain-language DTC meanings with a "continue / stop soon / stop now" hint, a Share button
+     on Backups, a low-storage warning, phone temperature and battery logging.
+     The owner does **not** want in-app trends, charts, road-trip summaries or maintenance screens: they export often
+     and have the data analysed outside the app. They asked whether a rewrite in another language would give more
+     readings per second: no. The rate is set by the car's question-and-answer time over the adapter, not by the app.
+     Options that could raise it: rebalance the poll tiers, and a listen-only test of the bus (`ATMA`, already
+     allowed by the guard for diagnostics). Note that the export averages to one row per second.
+     The owner said yes (2026-12-21) to all three for after the freeze: (1) rebalance the tiers (fast-changing values
+     more often, slow ones less) and let the export keep more than one row per second; (2) a one-time listen-only test
+     (`ATCSM1` then `ATMA`, about 30 s, parked with the engine running; sends nothing onto the bus) to see whether the
+     car broadcasts its own frames on the OBD port. `ElmSession.monitor` exists, but Discovery only runs it when no ECU
+     answers, so it has never run on this car. Do this test first: if the bus is busy, listening could replace much of
+     the polling; if it is silent, drop the idea. (3) Look at the owner's driver-assist device logs, which may hold
+     the car's own CAN frames at full rate (the owner would provide them; not part of this app).
+     Also approved (2026-12-21), suggested order: (4) phone sensors as real phone readings: accelerometer/gyro (g-forces,
+     and to prove the car's LIKELY yaw/lateral/longitudinal values), barometer altitude, phone temperature and battery;
+     (5) a read-only service 22 scan (like the module 60 cluster scan) of modules never scanned: power steering,
+     SRS, body control, climate, to find steering torque/motor current, light/wiper/defrost switches, A/C compressor;
+     (6) battery health: lowest cranking voltage per start (first test whether the adapter is awake before the crank;
+     today `adapter_voltage_before_start` is usually ~14 V, i.e. the engine was already running) and overnight drain;
+     (7) owner tests to decode the unknown moving bytes (A/C on a warm day, one full-throttle run, lights / wipers /
+     defrost one at a time while parked).
 1. Done 2026-12-17: **v0.5.0 released** (PR #9 merged). GitHub billing was not fixed; the owner made the repository
    **public** instead (Actions are free on public repos), and CI and the release ran. Nothing personal is in the repo
    (exports and the workbook were never committed); the signing keystore is in the repo but protected by its secret
