@@ -102,6 +102,13 @@ into one dataset. No AI inside the app. iPhone is out of scope.
      readings per second: no. The rate is set by the car's question-and-answer time over the adapter, not by the app.
      Options that could raise it: rebalance the poll tiers, and a listen-only test of the bus (`ATMA`, already
      allowed by the guard for diagnostics). Note that the export averages to one row per second.
+     The owner said yes (2026-12-21) to all three for after the freeze: (1) rebalance the tiers (fast-changing values
+     more often, slow ones less) and let the export keep more than one row per second; (2) a one-time listen-only test
+     (`ATCSM1` then `ATMA`, about 30 s, parked with the engine running; sends nothing onto the bus) to see whether the
+     car broadcasts its own frames on the OBD port. `ElmSession.monitor` exists, but Discovery only runs it when no ECU
+     answers, so it has never run on this car. Do this test first: if the bus is busy, listening could replace much of
+     the polling; if it is silent, drop the idea. (3) Look at the owner's driver-assist device logs, which may hold
+     the car's own CAN frames at full rate (the owner would provide them; not part of this app).
 1. Done 2026-12-17: **v0.5.0 released** (PR #9 merged). GitHub billing was not fixed; the owner made the repository
    **public** instead (Actions are free on public repos), and CI and the release ran. Nothing personal is in the repo
    (exports and the workbook were never committed); the signing keystore is in the repo but protected by its secret
