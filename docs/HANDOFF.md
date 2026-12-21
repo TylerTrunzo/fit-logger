@@ -109,6 +109,14 @@ into one dataset. No AI inside the app. iPhone is out of scope.
      answers, so it has never run on this car. Do this test first: if the bus is busy, listening could replace much of
      the polling; if it is silent, drop the idea. (3) Look at the owner's driver-assist device logs, which may hold
      the car's own CAN frames at full rate (the owner would provide them; not part of this app).
+     Also approved (2026-12-21), suggested order: (4) phone sensors as real phone readings: accelerometer/gyro (g-forces,
+     and to prove the car's LIKELY yaw/lateral/longitudinal values), barometer altitude, phone temperature and battery;
+     (5) a read-only service 22 scan (like the module 60 cluster scan) of modules never scanned: power steering,
+     SRS, body control, climate, to find steering torque/motor current, light/wiper/defrost switches, A/C compressor;
+     (6) battery health: lowest cranking voltage per start (first test whether the adapter is awake before the crank;
+     today `adapter_voltage_before_start` is usually ~14 V, i.e. the engine was already running) and overnight drain;
+     (7) owner tests to decode the unknown moving bytes (A/C on a warm day, one full-throttle run, lights / wipers /
+     defrost one at a time while parked).
 1. Done 2026-12-17: **v0.5.0 released** (PR #9 merged). GitHub billing was not fixed; the owner made the repository
    **public** instead (Actions are free on public repos), and CI and the release ran. Nothing personal is in the repo
    (exports and the workbook were never committed); the signing keystore is in the repo but protected by its secret
