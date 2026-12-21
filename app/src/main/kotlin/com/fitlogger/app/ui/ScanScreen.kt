@@ -104,6 +104,10 @@ fun ScanScreen(resumeTick: Int, onBack: () -> Unit) {
         )
         ScanSection(ScanKind.CLUSTER_FULL, infos[ScanKind.CLUSTER_FULL], running, serviceKind, status)
 
+        Text("Module scan", style = MaterialTheme.typography.headlineSmall)
+        Text("Parked, engine running. Finds every computer in the car that answers and reads it. About 5 minutes per computer found.")
+        ScanSection(ScanKind.MODULES, infos[ScanKind.MODULES], running, serviceKind, status)
+
         OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to Settings") }
     }
 }
@@ -160,6 +164,7 @@ private fun ScanSection(kind: ScanKind, info: RunInfo?, running: Boolean, servic
             val progress = myStatus as? ScanStatus.Progress
             if (active && progress != null) {
                 if (kind == ScanKind.STANDARD) Text(ScanService.stepText(progress.step))
+                if (kind == ScanKind.MODULES) Text(ScanService.moduleScanStepText(progress.step))
                 Text("Module ${progress.module}")
                 Text("${progress.done} of ${progress.total} requests in this part")
             }

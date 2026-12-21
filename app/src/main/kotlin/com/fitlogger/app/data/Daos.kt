@@ -258,6 +258,10 @@ interface ScanDao {
     @Query("SELECT response FROM scan_reply WHERE runId = :runId AND request = :request")
     fun responsesTo(runId: Long, request: String): List<String>
 
+    /** (module, request, response) of [runId]'s replies to any of [requests] (the discovery probes). */
+    @Query("SELECT module, request, response FROM scan_reply WHERE runId = :runId AND request IN (:requests)")
+    fun repliesTo(runId: Long, requests: List<String>): List<ScanProbeReply>
+
     /** Identifiers of [module]'s [outcome] replies to [service]. */
     @Query("SELECT ident FROM scan_reply WHERE runId = :runId AND module = :module AND service = :service AND outcome = :outcome")
     fun idents(runId: Long, module: String, service: Int, outcome: String): List<String>
@@ -275,6 +279,9 @@ interface ScanDao {
 
 /** One stored (module, request) pair of a scan. */
 data class ScanDone(val module: String, val request: String)
+
+/** One stored reply to a discovery probe: its [module], [request] and raw [response]. */
+data class ScanProbeReply(val module: String, val request: String, val response: String)
 
 /** One GPS reading: [tMs] and its non-null [value]. */
 data class GpsReading(val tMs: Long, val value: Double)

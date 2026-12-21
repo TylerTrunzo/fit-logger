@@ -22,12 +22,12 @@ data class ScanReadmeInput(
     val answers: Long,
     /** How many distinct addresses (of [DISCOVERY_TARGETS]) discovery has asked so far. */
     val discoveryAsked: Int,
-    /** Modules that answered discovery (any reply), in address order. */
+    /** Modules that answered discovery (any reply; for [ScanKind.MODULES] either probe), in address order. */
     val modules: List<String>,
     /** Stored requests per module address. */
     val requestsPerModule: Map<String, Long>,
     val transcriptIncluded: Boolean,
-    /** What the run asked: the standard Honda scan or the full cluster scan. */
+    /** What the run asked: the standard Honda scan, the full cluster scan or the module scan. */
     val kind: ScanKind = ScanKind.STANDARD,
 )
 
@@ -73,7 +73,14 @@ object ScanReadme {
     fun markdown(i: ScanReadmeInput): String = buildString {
         fun count(o: String) = i.outcomes[o] ?: 0L
         val cluster = i.kind == ScanKind.CLUSTER_FULL
-        appendLine(if (cluster) "# Fit Logger full cluster scan (odometer search)" else "# Fit Logger Honda scan")
+        val moduleScan = i.kind == ScanKind.MODULES
+        appendLine(
+            when {
+                cluster -> "# Fit Logger full cluster scan (odometer search)"
+                moduleScan -> "# Fit Logger module scan"
+                else -> "# Fit Logger Honda scan"
+            },
+        )
         appendLine()
         appendLine("Exported ${i.exportedAtUtc} (UTC) by Fit Logger ${i.appVersion}.")
         appendLine()
@@ -86,6 +93,18 @@ object ScanReadme {
                     "($CLUSTER_IDENTIFIERS in all) and stored every answer. It only reads: it never changes a setting, " +
                     "clears a code, or writes anything to the car. Only service 22 (read data by identifier) was used. " +
                     "No other module was asked.",
+            )
+        } else if (moduleScan) {
+            appendLine(
+                "A read-only scan that looks for every computer (module) in the car that answers on the OBD port, and " +
+                    "reads each one it finds. Step 1 asked every physical address 00 to FF (except F1, the scan tool's own " +
+                    "address) for its identification in two ways: `22 F190` (read data by identifier F190) and `1A 87` " +
+                    "(read ECU identification, the older KWP way some modules use), plus `22 F190` once to the functional " +
+                    "broadcast address. Step 2 asked every module that answered either question (except the engine ECU, " +
+                    "module $ENGINE, which the Honda scan covers) for the common identifier ranges with service 22, " +
+                    "${ScanPlan.SMART_RANGES.sumOf { it.last - it.first + 1 }} identifiers per module. It only reads: it " +
+                    "never changes a setting, clears a code, or writes anything to the car. Only services 22 and 1A " +
+                    "(both read services) were used.",
             )
         } else {
             appendLine(
@@ -120,7 +139,18 @@ object ScanReadme {
         appendLine()
         appendLine("- ${i.totalRequests} requests stored: ${count("positive")} positive, ${count("negative")} negative, " +
             "${count("no_reply")} with no reply, ${count("adapter_error")} adapter errors, ${count("refused")} refused by the safety guard.")
-        if (cluster) {
+        if (moduleScan) {
+            appendLine("- Step 1, finding modules: asked ${i.discoveryAsked} of $DISCOVERY_TARGETS addresses; ${i.modules.size} module(s) answered" +
+                (if (i.modules.isEmpty()) "." else ": ${i.modules.joinToString(", ")}."))
+            val others = i.modules.filter { it != ENGINE }
+            if (others.isEmpty()) {
+                appendLine("- Step 2, reading the modules found: none found yet.")
+            } else {
+                appendLine("- Step 2, reading the modules found (identifiers asked / planned; the engine ECU $ENGINE is left to the Honda scan):")
+                for (m in others) appendLine("  - $m: ${i.requestsPerModule[m] ?: 0L} / ${ScanPlan.moduleSmart(m).size}")
+            }
+            appendLine("- Modules the gateway does not expose on the OBD port cannot show up; that is a finding, not a failure.")
+        } else if (cluster) {
             appendLine("- The instrument cluster (module $CLUSTER): ${i.requestsPerModule[CLUSTER] ?: 0L} of $CLUSTER_IDENTIFIERS identifiers asked.")
             appendLine(
                 "- Nothing is decoded: the odometer, if the cluster reports it on this port, is among the positive " +
@@ -148,6 +178,8 @@ object ScanReadme {
         appendLine(
             if (cluster) {
                 "- `modules.csv`: the cluster, if it answered its `22 F190` request (positive or negative)."
+            } else if (moduleScan) {
+                "- `modules.csv`: the modules that answered step 1 (`22 F190` or `1A 87`, positive or negative)."
             } else {
                 "- `modules.csv`: the modules that answered step 1 (`22 F190`, positive or negative)."
             },
@@ -172,7 +204,10 @@ object ScanReadme {
         appendLine("- `outcome`: `positive`, `negative` (see `nrc_hex`), `no_reply`, `adapter_error` or `refused`.")
         appendLine("- `nrc_hex`: the negative response code byte in hex, for `negative` rows only.")
         appendLine()
-        appendLine("`modules.csv` has `module`, `header` (the request header that addresses it, `DAxxF1`) and `first_reply` (its first raw `22 F190` reply).")
+        appendLine(
+            "`modules.csv` has `module`, `header` (the request header that addresses it, `DAxxF1`) and `first_reply` " +
+                (if (moduleScan) "(its first raw `22 F190` or `1A 87` reply)." else "(its first raw `22 F190` reply)."),
+        )
         appendLine("A raw cell that starts with `=`, `+`, `-` or `@` is prefixed with `'` so spreadsheets do not read it as a formula.")
         appendLine()
         appendLine("## Negative response codes (NRC)")
