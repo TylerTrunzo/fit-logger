@@ -1,18 +1,22 @@
 package com.fitlogger.obd.scan
 
-/** The three steps of the Honda scan, in run order. */
-enum class ScanStep { DISCOVER, ENGINE, MODULES }
+/** The three steps of the Honda scan, in run order, plus [LISTEN], the only step of the [ScanKind.LISTEN] test. */
+enum class ScanStep { DISCOVER, ENGINE, MODULES, LISTEN }
 
 /**
  * What a scan run asks. [STANDARD] is the Honda scan (discovery, the engine sweep, the other modules);
  * [CLUSTER_FULL] asks only the instrument cluster (module [ScanPlan.CLUSTER]) for every Mode 22 identifier, to find
  * the odometer. [MODULES] is the shorter module scan: a wider discovery ([ScanPlanSource.moduleDiscovery]) and the
- * smart sweep of every module that answered, without the engine sweep. [dbName] is the `scan_run.kind` value.
+ * smart sweep of every module that answered, without the engine sweep. [LISTEN] only listens to the bus
+ * ([BusListen]). [dbName] is the `scan_run.kind` value.
  */
 enum class ScanKind(val dbName: String) {
     STANDARD("standard"),
     CLUSTER_FULL("cluster_full"),
     MODULES("modules"),
+
+    /** The listen-only test ([BusListen]): does the car broadcast its own frames on the OBD port? */
+    LISTEN("listen"),
     ;
 
     companion object {

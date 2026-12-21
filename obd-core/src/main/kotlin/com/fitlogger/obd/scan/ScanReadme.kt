@@ -29,6 +29,8 @@ data class ScanReadmeInput(
     val transcriptIncluded: Boolean,
     /** What the run asked: the standard Honda scan, the full cluster scan or the module scan. */
     val kind: ScanKind = ScanKind.STANDARD,
+    /** For a [ScanKind.LISTEN] run: what each listened protocol heard. */
+    val listen: List<ListenResult> = emptyList(),
 )
 
 /** The README of a Honda scan file, plus the VIN read out of the engine's stored `22F190` reply. */
@@ -70,7 +72,7 @@ object ScanReadme {
         return null
     }
 
-    fun markdown(i: ScanReadmeInput): String = buildString {
+    fun markdown(i: ScanReadmeInput): String = if (i.kind == ScanKind.LISTEN) BusListen.readme(i) else buildString {
         fun count(o: String) = i.outcomes[o] ?: 0L
         val cluster = i.kind == ScanKind.CLUSTER_FULL
         val moduleScan = i.kind == ScanKind.MODULES
@@ -225,7 +227,7 @@ object ScanReadme {
     private const val CLUSTER = ScanPlan.CLUSTER
     private const val CLUSTER_IDENTIFIERS = 0x10000
 
-    private fun statusText(s: String) = when (s) {
+    internal fun statusText(s: String) = when (s) {
         "done" -> "finished"
         "paused" -> "paused"
         "stopped" -> "stopped by the owner"
@@ -233,7 +235,7 @@ object ScanReadme {
         else -> s
     }
 
-    private fun pauseText(r: String) = when (r) {
+    internal fun pauseText(r: String) = when (r) {
         "moving" -> "the car moved"
         "engine_off" -> "the engine stopped"
         "no_answer" -> "the engine ECU did not answer the speed check"
