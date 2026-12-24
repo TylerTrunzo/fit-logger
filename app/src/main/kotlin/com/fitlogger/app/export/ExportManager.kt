@@ -146,6 +146,13 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
         return monthRanges(starts.min(), starts.max() + 1, zone).filter { (a, b) -> starts.any { it in a until b } }
     }
 
+    /**
+     * [fromMs, toMs) as the ranges of several smaller workbooks ([splitRanges]): each holds whole trips and about
+     * [maxRows] All Readings rows at most, so a file stays small enough to upload. Empty when the range has no trip.
+     */
+    fun smallFileRanges(fromMs: Long, toMs: Long, maxRows: Long = SMALL_FILE_ROWS): List<Pair<Long, Long>> =
+        splitRanges(store.trips(fromMs, toMs), fromMs, toMs, maxRows)
+
     suspend fun writeWorkbook(out: OutputStream, fromMs: Long, toMs: Long, onProgress: (ExportProgress) -> Unit = {}) {
         val ctx = currentCoroutineContext()
         val plan = plan(fromMs, toMs)
@@ -295,6 +302,40 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
 
     companion object {
         const val WORKBOOK_NAME = "fit-logger.xlsx"
+
+        /**
+         * All Readings rows per small workbook. The sheet is nearly the whole file; it took about 280 bytes per row
+         * (compressed) before the phone sensors were added, so this stays well under a 30 MB upload limit even if the
+         * new columns double that.
+         */
+        const val SMALL_FILE_ROWS = 40_000L
+
+        /**
+         * Cuts [fromMs, toMs) at trip starts so that the trips starting in each range have at most [maxRows]
+         * estimated All Readings rows (one per second of trip). A trip is never split: one longer than [maxRows] gets
+         * a range of its own. The ranges touch, the first starts at [fromMs] and the last ends at [toMs], so together
+         * they export exactly what the whole range would. Empty when [trips] is.
+         */
+        fun splitRanges(trips: List<TripInfo>, fromMs: Long, toMs: Long, maxRows: Long): List<Pair<Long, Long>> {
+            if (trips.isEmpty()) return emptyList()
+            val out = ArrayList<Pair<Long, Long>>()
+            var start = fromMs
+            var rows = 0L
+            var any = false
+            for (t in trips.sortedBy { it.startMs }) {
+                val r = maxOf(0L, (t.endMs - t.startMs) / 1000)
+                // Trips starting in the same millisecond cannot be told apart by a time range: keep them together.
+                if (any && rows + r > maxRows && t.startMs > start) {
+                    out += start to t.startMs
+                    start = t.startMs
+                    rows = 0L
+                }
+                rows += r
+                any = true
+            }
+            out += start to toMs
+            return out
+        }
         val TRIP_CSV_HEADER = listOf("time_utc", "time_local", "source", "key", "label", "value", "unit", "raw")
         private const val CHECK_EVERY = 4_096
         private const val ODO_WINDOW_MS = 15 * 60_000L

@@ -1,7 +1,19 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
+Last updated 2026-12-24: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5). Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
+
+## v0.5.5 (small export files)
+- **Why:** with the phone sensors (v0.5.3) and long drives, one Excel workbook passed the 30 MB upload limit of the chat
+  the owner uses to hand over exports, and the Export screen offered nothing smaller than a month.
+- **What:** Export screen checkbox "Small files for uploading", shown and on by default when the range has more than
+  `ExportManager.SMALL_FILE_ROWS` (40,000) estimated All Readings rows. The workbook is then written as several files
+  `fit-logger-<stamp>-partNofM.xlsx`, cut at trip starts (`ExportManager.splitRanges`; a trip is never split, the
+  ranges together export exactly what one workbook would). All Readings is nearly the whole file: about 280 bytes per
+  row compressed before the phone columns (49,301 rows = 13.7 MB). The size per row with phone columns is **not
+  measured yet**; check the first split export and lower the row limit if a part comes near 30 MB.
+- Only the Export screen and `ExportManager` changed; trip recording is the same as v0.5.3 / v0.5.4. Not yet checked on
+  the phone.
 
 ## v0.5.4 (full module scan) and the first v0.5.3 results from the car
 - **Listen test result (2026-12-21, v0.5.3, parked, engine running):** 0 frames in 15 s on 11-bit and 0 in 15 s on 29-bit
