@@ -45,8 +45,23 @@ one 5.7 s gap in total.
   limit near 98 °C, and the coolant rule should look at speed or use a higher limit.
 - **One late connect lost 19 km.** After an engine-off stop the app logged nothing for 58 minutes and connected again
   roughly 12 minutes after the car drove off (an estimate: 19 km at highway speed; trip 46 starts at 113 km/h and is
-  flagged "unlogged driving 19 km"). Cause not
-  investigated. Every other start was caught with no odometer gap.
+  flagged "unlogged driving 19 km"). Every other start was caught with no odometer gap.
+  **Investigated 2026-12-24, cause not proven.** What the export and the code show:
+  - The session ended silently within 20 minutes of the engine-off (no `idle_disconnect` event), as after most stops:
+    either the adapter went out of reach or `Decision.EndWatch` (IN_VEHICLE exit) ended the post-trip watch. Neither
+    writes an event.
+  - A session that recorded a trip starts the quiet hour (`AutoStartPolicy.QUIET_MS`), so `Trigger.Periodic` was
+    blocked until about 2 minutes after the late connect. Only IN_VEHICLE enter, the car's Bluetooth or a fresh
+    plug-in could start a search. No start was refused (no `note` event).
+  - The phone's charging follows the ignition (`phone_charging` is 0 in the last sample of every trip and 1 in the
+    first), so "Start when plugged in" normally fires at ignition-on. Stops of 2–6 minutes were covered by the watch
+    (crank seen); stops of 6, 16 and 19 minutes and two overnight stops were picked up within about a minute.
+  - Not known for the late one: whether the plug-in came late (phone carried away and plugged in after driving
+    off), whether the charging job ran late, or whether IN_VEHICLE enter was what finally fired. **The export cannot
+    tell, because nothing records which trigger started a search or why a session ended.** Proposed next step, not
+    built: write an event when a search starts (with its trigger), when it ends without the adapter, and when a
+    session ends (with the reason). Do not change the quiet hour or the watch length before that: both protect the
+    car battery, whose start readings are low.
 - **Fuel estimate:** 4.7–5.9 L/100 km on the highway trips (per wheel distance). Three fills show in the fuel level
   (to 93 %). The estimate says 24.4 L were used between the first and the second and 24.6 L between the second and
   the third; not checked against the pump, the owner has the litres.
