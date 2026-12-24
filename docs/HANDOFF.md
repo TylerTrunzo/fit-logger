@@ -1,6 +1,6 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-24: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5). Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
+Last updated 2026-12-24: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
 
 ## v0.5.5 (small export files)
@@ -11,10 +11,45 @@ GitHub billing is still unfixed; CI and releases run because the repository is p
   `fit-logger-<stamp>-partNofM.xlsx`, cut at trip starts (`ExportManager.splitRanges`; a trip is never split, the
   ranges together export exactly what one workbook would; a part looks for its trips' events up to the whole
   export's end, `tripEventsToMs`, so an event written long after its trip is not lost). All Readings is nearly the whole file: about 280 bytes per
-  row compressed before the phone columns (49,301 rows = 13.7 MB). The size per row with phone columns is **not
-  measured yet**; check the first split export and lower the row limit if a part comes near 30 MB.
-- Only the Export screen and `ExportManager` changed; trip recording is the same as v0.5.3 / v0.5.4. Not yet checked on
-  the phone.
+  row compressed before the phone columns (49,301 rows = 13.7 MB). 
+- **Checked on the phone 2026-12-24:** the owner's first v0.5.5 export came as 3 parts of 11.3, 16.3 and 11.1 MB
+  (34 trips). Measured size with the phone columns: **about 420 bytes per All Readings row**, so a 40,000-row part is
+  about 17 MB. Only a single trip longer than about 19 hours could pass 30 MB.
+- Only the Export screen and `ExportManager` changed; trip recording is the same as v0.5.3 / v0.5.4.
+
+## First drive data from v0.5.3 and later (trips 42–53, read 2026-12-24)
+Twelve trips, 1,419 km on the car odometer, mostly long highway drives. No codes, no link losses, 65–77 values/s on the long trips,
+one 5.7 s gap in total.
+- **Phone sensors work.** Acceleration, gyro and peak linear acceleration are in 100 % of the rows of every trip;
+  gravity magnitude is 9.8 m/s² as it should be. Phone battery, temperature, charging and thermal state come about
+  every 15 s (7 % of rows) and read sensibly (thermal state always 0). The phone sits differently on each trip, so the
+  x/y/z axes are the phone's, not the car's.
+- **Crank watch works when the app is already connected at the start** (6 of 12 starts; the others log
+  "not seen: engine already running" because the app connected after the engine started). Readings: before the start
+  10.9–12.6 V, shortest dip 5.6–6.0 V on five starts and 8.0 V on one, per-second average during the crank 8.5–10.7 V.
+  The 10.9 V was a cold start after about a day parked. **Not validated:** nobody has compared the adapter's fast
+  voltage reads with a battery tester, so the dips are not a diagnosis. The owner was told a battery test is worth
+  doing.
+- **Distance: the wheel-speed distance is right; do not recalibrate it to the odometer.** At steady highway speed
+  (GPS > 90 km/h, accuracy ≤ 8 m, 20,000 samples in six trips) GPS speed / wheel speed has a median of 0.996–1.000 in
+  every trip. On the four trips with full GPS coverage GPS distance and wheel distance agree to 0.1 % (222.2 vs
+  222.4 km). The car odometer counts **2.6 % less** than the wheels (1,419 vs 1,457 km), and standard OBD speed reads
+  4.0 % below wheel speed. This replaces the earlier finding (trips 27–34, short city trips) that the wheels read
+  2.4 % high: there GPS under-counted. GPS distance is short on trips where GPS dropped out (up to 16 %).
+- **Charging:** 14.0–14.5 V on the cold days; on the warmer second day the car spent most of the time at 12.5–13.0 V
+  (Honda's low charge mode) with dips of a few seconds to 11.3–11.9 V at low speed. No sample below 11 V while
+  running.
+- **The coolant warning fires in traffic jams.** Two after-trip warnings (96 and 92 °C against "normal 83 + 8"). Both
+  were long crawls at 5–15 km/h: coolant cycled 86–96 °C (radiator fan range), CVT fluid reached 98 °C, intake air
+  70 °C. At highway speed coolant stayed 83–85 °C and CVT fluid 79–87 °C. A CVT temperature warning must not use a
+  limit near 98 °C, and the coolant rule should look at speed or use a higher limit.
+- **One late connect lost 19 km.** After an engine-off stop the app logged nothing for 58 minutes and connected again
+  roughly 12 minutes after the car drove off (an estimate: 19 km at highway speed; trip 46 starts at 113 km/h and is
+  flagged "unlogged driving 19 km"). Cause not
+  investigated. Every other start was caught with no odometer gap.
+- **Fuel estimate:** 4.7–5.9 L/100 km on the highway trips (per wheel distance). Three fills show in the fuel level
+  (to 93 %). The estimate says 24.4 L were used between the first and the second and 24.6 L between the second and
+  the third; not checked against the pump, the owner has the litres.
 
 ## v0.5.4 (full module scan) and the first v0.5.3 results from the car
 - **Listen test result (2026-12-21, v0.5.3, parked, engine running):** 0 frames in 15 s on 11-bit and 0 in 15 s on 29-bit
@@ -58,8 +93,8 @@ GitHub billing is still unfixed; CI and releases run because the repository is p
   car broadcasts on the OBD port (see Next, owner priorities).
 - **Scan screen: "Module scan"** (`ScanKind.MODULES`): discovery with `22F190` plus `1A87` to every address, then the smart mode 22
   sweep of every module that answered except the engine. Zip `honda-module-scan-<date>.zip`. The STANDARD scan is unchanged.
-- Not yet checked on a phone: every sensor and the battery read on the owner's phone, whether the adapter is awake before the
-  crank, and both scans on the car.
+- Checked since: both scans ran on the car (2026-12-21), and the phone sensors and the crank watch are confirmed in
+  drive data (2026-12-24, see "First drive data from v0.5.3 and later").
 
 ## Dashboard (v0.5.1, reworked in v0.5.2)
 First tab: status bar, this trip's fuel estimate, RPM / distance / time, coolant / CVT. The owner dropped the tank (PID 2F sloshes: ±5 points between 15 s reads, up to 40+) and the battery voltage number (the battery alarm in the status bar stays). Code: `ui/DashboardScreen.kt` (screen) and `ui/DashboardLogic.kt` (status rules, texts, staleness). Live totals come from `TripSummarizer.Live` through `LiveTotalsKeeper`, so they use the same arithmetic as the trip card. Owner steps: `docs/superpowers/v0.5.1-owner-checklist.md`.
@@ -144,14 +179,16 @@ into one dataset. No AI inside the app. iPhone is out of scope.
    coolant/CVT every 1–2 s (never near the 10 s dash limit), no codes, no warnings; short ~12.2–12.5 V dips at low load
    (Honda charge control) stayed well under the 60 s battery rule. The owner says the Dashboard looks right. The app is
    **frozen**: no changes until the owner asks. Open findings for the next version, to settle with more data:
-   - Trip distance (wheel speeds) reads ~2.4 % high: 213 km vs 208 km on both the car odometer and GPS (trips 27–34).
-     The raw × 1.60 factor came from GPS speed ratios; recalibrate against the odometer over a long distance.
+   - Distance: **settled 2026-12-24, see "First drive data from v0.5.3 and later".** The wheel-speed distance matches
+     GPS on long highway trips; the odometer reads 2.6 % lower. Do not recalibrate. (The earlier note here said the
+     wheels read ~2.4 % high against odometer and GPS on trips 27–34.)
    - The per-trip fuel estimate reads low against the pump: one tank of cold short trips was ~6.9 L/100 km estimated vs
      8.5 at the pump. The owner records fill-ups in their own ownership workbook (not the app's Fill-ups screen), so
      pump figures come from the owner, not from the export. Calibrate the estimate (and the distance) from those fills.
    - **Update 2026-12-21 (evening):** ideas (2) listen test and (5) module scan below are done; results are in the
      "v0.5.4" section at the top. (2) is closed (the bus is silent on the OBD port). (5) continues with the Full
-     module scan of v0.5.4. Ideas (4) phone sensors and (6) crank voltage are built (v0.5.3) but no drive export seen yet.
+     module scan of v0.5.4. Ideas (4) phone sensors and (6) crank voltage are built (v0.5.3) and
+     confirmed in drive data on 2026-12-24 (see "First drive data from v0.5.3 and later").
    - **Owner's priorities for the next work (2026-12-21), nothing committed yet:**
      (a) accuracy: distance and fuel calibration above, then a CVT temperature warning with its limit set from trip data;
      (b) more Honda values, proven first: battery current, brake pressure, steering angle, yaw/lateral/longitudinal g;
