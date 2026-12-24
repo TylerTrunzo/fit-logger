@@ -136,6 +136,37 @@ internal fun foregroundMasksToTry(current: Int?, fineLocationGranted: Boolean, b
     else -> listOf(bt)
 }
 
+/**
+ * Detail of the `adapter_found` event: which attempt of the session's search connected, how long after the search was
+ * asked for, and what kind of search it was (the `auto_start` event just before it names the trigger).
+ */
+internal fun adapterFoundDetail(attempt: Int, elapsedMs: Long, windowMs: Long, manual: Boolean): String {
+    val search = when {
+        manual -> "manual start"
+        windowMs <= 0 -> "single attempt (timed check)"
+        else -> "search of ${windowMs / 1000} s"
+    }
+    return "attempt $attempt after ${elapsedMs / 1000} s; $search"
+}
+
+/**
+ * Detail of the `session_ended` event, written when a session that had a link to the adapter ends: why it ended and
+ * whether it recorded a trip. [endReason] is the session's own (pause, stop, error), [watchEnded] a stop that ended
+ * the post-trip watch, [recorderReason] how the last connection's recorder ended.
+ */
+internal fun sessionEndDetail(endReason: String?, watchEnded: Boolean, recorderReason: String?, hadTrip: Boolean): String {
+    val why = when {
+        watchEnded -> "watch ended (left the vehicle or car Bluetooth off)"
+        endReason != null -> endReason
+        recorderReason == "link_lost" -> "adapter lost"
+        recorderReason == "idle_disconnect" -> "engine off too long"
+        recorderReason == "no_ecu" -> "no answer from the car"
+        recorderReason != null -> recorderReason
+        else -> "ended"
+    }
+    return "$why; ${if (hadTrip) "trip recorded" else "no trip"}"
+}
+
 /** `ACTION_STOP` with `EXTRA_ONLY_IF_WAITING`: ends the post-trip watch only, never a recording or an open trip. */
 internal fun shouldStopForWatchEnd(recorder: RecorderStatus?, openTrip: Boolean): Boolean =
     recorder is RecorderStatus.Waiting && !openTrip

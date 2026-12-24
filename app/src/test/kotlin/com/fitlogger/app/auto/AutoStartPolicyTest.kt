@@ -2,6 +2,7 @@ package com.fitlogger.app.auto
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -343,5 +344,63 @@ class AutoStartPolicyTest {
         assertEquals(Decision.Ignore, policy.on(Trigger.RecorderIdle(connected = true, hadTrip = true)))
         assertEquals(now + minutes(60), policy.state.periodicNotBeforeMs)
         assertFalse(policy.state.probing)
+    }
+
+    /** Runs [t] through the policy and returns the line the Events sheet gets for it (null: nothing is written). */
+    private fun logged(t: Trigger): String? = policy.on(t).let { autoStartLogDetail(t, it, policy.state) }
+
+    @Test
+    fun startTriggersAreLoggedWithWhatTheyLedTo() {
+        assertEquals("in vehicle: search 900 s", logged(Trigger.InVehicleEnter))
+        assertEquals("car Bluetooth: search 900 s", logged(Trigger.CarBtConnected))
+        assertEquals("plugged in: search 180 s", logged(Trigger.ChargingStarted(onWifi = false)))
+    }
+
+    @Test
+    fun ignoredStartTriggersSayWhy() {
+        assertEquals("plugged in: ignored (on Wi-Fi)", logged(Trigger.ChargingStarted(onWifi = true)))
+        policy.on(Trigger.ChargingStarted(onWifi = false))
+        assertEquals("plugged in: ignored (this plug-in already counted)", logged(Trigger.ChargingStarted(onWifi = false)))
+        policy.on(Trigger.ScanStarted)
+        assertEquals("in vehicle: ignored (scan running)", logged(Trigger.InVehicleEnter))
+        policy.on(Trigger.ScanEnded())
+        policy.on(Trigger.Pause)
+        assertEquals("car Bluetooth: ignored (paused)", logged(Trigger.CarBtConnected))
+        // A pause wins over the other reasons, as it does in the policy.
+        assertEquals("plugged in: ignored (paused)", logged(Trigger.ChargingStarted(onWifi = true)))
+    }
+
+    @Test
+    fun leavingIsLoggedOnlyWhenItEndsSomething() {
+        assertNull(logged(Trigger.InVehicleExit))
+        policy.on(Trigger.InVehicleEnter)
+        assertEquals("left the vehicle: search stopped", logged(Trigger.InVehicleExit))
+        policy.on(Trigger.AdapterConnected)
+        // A start trigger while the adapter is connected starts nothing: the line says so.
+        assertEquals("in vehicle: already connected", logged(Trigger.InVehicleEnter))
+        assertEquals("left the vehicle: asked to end the watch", logged(Trigger.InVehicleExit))
+        assertEquals("car Bluetooth off: asked to end the watch", logged(Trigger.CarBtDisconnected))
+    }
+
+    @Test
+    fun timedChecksAndInternalTriggersAreNotLogged() {
+        // The timed check runs every 15 min: only a search that finds the adapter is written (adapter_found).
+        assertNull(logged(Trigger.Periodic))
+        assertNull(logged(Trigger.AdapterConnected))
+        assertNull(logged(Trigger.RecorderIdle(connected = true, hadTrip = true)))
+        assertNull(logged(Trigger.NotCharging))
+        assertNull(logged(Trigger.Boot))
+    }
+
+    @Test
+    fun aRepeatedIgnoredLineIsWrittenOncePerHour() {
+        val wifi = "plugged in: ignored (on Wi-Fi)"
+        assertTrue(shouldLogAutoStart(wifi, null, null, now))
+        // At home the charging job looks again every 15 min: the same refusal is not written each time.
+        assertFalse(shouldLogAutoStart(wifi, wifi, now - minutes(15), now))
+        assertTrue(shouldLogAutoStart(wifi, wifi, now - minutes(60), now))
+        assertTrue(shouldLogAutoStart(wifi, "plugged in: ignored (paused)", now - minutes(1), now))
+        // A search is always written: two plug-ins a few minutes apart are two starts.
+        assertTrue(shouldLogAutoStart("plugged in: search 180 s", "plugged in: search 180 s", now - minutes(5), now))
     }
 }

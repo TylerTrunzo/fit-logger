@@ -238,4 +238,29 @@ class TripServiceLogicTest {
         val st = ServiceState(recorder = RecorderStatus.Recording(now - 90_000, 12.34, emptyMap(), emptyList()))
         assertEquals(LiveControls(showStart = false, showPause = true, status = "Recording 1 min, 12.3 values/s"), liveControls(st, now))
     }
+
+    @Test
+    fun adapterFoundSaysWhichSearchFoundIt() {
+        assertEquals("attempt 1 after 2 s; search of 180 s", adapterFoundDetail(1, 2_400, 180_000, manual = false))
+        assertEquals("attempt 14 after 263 s; search of 900 s", adapterFoundDetail(14, 263_000, 900_000, manual = false))
+        assertEquals("attempt 1 after 1 s; single attempt (timed check)", adapterFoundDetail(1, 1_000, 0, manual = false))
+        assertEquals("attempt 2 after 21 s; manual start", adapterFoundDetail(2, 21_000, 600_000, manual = true))
+    }
+
+    @Test
+    fun sessionEndSaysWhyAndWhetherATripWasRecorded() {
+        assertEquals(
+            "watch ended (left the vehicle or car Bluetooth off); trip recorded",
+            sessionEndDetail("stopped", watchEnded = true, recorderReason = null, hadTrip = true),
+        )
+        assertEquals("stopped; no trip", sessionEndDetail("stopped", watchEnded = false, recorderReason = null, hadTrip = false))
+        assertEquals("paused; trip recorded", sessionEndDetail("paused", watchEnded = false, recorderReason = null, hadTrip = true))
+        assertEquals("adapter lost; trip recorded", sessionEndDetail(null, watchEnded = false, recorderReason = "link_lost", hadTrip = true))
+        assertEquals(
+            "engine off too long; trip recorded",
+            sessionEndDetail(null, watchEnded = false, recorderReason = "idle_disconnect", hadTrip = true),
+        )
+        assertEquals("no answer from the car; no trip", sessionEndDetail(null, watchEnded = false, recorderReason = "no_ecu", hadTrip = false))
+        assertEquals("ended; no trip", sessionEndDetail(null, watchEnded = false, recorderReason = null, hadTrip = false))
+    }
 }

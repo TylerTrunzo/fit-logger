@@ -22,7 +22,10 @@ const val PHONE_SOURCE = "PHONE"
  * `learning_marker` (the guided parked test: detail `<step>:start`, `<step>:end`, rev steps `<step>:end rpm=<average>`,
  * `<step>:skipped`, or `aborted:moving` when the car moved),
  * `crank_voltage` (after `trip_start` or `reconnect`: `rest 12.5 V, min 10.2 V` when the start was watched, or
- * `not seen: <why>`: engine already running, watch too short, no adapter voltage reading, watch ended after N s).
+ * `not seen: <why>`: engine already running, watch too short, no adapter voltage reading, watch ended after N s),
+ * and three written by the app around a trip, never on one: `auto_start` (a trigger that can start a search and what
+ * it led to, e.g. `plugged in: search 180 s`, `in vehicle: ignored (paused)`, `left the vehicle: asked to end the watch`),
+ * `adapter_found` (`attempt 2 after 21 s; search of 900 s`) and `session_ended` (`adapter lost; trip recorded`).
  */
 data class TripEvent(val tMs: Long, val type: String, val detail: String)
 

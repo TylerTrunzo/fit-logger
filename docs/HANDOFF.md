@@ -1,7 +1,25 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-24: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
+Last updated 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
+
+## v0.5.6 (why a start was caught late: diagnostic events)
+- **Why:** one start was caught about 12 minutes late (19 km unlogged, see "One late connect lost 19 km" below) and the
+  export could not say why. The owner does not remember whether the phone was plugged in late.
+- **What:** three new event types, written with no trip id, and nothing else. Recording and the start rules are
+  unchanged.
+  - `auto_start`: a trigger that can start a search arrived and what the policy decided: `plugged in: search 180 s`,
+    `in vehicle: search 900 s`, `car Bluetooth: ...`, `plugged in: ignored (on Wi-Fi)` (also `paused`, `scan running`,
+    `this plug-in already counted`), `in vehicle: already connected`, `left the vehicle: asked to end the watch` / `search stopped`. The 15 min timed
+    check is not written. The same "ignored" line is written at most once an hour (`shouldLogAutoStart`).
+  - `adapter_found`: once per session, `attempt 2 after 21 s; search of 900 s` (or `single attempt (timed check)`,
+    `manual start`).
+  - `session_ended`: for a session that had a link: `watch ended (left the vehicle or car Bluetooth off)`,
+    `adapter lost`, `engine off too long`, `paused`, `stopped`, each with `trip recorded` / `no trip`.
+- **How to read the next late start:** find the `session_ended` after the stop, then the first `auto_start` after it.
+  A `plugged in` line that comes late means the plug-in (or its job) was late; an `in vehicle` line first means the
+  plug-in never fired; `ignored (on Wi-Fi)` means the phone was on Wi-Fi in the car (a hotspot counts as Wi-Fi).
+- Not checked on the phone.
 
 ## v0.5.5 (small export files)
 - **Why:** with the phone sensors (v0.5.3) and long drives, one Excel workbook passed the 30 MB upload limit of the chat
@@ -45,11 +63,28 @@ one 5.7 s gap in total.
   limit near 98 °C, and the coolant rule should look at speed or use a higher limit.
 - **One late connect lost 19 km.** After an engine-off stop the app logged nothing for 58 minutes and connected again
   roughly 12 minutes after the car drove off (an estimate: 19 km at highway speed; trip 46 starts at 113 km/h and is
-  flagged "unlogged driving 19 km"). Cause not
-  investigated. Every other start was caught with no odometer gap.
-- **Fuel estimate:** 4.7–5.9 L/100 km on the highway trips (per wheel distance). Three fills show in the fuel level
-  (to 93 %). The estimate says 24.4 L were used between the first and the second and 24.6 L between the second and
-  the third; not checked against the pump, the owner has the litres.
+  flagged "unlogged driving 19 km"). Every other start was caught with no odometer gap.
+  **Investigated 2026-12-24, cause not proven.** What the export and the code show:
+  - The session ended silently within 20 minutes of the engine-off (no `idle_disconnect` event), as after most stops:
+    either the adapter went out of reach or `Decision.EndWatch` (IN_VEHICLE exit) ended the post-trip watch. Neither
+    writes an event.
+  - A session that recorded a trip starts the quiet hour (`AutoStartPolicy.QUIET_MS`), so `Trigger.Periodic` was
+    blocked until about 2 minutes after the late connect. Only IN_VEHICLE enter, the car's Bluetooth or a fresh
+    plug-in could start a search. No start was refused (no `note` event).
+  - The phone's charging follows the ignition (`phone_charging` is 0 in the last sample of every trip and 1 in the
+    first), so "Start when plugged in" normally fires at ignition-on. Stops of 2–6 minutes were covered by the watch
+    (crank seen); stops of 6, 16 and 19 minutes and two overnight stops were picked up within about a minute.
+  - Not known for the late one: whether the plug-in came late (phone carried away and plugged in after driving
+    off), whether the charging job ran late, or whether IN_VEHICLE enter was what finally fired. **The export cannot
+    tell, because nothing records which trigger started a search or why a session ended.** Proposed next step, not
+    built: write an event when a search starts (with its trigger), when it ends without the adapter, and when a
+    session ends (with the reason). Do not change the quiet hour or the watch length before that: both protect the
+    car battery, whose start readings are low.
+- **Fuel estimate reads about 9 % low on highway tanks.** Three full fills show in the fuel level (to 93 %); the
+  owner gave the pump figures for the last two. Tank 1: 27.44 L at the pump for 501 km on the odometer (trips 47–50),
+  estimate 24.35 L (11 % low). Tank 2: 26.27 L for 441 km (trips 51–52, with a one-hour jam), estimate 24.63 L (6 %
+  low). Together 53.71 L against 48.98 L. Real consumption: 5.7 L/100 km on the odometer, 5.56 on the wheel distance
+  (966 km). The earlier cold short-trip tank was about 19 % low, so one factor will not fit all driving.
 
 ## v0.5.4 (full module scan) and the first v0.5.3 results from the car
 - **Listen test result (2026-12-21, v0.5.3, parked, engine running):** 0 frames in 15 s on 11-bit and 0 in 15 s on 29-bit
