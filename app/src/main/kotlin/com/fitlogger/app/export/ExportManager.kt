@@ -94,7 +94,12 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
         val exportedAtUtc: String,
     )
 
-    private fun plan(fromMs: Long, toMs: Long): Plan {
+    /**
+     * What one export holds: the trips starting in [fromMs, toMs). [tripEventsToMs] is how far to look for events
+     * that carry one of those trips' ids; a part of a split export passes the whole export's end, so an event
+     * written long after its trip (a failed summary refresh, for example) stays with that trip's part.
+     */
+    private fun plan(fromMs: Long, toMs: Long, tripEventsToMs: Long = toMs): Plan {
         val infos = store.trips(fromMs, toMs).sortedWith(compareBy({ it.startMs }, { it.tripId }))
         val allOdo = store.odometer()
         val metas = infos.map { t ->
@@ -105,7 +110,8 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
         val lastEnd = metas.maxOfOrNull { it.endMs }
         // A trip starting in range may end after it: its events are kept, other trips' events are not.
         val eventsTo = if (lastEnd == null) toMs else maxOf(toMs, lastEnd + 1)
-        val events = store.events(fromMs, eventsTo).filter { (id, _) -> id == null || id in ids }
+        val events = store.events(fromMs, maxOf(eventsTo, tripEventsToMs))
+            .filter { (id, e) -> if (id == null) e.tMs < eventsTo else id in ids }
         val odoFrom = if (fromMs > Long.MIN_VALUE + ODO_WINDOW_MS) fromMs - ODO_WINDOW_MS else Long.MIN_VALUE
         val odometer = allOdo.filter { r -> r.tMs >= odoFrom && (r.tMs < toMs || (lastEnd != null && r.tMs <= lastEnd + ODO_WINDOW_MS)) }
         val rangeText = if (metas.isEmpty()) {
@@ -146,9 +152,23 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
         return monthRanges(starts.min(), starts.max() + 1, zone).filter { (a, b) -> starts.any { it in a until b } }
     }
 
-    suspend fun writeWorkbook(out: OutputStream, fromMs: Long, toMs: Long, onProgress: (ExportProgress) -> Unit = {}) {
+    /**
+     * [fromMs, toMs) as the ranges of several smaller workbooks ([splitRanges]): each holds whole trips and about
+     * [maxRows] All Readings rows at most, so a file stays small enough to upload. Empty when the range has no trip.
+     */
+    fun smallFileRanges(fromMs: Long, toMs: Long, maxRows: Long = SMALL_FILE_ROWS): List<Pair<Long, Long>> =
+        splitRanges(store.trips(fromMs, toMs), fromMs, toMs, maxRows)
+
+    /** Writes the workbook of [fromMs, toMs); for [tripEventsToMs] see [plan] (a part of a split export sets it). */
+    suspend fun writeWorkbook(
+        out: OutputStream,
+        fromMs: Long,
+        toMs: Long,
+        tripEventsToMs: Long = toMs,
+        onProgress: (ExportProgress) -> Unit = {},
+    ) {
         val ctx = currentCoroutineContext()
-        val plan = plan(fromMs, toMs)
+        val plan = plan(fromMs, toMs, tripEventsToMs)
         workbook(NonClosingStream(out), plan, ctx, onProgress)
         out.flush()
     }
@@ -295,6 +315,40 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
 
     companion object {
         const val WORKBOOK_NAME = "fit-logger.xlsx"
+
+        /**
+         * All Readings rows per small workbook. The sheet is nearly the whole file; it took about 280 bytes per row
+         * (compressed) before the phone sensors were added, so this stays well under a 30 MB upload limit even if the
+         * new columns double that.
+         */
+        const val SMALL_FILE_ROWS = 40_000L
+
+        /**
+         * Cuts [fromMs, toMs) at trip starts so that the trips starting in each range have at most [maxRows]
+         * estimated All Readings rows (one per second of trip). A trip is never split: one longer than [maxRows] gets
+         * a range of its own. The ranges touch, the first starts at [fromMs] and the last ends at [toMs], so together
+         * they export exactly what the whole range would. Empty when [trips] is.
+         */
+        fun splitRanges(trips: List<TripInfo>, fromMs: Long, toMs: Long, maxRows: Long): List<Pair<Long, Long>> {
+            if (trips.isEmpty()) return emptyList()
+            // Trips starting in the same millisecond cannot be told apart by a time range: they count as one.
+            val groups = trips.groupBy { it.startMs }.toSortedMap()
+                .map { (startMs, ts) -> startMs to ts.sumOf { maxOf(0L, (it.endMs - it.startMs) / 1000) } }
+            val out = ArrayList<Pair<Long, Long>>()
+            var start = fromMs
+            var rows = 0L
+            groups.forEachIndexed { i, (startMs, r) ->
+                // Never before the first group: that range would hold no trip.
+                if (i > 0 && rows + r > maxRows) {
+                    out += start to startMs
+                    start = startMs
+                    rows = 0L
+                }
+                rows += r
+            }
+            out += start to toMs
+            return out
+        }
         val TRIP_CSV_HEADER = listOf("time_utc", "time_local", "source", "key", "label", "value", "unit", "raw")
         private const val CHECK_EVERY = 4_096
         private const val ODO_WINDOW_MS = 15 * 60_000L

@@ -93,6 +93,7 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
     var range by remember { mutableStateOf(fixed[0]) }
     var estimate by remember { mutableStateOf<Long?>(null) }
     var perMonth by remember { mutableStateOf(true) }
+    var smallFiles by remember { mutableStateOf(true) }
     var includeDb by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     var progress by remember { mutableStateOf<String?>(null) }
@@ -121,6 +122,8 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
         estimate = runCatching { withContext(Dispatchers.IO) { manager.estimateRows(range.fromMs, range.toMs) } }.getOrNull()
     }
     val offerPerMonth = (estimate ?: 0L) > PER_MONTH_THRESHOLD
+    // One workbook of this many rows can pass an upload limit: offer several smaller ones instead.
+    val offerSmallFiles = (estimate ?: 0L) > ExportManager.SMALL_FILE_ROWS
 
     fun start(kind: Kind) {
         result = null
@@ -133,18 +136,30 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
                 val (uris, mime) = withContext(Dispatchers.IO) {
                     when {
                         kind == Kind.Zip -> listOf(saveZip(context, manager, range, includeDb, "fit-logger-$stamp.zip", onProgress)) to ExportFiles.MIME_ZIP
+                        // Decided from the trips themselves, not from the estimate on screen, which may not be there yet.
+                        kind == Kind.Workbook && smallFiles -> {
+                            val ranges = manager.smallFileRanges(range.fromMs, range.toMs)
+                            ranges.mapIndexed { i, (a, b) ->
+                                val name = if (ranges.size == 1) "fit-logger-$stamp.xlsx" else "fit-logger-$stamp-part${i + 1}of${ranges.size}.xlsx"
+                                ExportFiles.save(context, name, ExportFiles.MIME_XLSX) { out ->
+                                    manager.writeWorkbook(out, a, b, tripEventsToMs = range.toMs) { p ->
+                                        onProgress(if (ranges.size == 1) p else p.copy(stage = "File ${i + 1} of ${ranges.size}, ${p.stage}"))
+                                    }
+                                }
+                            } to ExportFiles.MIME_XLSX
+                        }
                         offerPerMonth && perMonth -> {
                             val ranges = manager.monthsWithTrips(range.fromMs, range.toMs, zone)
                             ranges.mapIndexed { i, (a, b) ->
                                 val ym = YearMonth.from(Instant.ofEpochMilli(a).atZone(zone))
                                 ExportFiles.save(context, "fit-logger-$ym.xlsx", ExportFiles.MIME_XLSX) { out ->
-                                    manager.writeWorkbook(out, a, b) { p -> onProgress(p.copy(stage = "Month ${i + 1} of ${ranges.size}, ${p.stage}")) }
+                                    manager.writeWorkbook(out, a, b, tripEventsToMs = range.toMs) { p -> onProgress(p.copy(stage = "Month ${i + 1} of ${ranges.size}, ${p.stage}")) }
                                 }
                             } to ExportFiles.MIME_XLSX
                         }
                         else -> listOf(
                             ExportFiles.save(context, "fit-logger-$stamp.xlsx", ExportFiles.MIME_XLSX) { out ->
-                                manager.writeWorkbook(out, range.fromMs, range.toMs, onProgress)
+                                manager.writeWorkbook(out, range.fromMs, range.toMs, onProgress = onProgress)
                             },
                         ) to ExportFiles.MIME_XLSX
                     }
@@ -181,7 +196,10 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
             }
         }
         estimate?.let { Text("About ${"%,d".format(it)} rows of per-second readings.", fontSize = 15.sp) }
-        if (offerPerMonth) {
+        if (offerSmallFiles) {
+            CheckRow("Small files for uploading: several smaller workbooks instead of one big one (Excel workbook only)", smallFiles, !running) { smallFiles = it }
+        }
+        if (offerPerMonth && !(offerSmallFiles && smallFiles)) {
             CheckRow("One workbook per month (Excel workbook only)", perMonth, !running) { perMonth = it }
         }
         CheckRow("Include database file (Full zip only)", includeDb, !running) { includeDb = it }

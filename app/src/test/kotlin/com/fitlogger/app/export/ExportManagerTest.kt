@@ -251,6 +251,59 @@ class ExportManagerTest {
         assertEquals(5L, manager.estimateRows(nov20 - 1_000, nov20 + 86_400_000))
     }
 
+    @Test fun splitRangesCutAtTripStartsUnderTheRowLimit() {
+        fun t(id: Long, startS: Long, seconds: Long) = TripInfo(id, startS * 1000, (startS + seconds) * 1000, 60, "engine_off")
+        val trips = listOf(t(1, 100, 30), t(2, 200, 30), t(3, 300, 50), t(4, 400, 500), t(5, 1000, 10))
+        // 30 + 30 fit in 100 rows, 50 more do not; the 500-row trip is over the limit and gets a file of its own.
+        assertEquals(
+            listOf(0L to 300_000L, 300_000L to 400_000L, 400_000L to 1_000_000L, 1_000_000L to Long.MAX_VALUE),
+            ExportManager.splitRanges(trips, 0, Long.MAX_VALUE, maxRows = 100),
+        )
+        // Everything fits: one range, the whole request.
+        assertEquals(listOf(5L to 9_999_999L), ExportManager.splitRanges(trips, 5, 9_999_999, maxRows = 10_000))
+        assertTrue(ExportManager.splitRanges(emptyList(), 0, Long.MAX_VALUE, maxRows = 100).isEmpty())
+        // Unsorted input and two trips starting in the same millisecond never give an empty or overlapping range.
+        val same = listOf(t(2, 100, 80), t(1, 100, 80), t(3, 50, 80))
+        assertEquals(listOf(0L to 100_000L, 100_000L to 500_000L), ExportManager.splitRanges(same, 0, 500_000, maxRows = 100))
+        // The first trips share a start: no cut before them (that range would hold no trip).
+        assertEquals(listOf(0L to 500_000L), ExportManager.splitRanges(listOf(t(1, 100, 80), t(2, 100, 80)), 0, 500_000, maxRows = 100))
+        // A short and a long trip sharing a start count together when the cut is decided.
+        assertEquals(
+            listOf(0L to 100_000L, 100_000L to 500_000L),
+            ExportManager.splitRanges(listOf(t(1, 50, 80), t(2, 100, 10), t(3, 100, 80)), 0, 500_000, maxRows = 100),
+        )
+    }
+
+    @Test fun partsKeepATripsLateEvents() = runBlocking {
+        val a = trip(nov3)
+        trip(nov20)
+        // Written long after the trip, with its id (a summary refresh that failed, for example).
+        store.insertEvent(a, TripEvent(nov20 + 3_600_000, "summary_refresh_failed", "x"))
+        val (from, to) = manager.smallFileRanges(0, Long.MAX_VALUE, maxRows = 5).first()
+        fun lateEvents(tripEventsToMs: Long): Int {
+            val bos = ByteArrayOutputStream()
+            runBlocking { manager.writeWorkbook(bos, from, to, tripEventsToMs) }
+            val events = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray())).getSheet("Events")
+            return (1..events.lastRowNum).count { r -> (0 until events.getRow(r).lastCellNum).any { events.getRow(r).getCell(it)?.toString() == "summary_refresh_failed" } }
+        }
+        assertEquals(0, lateEvents(to), "without the overall end the part cannot see it")
+        assertEquals(1, lateEvents(Long.MAX_VALUE))
+    }
+
+    @Test fun smallFileRangesCoverEveryTripOnce() = runBlocking {
+        val a = trip(nov3)
+        val b = trip(nov20)
+        val ranges = manager.smallFileRanges(0, Long.MAX_VALUE, maxRows = 5)
+        assertEquals(listOf(0L to nov20, nov20 to Long.MAX_VALUE), ranges)
+        val ids = ranges.map { (from, to) ->
+            val bos = ByteArrayOutputStream()
+            manager.writeWorkbook(bos, from, to)
+            val summary = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray())).getSheet("Trip Summary")
+            (1..summary.lastRowNum).map { summary.getRow(it).getCell(0).numericCellValue.toLong() }
+        }
+        assertEquals(listOf(listOf(a), listOf(b)), ids)
+    }
+
     @Test fun monthRangesSplitAtLocalMonth() {
         val zone = ZoneId.of("Europe/Belgrade")
         val from = Instant.parse("2026-10-15T00:00:00Z").toEpochMilli()
