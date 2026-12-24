@@ -9,7 +9,8 @@ GitHub billing is still unfixed; CI and releases run because the repository is p
 - **What:** Export screen checkbox "Small files for uploading", shown and on by default when the range has more than
   `ExportManager.SMALL_FILE_ROWS` (40,000) estimated All Readings rows. The workbook is then written as several files
   `fit-logger-<stamp>-partNofM.xlsx`, cut at trip starts (`ExportManager.splitRanges`; a trip is never split, the
-  ranges together export exactly what one workbook would). All Readings is nearly the whole file: about 280 bytes per
+  ranges together export exactly what one workbook would; a part looks for its trips' events up to the whole
+  export's end, `tripEventsToMs`, so an event written long after its trip is not lost). All Readings is nearly the whole file: about 280 bytes per
   row compressed before the phone columns (49,301 rows = 13.7 MB). The size per row with phone columns is **not
   measured yet**; check the first split export and lower the row limit if a part comes near 30 MB.
 - Only the Export screen and `ExportManager` changed; trip recording is the same as v0.5.3 / v0.5.4. Not yet checked on

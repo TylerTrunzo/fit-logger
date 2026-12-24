@@ -136,12 +136,15 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
                 val (uris, mime) = withContext(Dispatchers.IO) {
                     when {
                         kind == Kind.Zip -> listOf(saveZip(context, manager, range, includeDb, "fit-logger-$stamp.zip", onProgress)) to ExportFiles.MIME_ZIP
-                        offerSmallFiles && smallFiles -> {
+                        // Decided from the trips themselves, not from the estimate on screen, which may not be there yet.
+                        kind == Kind.Workbook && smallFiles -> {
                             val ranges = manager.smallFileRanges(range.fromMs, range.toMs)
                             ranges.mapIndexed { i, (a, b) ->
                                 val name = if (ranges.size == 1) "fit-logger-$stamp.xlsx" else "fit-logger-$stamp-part${i + 1}of${ranges.size}.xlsx"
                                 ExportFiles.save(context, name, ExportFiles.MIME_XLSX) { out ->
-                                    manager.writeWorkbook(out, a, b) { p -> onProgress(p.copy(stage = "File ${i + 1} of ${ranges.size}, ${p.stage}")) }
+                                    manager.writeWorkbook(out, a, b, tripEventsToMs = range.toMs) { p ->
+                                        onProgress(if (ranges.size == 1) p else p.copy(stage = "File ${i + 1} of ${ranges.size}, ${p.stage}"))
+                                    }
                                 }
                             } to ExportFiles.MIME_XLSX
                         }
@@ -150,13 +153,13 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
                             ranges.mapIndexed { i, (a, b) ->
                                 val ym = YearMonth.from(Instant.ofEpochMilli(a).atZone(zone))
                                 ExportFiles.save(context, "fit-logger-$ym.xlsx", ExportFiles.MIME_XLSX) { out ->
-                                    manager.writeWorkbook(out, a, b) { p -> onProgress(p.copy(stage = "Month ${i + 1} of ${ranges.size}, ${p.stage}")) }
+                                    manager.writeWorkbook(out, a, b, tripEventsToMs = range.toMs) { p -> onProgress(p.copy(stage = "Month ${i + 1} of ${ranges.size}, ${p.stage}")) }
                                 }
                             } to ExportFiles.MIME_XLSX
                         }
                         else -> listOf(
                             ExportFiles.save(context, "fit-logger-$stamp.xlsx", ExportFiles.MIME_XLSX) { out ->
-                                manager.writeWorkbook(out, range.fromMs, range.toMs, onProgress)
+                                manager.writeWorkbook(out, range.fromMs, range.toMs, onProgress = onProgress)
                             },
                         ) to ExportFiles.MIME_XLSX
                     }

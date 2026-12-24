@@ -265,6 +265,29 @@ class ExportManagerTest {
         // Unsorted input and two trips starting in the same millisecond never give an empty or overlapping range.
         val same = listOf(t(2, 100, 80), t(1, 100, 80), t(3, 50, 80))
         assertEquals(listOf(0L to 100_000L, 100_000L to 500_000L), ExportManager.splitRanges(same, 0, 500_000, maxRows = 100))
+        // The first trips share a start: no cut before them (that range would hold no trip).
+        assertEquals(listOf(0L to 500_000L), ExportManager.splitRanges(listOf(t(1, 100, 80), t(2, 100, 80)), 0, 500_000, maxRows = 100))
+        // A short and a long trip sharing a start count together when the cut is decided.
+        assertEquals(
+            listOf(0L to 100_000L, 100_000L to 500_000L),
+            ExportManager.splitRanges(listOf(t(1, 50, 80), t(2, 100, 10), t(3, 100, 80)), 0, 500_000, maxRows = 100),
+        )
+    }
+
+    @Test fun partsKeepATripsLateEvents() = runBlocking {
+        val a = trip(nov3)
+        trip(nov20)
+        // Written long after the trip, with its id (a summary refresh that failed, for example).
+        store.insertEvent(a, TripEvent(nov20 + 3_600_000, "summary_refresh_failed", "x"))
+        val (from, to) = manager.smallFileRanges(0, Long.MAX_VALUE, maxRows = 5).first()
+        fun lateEvents(tripEventsToMs: Long): Int {
+            val bos = ByteArrayOutputStream()
+            runBlocking { manager.writeWorkbook(bos, from, to, tripEventsToMs) }
+            val events = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray())).getSheet("Events")
+            return (1..events.lastRowNum).count { r -> (0 until events.getRow(r).lastCellNum).any { events.getRow(r).getCell(it)?.toString() == "summary_refresh_failed" } }
+        }
+        assertEquals(0, lateEvents(to), "without the overall end the part cannot see it")
+        assertEquals(1, lateEvents(Long.MAX_VALUE))
     }
 
     @Test fun smallFileRangesCoverEveryTripOnce() = runBlocking {
