@@ -37,6 +37,9 @@ object AutoStartState {
     const val PREF_LAST_BLOCK_MS = "last_block_ms"
     /** When the last `note` event about a refused start was written (epoch ms); see [shouldNoteBlock]. */
     const val PREF_LAST_BLOCK_NOTE_MS = "last_block_note_ms"
+    /** The last `auto_start` event written and when (epoch ms); see [shouldLogAutoStart]. */
+    const val PREF_LAST_AUTO_LOG = "last_auto_log"
+    const val PREF_LAST_AUTO_LOG_MS = "last_auto_log_ms"
     /** Address of the car's own Bluetooth (audio) device; empty or missing = the Bluetooth trigger is off. */
     const val PREF_CAR_BT_ADDRESS = "car_bt_address"
 
@@ -56,8 +59,16 @@ object AutoStartState {
         executeDecision(context.applicationContext, apply(context, Trigger.RecorderIdle(connected, hadTrip, linkLost)))
 
     /** Feeds [t] to the policy with the persisted state and saves the state it leaves. */
-    fun apply(context: Context, t: Trigger): Decision = synchronized(lock) {
+    fun apply(context: Context, t: Trigger): Decision {
         val ctx = context.applicationContext
+        var log: TripEvent? = null
+        val decision = synchronized(lock) { applyLocked(ctx, t) { log = it } }
+        // Outside the lock: a slow database must not hold up the other triggers or TripService.
+        log?.let { writeEvent(ctx, it) }
+        return decision
+    }
+
+    private fun applyLocked(ctx: Context, t: Trigger, onLog: (TripEvent) -> Unit): Decision {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val before = load(prefs)
         val policy = AutoStartPolicy(System::currentTimeMillis, before)
@@ -68,7 +79,18 @@ object AutoStartState {
         if (!scanTrigger && before.scanning && !ScanService.isRunning()) policy.on(Trigger.ScanEnded())
         val decision = policy.on(t)
         save(ctx, prefs, before, policy.state, t)
-        decision
+        // Which trigger arrived and what it led to: without it an export cannot say why a start was caught late.
+        autoStartLogDetail(t, decision, policy.state)?.let { autoStartEvent(prefs, it) }?.let(onLog)
+        return decision
+    }
+
+    /** The `auto_start` event to write, or null when it repeats the last "ignored" line within the hour ([shouldLogAutoStart]). */
+    private fun autoStartEvent(prefs: SharedPreferences, detail: String): TripEvent? {
+        val now = System.currentTimeMillis()
+        val prevMs = if (prefs.contains(PREF_LAST_AUTO_LOG_MS)) prefs.getLong(PREF_LAST_AUTO_LOG_MS, 0) else null
+        if (!shouldLogAutoStart(detail, prefs.getString(PREF_LAST_AUTO_LOG, null), prevMs, now)) return null
+        prefs.edit().putString(PREF_LAST_AUTO_LOG, detail).putLong(PREF_LAST_AUTO_LOG_MS, now).apply()
+        return TripEvent(now, "auto_start", detail)
     }
 
     private fun load(prefs: SharedPreferences): AutoState {

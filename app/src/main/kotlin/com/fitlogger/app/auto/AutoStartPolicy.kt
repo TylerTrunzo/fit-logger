@@ -192,6 +192,51 @@ class AutoStartPolicy(private val clock: () -> Long, initial: AutoState = AutoSt
     }
 }
 
+/**
+ * The detail of the `auto_start` event for trigger [t] and the decision [d] it led to, or null when nothing is written.
+ * [after] is the policy state the trigger left. Written for the triggers that can start a search (in a vehicle, the
+ * car's Bluetooth, a plug-in), also when they were ignored and why, and for leaving when it ended something. The
+ * timed check is not written (it runs every 15 min; a search that finds the adapter writes `adapter_found`).
+ */
+internal fun autoStartLogDetail(t: Trigger, d: Decision, after: AutoState): String? {
+    val name = when (t) {
+        Trigger.InVehicleEnter -> "in vehicle"
+        Trigger.CarBtConnected -> "car Bluetooth"
+        is Trigger.ChargingStarted -> "plugged in"
+        Trigger.InVehicleExit -> "left the vehicle"
+        Trigger.CarBtDisconnected -> "car Bluetooth off"
+        else -> return null
+    }
+    val outcome = when (d) {
+        // TripService leaves a connected session alone, so the search the policy asks for does not happen.
+        is Decision.Probe -> if (after.connected) "already connected" else "search ${d.windowMs / 1000} s"
+        Decision.SingleAttempt -> "one attempt"
+        Decision.StopProbe -> "search stopped"
+        Decision.EndWatch -> "asked to end the watch"
+        Decision.Ignore -> {
+            // Leaving with nothing to end is not news (ending a pause writes `resumed`).
+            if (t == Trigger.InVehicleExit || t == Trigger.CarBtDisconnected) return null
+            val why = when {
+                after.paused -> "paused"
+                after.scanning -> "scan running"
+                t is Trigger.ChargingStarted && after.chargingHandled -> "this plug-in already counted"
+                t is Trigger.ChargingStarted && t.onWifi -> "on Wi-Fi"
+                else -> "no reason recorded"
+            }
+            "ignored ($why)"
+        }
+    }
+    return "$name: $outcome"
+}
+
+/**
+ * Whether the `auto_start` line [detail] is written: always, except an "ignored" line equal to the last one written
+ * ([prevDetail] at [prevMs]) less than an hour ago. A standing refusal (charging on Wi-Fi at home is looked at every
+ * 15 min) must not add an event each time.
+ */
+internal fun shouldLogAutoStart(detail: String, prevDetail: String?, prevMs: Long?, nowMs: Long): Boolean =
+    !(": ignored" in detail && detail == prevDetail && prevMs != null && nowMs - prevMs in 0 until BLOCK_NOTE_EVERY_MS)
+
 /** One IN_VEHICLE activity transition: when it happened (elapsed-realtime ns) and whether it was an enter. */
 internal data class VehicleTransition(val elapsedNanos: Long, val enter: Boolean)
 

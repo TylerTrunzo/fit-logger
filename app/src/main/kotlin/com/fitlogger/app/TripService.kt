@@ -81,8 +81,21 @@ class TripService : Service() {
     private enum class Phase { PROBING, CONNECTED, RECONNECTING }
 
     /** One start-to-stop run. Fields written on the main thread are read by the job: hence volatile. */
-    private class Session(val run: Long, val window: ProbeWindow) {
+    private class Session(
+        val run: Long,
+        val window: ProbeWindow,
+        /** For the `adapter_found` event: when the search was asked for (elapsed realtime) and what kind it was. */
+        val startedAtMs: Long,
+        windowMs: Long,
+        manual: Boolean,
+    ) {
+        /** The longest window asked for so far, and whether any start was manual: a later start may extend the search. */
+        @Volatile var windowMs = windowMs
+        @Volatile var manual = manual
         lateinit var job: Job
+        /** For the `session_ended` event: the stop that ended the post-trip watch, and how the last recorder ended. */
+        @Volatile var watchEnded = false
+        @Volatile var recorderReason: String? = null
         @Volatile var phase = Phase.PROBING
         /** Set by PAUSE / STOP (or an error) before cancelling; the reason any open trip is ended with. */
         @Volatile var endReason: String? = null
@@ -202,6 +215,8 @@ class TripService : Service() {
         if (current != null && !current.cancelling && !current.done) {
             when (current.phase) {
                 Phase.PROBING -> if (current.window.extend(now, windowMs, intervalMs, restartFastPhase = manual)) {
+                    current.windowMs = maxOf(current.windowMs, windowMs)
+                    if (manual) current.manual = true
                     if (manual) current.kick.trySend(Unit)
                     return
                 }
@@ -211,7 +226,7 @@ class TripService : Service() {
             // The probe window closed just now: this start gets a session of its own.
         }
         val run = currentRun.incrementAndGet()
-        val s = Session(run, ProbeWindow(now, windowMs, intervalMs))
+        val s = Session(run, ProbeWindow(now, windowMs, intervalMs), now, windowMs, manual)
         session = s
         // The follow-up search right after a lost link says so (until it connects); any other start clears it.
         val lostAt = adapterLostAtMs
@@ -280,6 +295,7 @@ class TripService : Service() {
         if (onlyIfProbing && s.phase != Phase.PROBING) return
         // The recorder (on IO) may be opening a trip right now: the gate lets only one of the two happen.
         if (onlyIfWaiting && !(shouldStopForWatchEnd(_status.value.recorder, s.tripOpen) && s.watchEnd.tryEndWatch())) return
+        if (onlyIfWaiting && s.endReason == null) s.watchEnded = true
         if (s.endReason == null) s.endReason = STOPPED
         s.cancelling = true
         s.job.cancel()
@@ -362,6 +378,10 @@ class TripService : Service() {
                 setError("adapter not found", s.run)
                 return
             }
+            runCatching {
+                val detail = adapterFoundDetail(_status.value.attempt, SystemClock.elapsedRealtime() - s.startedAtMs, s.windowMs, s.manual)
+                sink.event(TripEvent(wall.now(), ADAPTER_FOUND, detail))
+            }
             while (true) {
                 transport = t
                 s.phase = Phase.CONNECTED
@@ -374,6 +394,7 @@ class TripService : Service() {
                 t.close()
                 transport = null
                 carriedStats = ended?.stats.orEmpty()
+                s.recorderReason = ended?.reason
                 if ((ended?.tripsThisConnection ?: 0) > 0) s.hadTrip = true
                 if (ended?.reason != LINK_LOST || sink.openTripStartMs() == null) break
                 val lossMs = wall.now()
@@ -405,6 +426,10 @@ class TripService : Service() {
                     if (reason == PAUSED) recSink.logPaused(wall.now())
                     // E.g. cancelled while waiting for the engine after a reconnect: the recorder left the trip open.
                     if (sink.openTripStartMs() != null) sink.tripEnded(wall.now(), reason, carriedStats)
+                }
+                // After any open trip is closed, so the event belongs to no trip. Only for sessions that had a link.
+                if (s.connected) runCatching {
+                    sink.event(TripEvent(wall.now(), SESSION_ENDED, sessionEndDetail(s.endReason, s.watchEnded, s.recorderReason, s.hadTrip)))
                 }
                 runCatching { sink.close() }
                 if (holdsWakeLock) releaseWakeLock() // not while a previous session it waited for still runs
@@ -842,6 +867,8 @@ class TripService : Service() {
         private const val PAUSED = "paused"
         private const val STOPPED = "stopped"
         private const val LINK_LOST = "link_lost"
+        private const val ADAPTER_FOUND = "adapter_found"
+        private const val SESSION_ENDED = "session_ended"
         private const val LEARNING_MARKER = "learning_marker"
         private const val PHONE_SENSOR_ERROR = "phone_sensor_error"
         private const val MANUAL_WINDOW_MS = 10 * 60_000L
