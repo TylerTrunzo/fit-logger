@@ -200,7 +200,7 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit, onOpenLearningTest: () -> Uni
             Text("All values", style = MaterialTheme.typography.titleMedium)
             latest.entries.sortedBy { it.key }.forEach { (key, v) ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(PidCatalog.channel(key)?.label ?: key, Modifier.weight(1f), fontSize = 16.sp)
+                    Text(liveValueLabel(key), Modifier.weight(1f), fontSize = 16.sp)
                     Text(
                         Units.display(key, v.first, imperial) + "  (${((now - v.second) / 1000).coerceAtLeast(0)} s)",
                         fontSize = 16.sp,

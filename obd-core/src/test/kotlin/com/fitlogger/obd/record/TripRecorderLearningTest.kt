@@ -6,6 +6,7 @@ import com.fitlogger.obd.FakeAdapter
 import com.fitlogger.obd.RecordingSink
 import com.fitlogger.obd.honda.BlockClass
 import com.fitlogger.obd.honda.BlockId
+import com.fitlogger.obd.honda.ClusterSchedule
 import com.fitlogger.obd.honda.HondaBlocks
 import com.fitlogger.obd.honda.HondaDecoder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,7 +30,7 @@ private const val ODOMETER_DATA = "00000000000001E240"
  * A 29-bit Honda with an engine ECU (requests `DA0EF1`, answers `18DAF10E`), a VSA module (`DA28F1` / `18DAF128`)
  * and the instrument cluster (`DA60F1` / `18DAF160`). Mode 01 is answered by the engine only (never while another
  * header is selected). Mode 22: the engine answers any identifier outside 40xx, the VSA answers 40xx and F1xx, the
- * cluster answers 7022 ([ODOMETER_DATA]); anything else is refused with `7F2231`. Block 2611 is the constant
+ * cluster answers 7022 ([ODOMETER_DATA]) and its other catalog blocks; anything else is refused with `7F2231`. Block 2611 is the constant
  * [LONG_BLOCK] (multi-frame), 4000 a constant short one; every other block changes with time.
  * Every command takes 50 ms; a [slow] block 120 ms; a [silent] block gets NO DATA after the adapter's reply timeout
  * (`ATST` × 4 ms, default `32` = 200 ms).
@@ -97,7 +98,7 @@ private class LearningCar(
         val vsaDid = did in 0x4000..0x40FF
         val answers = when (module) {
             "28" -> vsaDid || did in 0xF100..0xF1FF
-            "60" -> did == 0x7022
+            "60" -> HondaBlocks.cluster.any { it.did == did }
             else -> !vsaDid
         }
         if (!answers) return "7F2231"
@@ -410,7 +411,7 @@ class TripRecorderLearningTest {
         // Nothing is ever sent to the wrong module: the header is re-sent after each failure.
         val trip = car.afterTripStart()
         fun headerFor(cmd: String) = when {
-            cmd == "227022" -> "DA60F1"
+            cmd.startsWith("2270") -> "DA60F1"
             cmd.startsWith("2240") -> "DA28F1"
             else -> "DA0EF1"
         }
@@ -508,6 +509,26 @@ class TripRecorderLearningTest {
         // The live screen sees the decoded odometer.
         val live = statuses.filterIsInstance<RecorderStatus.Recording>().last().latest
         assertEquals(123456.0, live["odometer_car"]?.first)
+    }
+
+    @Test fun learningTripReadsEveryClusterBlockSpacedOut() = runTest {
+        val sink = FakeRecordSink()
+        val car = car()
+        record(car, sink, stop = { sink.starts.isNotEmpty() && testScheduler.currentTime >= sink.starts.single() + 100_000 })
+        val start = sink.starts.single()
+        val reads = car.mode22().filter { it.third.startsWith("2270") }
+        // Each of the 14 once, in catalog order (the odometer first), before the fuel block comes round again.
+        assertEquals(HondaBlocks.cluster.map { "22%04X".format(it.did) }, reads.take(14).map { it.third }, "$reads")
+        assertTrue(reads.all { it.second == "DA60F1" }, "$reads")
+        // Never two cluster reads within the gap, so the once-a-second blocks keep their turn.
+        assertTrue(reads.zipWithNext { a, b -> b.first - a.first }.all { it >= ClusterSchedule.MIN_GAP_MS }, "${reads.map { it.first - start }}")
+        val fuel = sink.samples.filter { it.key == "did_7029" }
+        assertTrue(fuel.size >= 4 && fuel.all { it.source == "18DAF160" && it.raw != null && it.value == null }, "$fuel")
+        // The second fuel read waits for the first round through all blocks (14 x 2 s); after that about every 15 s.
+        val gaps = fuel.zipWithNext { a, b -> b.tMs - a.tMs }
+        assertTrue(gaps.first() <= 32_000 && gaps.drop(1).all { it in 15_000..24_000 }, "${fuel.map { it.tMs - start }}")
+        val wheels = sink.samples.filter { it.key == "did_4004" && it.tMs >= start }.map { it.tMs }
+        assertTrue(wheels.zipWithNext { a, b -> b - a }.all { it in 1_000..1_500 }, "did_4004 at ${wheels.map { it - start }}")
     }
 
     @Test fun odometerReadWithLearningOff() = runTest {

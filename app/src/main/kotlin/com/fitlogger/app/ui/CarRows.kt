@@ -1,5 +1,6 @@
 package com.fitlogger.app.ui
 
+import com.fitlogger.obd.honda.HondaDecoder
 import com.fitlogger.obd.pids.PidCatalog
 import java.util.Locale
 
@@ -8,6 +9,15 @@ const val CAR_BLOCK_STALE_MS = 10_000L
 
 /** The car odometer is read only every 60 s (300 s after misses), so it may be up to 6 minutes old. */
 const val CAR_ODOMETER_STALE_MS = 360_000L
+
+/**
+ * Name of a reading in the Live screen's "All values" list: its catalog label (else the key), with " (unconfirmed)"
+ * after a decoded reading whose formula is not yet proven on this car, so it is never shown as plain fact.
+ */
+fun liveValueLabel(key: String): String {
+    val label = PidCatalog.channel(key)?.label ?: key
+    return if (HondaDecoder.channel(key)?.confirmed == false) "$label (unconfirmed)" else label
+}
 
 private val SELECTOR_LETTERS = mapOf(0 to "P", 1 to "R", 2 to "N", 3 to "D", 4 to "L")
 

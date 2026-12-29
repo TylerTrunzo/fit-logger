@@ -1,7 +1,34 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
+Last updated 2026-12-29: **v0.5.7** (13 more cluster blocks recorded, new decoded channels, see "v0.5.7" below; `VERSION` 0.5.7). Before it, 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
+
+## v0.5.7 (the cluster's other blocks, and decodes from the public database)
+- **Why:** the owner wants everything the public OBDb Honda Fit data lists to be recorded (see the next section).
+- **Cluster reads:** `HondaBlocks.CLUSTER_DATA`, the 13 identifiers besides the odometer that answered positively in
+  the full cluster scan of 2026-11-25: 7029, 7028, 702A, 7010, 7012, 7020, 7021, 702B, 7068, 70A8, 70C0, 70C1, 70C2.
+  `ClusterSchedule` (replaces `OdometerTimer`) picks one block per round: odometer every 60 s, 7029 every 15 s, 7028
+  and 702A every 60 s, the rest every 120 s; never-read blocks first, in catalog order; at least 2 s between two
+  cluster reads (`MIN_GAP_MS`), so the first pass takes about 28 s and the once-a-second blocks keep their turn; three
+  misses in a row put a block on a 5 min wait. With learning off only the odometer is read, as before.
+- **New decoded channels** (derived from the raw blocks at export time, never stored, so a corrected formula also
+  corrects old trips). Confirmed on this car: `odometer_engine` (2660 b43-45), `ac_clutch` (2610 b32 bit 1).
+  Marked unconfirmed in the README sheet: `ac_pressure` (2613 b15-16, kPa), `air_fuel_ratio` (2611 b8-9 × 29.4 / 65535),
+  `brake_pressure` (4005 (b7-8 − 25) × 100, kPa), `fuel_tank` (7029 b12-13 / 100, L), `range_car` (702A b12-13, km),
+  `outside_temp_cluster` (7028, 12 bits signed, unit "deg": °C or °F as the dashboard shows). The Live screen's
+  "All values" list shows them with " (unconfirmed)" after the name (`liveValueLabel`); the dashboard, the Car group,
+  warnings and trip summaries do not use them; they appear as All Readings columns.
+- **To do with the first v0.5.7 export:** check `fuel_tank` against the fuel level PID and a fill, `range_car`
+  against the dashboard, `outside_temp_cluster` against intake air at a cold start and the weather (that also settles
+  °C or °F); then set `confirmed` or fix the formula. Check `values_per_s` did not drop by more than a few percent.
+- **Not added:** database identifiers this car refused in a scan (engine 2666, E82A; steering 3004, 3008; SRS 0006;
+  cluster 7060, 7061, 70A0, 70A1, 70A4, 70A9, 70C3; cluster 7090 is security locked; module 26 does not exist here).
+  Never scanned on this car, so unknown: VSA E600, E602 and SRS 8000, 8001, 8003, 8005, 8010. The Full module scan
+  (v0.5.4) covers them; add what answers. The database has only raw bytes for these, no meaning.
+- **Second site the owner found** (csselectronics.com vehicle DBC lookup): the same OBDb data converted to DBC files
+  for that company's loggers; nothing new for the Fit. Its other-Honda files gave the 702A range formula.
+- The owner does not want an in-app command terminal (asked 2026-12-29); scans stay the way to test new identifiers.
+- Not checked on the phone.
 
 ## Public Honda Fit database (OBDb / Pelican), compared 2026-12-29
 The owner found https://pelican.clutch.engineering/cars/honda/fit. Its data is the public repository `OBDb/Honda-Fit`
@@ -28,8 +55,7 @@ first byte after `62 DD DD`, like our byte numbering. Checked against the raw bl
 Not checked (the app does not read them; they need one read from the car): cluster `7029` b12-13 / 100 = fuel level
 in litres, cluster `7028` (12 bits from b16 low nibble) = outside air temperature (°F up to 2019 per OBDb), cluster
 `7060` maintenance items (OBDb marks it debug; our full cluster scan did not get a positive answer for it).
-If any of this is added to the app: the decodes from blocks we already record need no new request to the car; the
-cluster reads need the guard to allow those identifiers. Credit OBDb (CC BY-SA) where its formulas are used.
+v0.5.7 added most of this (see above). Credit OBDb (CC BY-SA) where its formulas are used.
 
 ## v0.5.6 (why a start was caught late: diagnostic events)
 - **Why:** one start was caught about 12 minutes late (19 km unlogged, see "One late connect lost 19 km" below) and the

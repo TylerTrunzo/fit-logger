@@ -5,12 +5,12 @@ import com.fitlogger.obd.headerName
 import com.fitlogger.obd.honda.BlockId
 import com.fitlogger.obd.honda.BlockScheduler
 import com.fitlogger.obd.honda.HondaBlocks
-import com.fitlogger.obd.honda.OdometerTimer
+import com.fitlogger.obd.honda.ClusterSchedule
 import com.fitlogger.obd.honda.PriorityBlocks
 import com.fitlogger.obd.honda.learningBudgetMs
 
 // Honda learning in the trip recorder: raw Mode 22 block reads in the time the standard polling leaves, and the
-// cluster's odometer.
+// cluster's blocks (the odometer on every Honda trip, the others with learning on).
 
 /** `poll_stat` pid of a Honda block: `0x220000 or did`. */
 internal const val BLOCK_STAT_BASE = 0x220000
@@ -87,13 +87,14 @@ internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, priority: Pr
 }
 
 /**
- * The odometer turn, after the learning turn of a round that started at [roundStart]: reads [HondaBlocks.ODOMETER]
- * when [timer] says so and it fits the floor like a block (else it stays due for the next round), stores the answer
- * as a raw `did_7022` sample, counts it in `poll_stat`, and addresses the engine again.
+ * The cluster turn, after the learning turn of a round that started at [roundStart]: reads the one cluster block
+ * [schedule] says is due (the odometer, or with learning on also the fuel, temperature, range and raw blocks) if it
+ * fits the floor like any block (else it stays due for the next round), stores the answer as a raw `did_70xx` sample,
+ * counts it in `poll_stat`, and addresses the engine again.
  */
-internal suspend fun Recorder.odometerTurn(timer: OdometerTimer, roundStart: Long) {
-    if (!timer.due(clock())) return
-    readFitting(HondaBlocks.ODOMETER, clock() - roundStart) { t, data -> timer.onRead(t, data != null) }
+internal suspend fun Recorder.clusterTurn(schedule: ClusterSchedule, roundStart: Long) {
+    val id = schedule.next(clock()) ?: return
+    readFitting(id, clock() - roundStart) { t, data -> schedule.onRead(id, t, data != null) }
     select(HondaBlocks.ENGINE_RESPONSE)
 }
 

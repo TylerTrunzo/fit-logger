@@ -2,6 +2,8 @@ package com.fitlogger.app.ui
 
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 
 class LiveCarGroupTest {
     private val now = 1_000_000L
@@ -46,5 +48,19 @@ class LiveCarGroupTest {
     fun ratioTwoDecimals() {
         assertEquals("2.35", rows(mapOf("cvt_ratio" to (2.3456 to now)))["CVT ratio"])
         assertEquals("120 rpm", rows(mapOf("tc_slip_rpm" to (120.0 to now)))["Torque converter slip"])
+    }
+
+    @Test
+    fun allValuesMarksReadingsNotYetProvenOnThisCar() {
+        assertEquals("Fuel in the tank (unconfirmed)", liveValueLabel("fuel_tank"))
+        assertEquals("Range (dashboard) (unconfirmed)", liveValueLabel("range_car"))
+        for (key in listOf("ac_pressure", "air_fuel_ratio", "brake_pressure", "outside_temp_cluster")) {
+            assertTrue(liveValueLabel(key).endsWith(" (unconfirmed)"), key)
+        }
+        // Proven decodes, standard readings and unknown keys keep their plain name.
+        assertEquals("CVT fluid temperature", liveValueLabel("cvt_fluid_temp"))
+        assertEquals("A/C compressor on", liveValueLabel("ac_clutch"))
+        assertFalse(liveValueLabel("rpm").contains("unconfirmed"))
+        assertEquals("did_7010", liveValueLabel("did_7010"))
     }
 }
