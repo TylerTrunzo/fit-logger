@@ -2,6 +2,7 @@ package com.fitlogger.obd.honda
 
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 
@@ -283,26 +284,85 @@ class BlockSchedulerTest {
         assertEquals(listOf(id), p.due(9_000)) // one miss after a success: next second, not 5 s
     }
 
+    private val odo = HondaBlocks.ODOMETER
+    private fun cluster(did: Int) = BlockId(HondaBlocks.CLUSTER, did)
+
     @Test
-    fun dueAtOnceThenEveryMinute() {
-        val o = OdometerTimer()
-        assertTrue(o.due(0))
-        o.onRead(0, ok = true)
-        assertFalse(o.due(59_999))
-        assertTrue(o.due(OdometerTimer.ODOMETER_EVERY_MS))
-        o.onRead(60_000, ok = false) // one miss: still every minute
-        assertFalse(o.due(119_999))
-        assertTrue(o.due(120_000))
+    fun odometerAloneIsDueAtOnceThenEveryMinute() {
+        val c = ClusterSchedule.odometerOnly()
+        assertEquals(odo, c.next(0))
+        c.onRead(odo, 0, ok = true)
+        assertNull(c.next(59_999))
+        assertEquals(odo, c.next(ClusterSchedule.ODOMETER_EVERY_MS))
+        c.onRead(odo, 60_000, ok = false) // one miss: still every minute
+        assertNull(c.next(119_999))
+        assertEquals(odo, c.next(120_000))
     }
 
     @Test
     fun threeMissesBackOffFiveMinutes() {
-        val o = OdometerTimer()
-        o.onRead(0, ok = false); o.onRead(60_000, ok = false); o.onRead(120_000, ok = false)
-        assertFalse(o.due(180_000))
-        assertFalse(o.due(120_000 + 299_999))
-        assertTrue(o.due(120_000 + OdometerTimer.ODOMETER_BACKOFF_MS))
-        o.onRead(420_000, ok = true)
-        assertTrue(o.due(480_000)) // a success resets: every minute again
+        val c = ClusterSchedule.odometerOnly()
+        c.onRead(odo, 0, ok = false); c.onRead(odo, 60_000, ok = false); c.onRead(odo, 120_000, ok = false)
+        assertNull(c.next(180_000))
+        assertNull(c.next(120_000 + 299_999))
+        assertEquals(odo, c.next(120_000 + ClusterSchedule.BACKOFF_MS))
+        c.onRead(odo, 420_000, ok = true)
+        assertEquals(odo, c.next(480_000)) // a success resets: every minute again
+    }
+
+    @Test
+    fun everyClusterBlockIsReadOnceInCatalogOrderOdometerFirst() {
+        val c = ClusterSchedule.all()
+        val order = ArrayList<BlockId>()
+        var t = 0L
+        // Blocks never read yet come before one that is due again (the fuel block after 15 s).
+        while (order.size < HondaBlocks.cluster.size) {
+            val id = c.next(t) ?: break
+            order += id
+            c.onRead(id, t, ok = true)
+            assertNull(c.next(t + ClusterSchedule.MIN_GAP_MS - 1), "never two cluster reads within the gap")
+            t += ClusterSchedule.MIN_GAP_MS
+        }
+        assertEquals(HondaBlocks.cluster, order)
+        assertEquals(odo, order.first())
+        assertEquals(14, order.size)
+        assertEquals(listOf(0x7029, 0x7028, 0x702A), order.subList(1, 4).map { it.did }, "the decoded readings come next")
+    }
+
+    @Test
+    fun fuelIsReadMoreOftenThanTheRest() {
+        val c = ClusterSchedule.all()
+        HondaBlocks.cluster.forEach { c.onRead(it, 0, ok = true) }
+        assertNull(c.next(ClusterSchedule.FUEL_EVERY_MS - 1))
+        assertEquals(cluster(0x7029), c.next(ClusterSchedule.FUEL_EVERY_MS))
+        c.onRead(cluster(0x7029), 15_000, ok = true)
+        // At one minute the odometer, the fuel and the two gauges are due: the one waiting longest past its time first.
+        assertEquals(cluster(0x7029), c.next(60_000))
+        c.onRead(cluster(0x7029), 60_000, ok = true)
+        assertNull(c.next(61_999))
+        assertEquals(odo, c.next(62_000))
+        c.onRead(odo, 62_000, ok = true)
+        assertEquals(cluster(0x7028), c.next(64_000))
+        // The undecoded blocks wait two minutes.
+        val raw = cluster(0x7010)
+        HondaBlocks.cluster.filter { it != raw }.forEach { c.onRead(it, 117_000, ok = true) }
+        assertNull(c.next(ClusterSchedule.RAW_EVERY_MS - 1))
+        assertEquals(raw, c.next(ClusterSchedule.RAW_EVERY_MS))
+    }
+
+    @Test
+    fun aRefusedBlockBacksOffWithoutHoldingUpTheOthers() {
+        val c = ClusterSchedule.all()
+        HondaBlocks.cluster.forEach { c.onRead(it, 0, ok = true) }
+        val fuel = cluster(0x7029)
+        c.onRead(fuel, 15_000, ok = false); c.onRead(fuel, 30_000, ok = false); c.onRead(fuel, 45_000, ok = false)
+        // Not again for five minutes; the odometer is still read on time.
+        assertEquals(odo, c.next(60_000))
+        c.onRead(odo, 60_000, ok = true)
+        val backOffEnds = 45_000 + ClusterSchedule.BACKOFF_MS
+        assertTrue(generateSequence(62_000L) { it + 1_000 }.takeWhile { it < backOffEnds - 2_000 }
+            .none { t -> c.next(t).also { id -> if (id != null) c.onRead(id, t, ok = true) } == fuel })
+        HondaBlocks.cluster.filter { it != fuel }.forEach { c.onRead(it, backOffEnds - 2_000, ok = true) }
+        assertEquals(fuel, c.next(backOffEnds))
     }
 }

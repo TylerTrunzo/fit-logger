@@ -4,8 +4,13 @@ import com.fitlogger.obd.record.Sample
 
 /**
  * A reading derived from a raw Honda block. [how] names the block, bytes and formula (for the README);
- * [confirmed] is false for values the findings do not prove (none at present; the CVT fluid temperature was accepted
- * by the owner in v0.5.2 and the README states how it was checked).
+ * [confirmed] is false for values the findings do not prove on this car (formulas taken from the public OBDb Honda Fit
+ * data and not yet checked here); the README says so for each. The CVT fluid temperature was accepted by the owner
+ * in v0.5.2 and the README states how it was checked. Decoded readings are never stored, only derived from the raw
+ * blocks, so a formula corrected later also corrects old trips.
+ *
+ * Formulas whose [how] names OBDb come from the public Honda Fit signal set of the OBDb project
+ * (https://github.com/OBDb/Honda-Fit, licence CC BY-SA 4.0).
  */
 data class DecodedChannel(val key: String, val unit: String, val label: String, val how: String, val confirmed: Boolean)
 
@@ -35,6 +40,18 @@ object HondaDecoder {
         ch("wheel_speed_avg", "km/h", "Wheel speed average", "mean of the four wheel speeds"),
         ch("selector", "code", "Selector (0 P, 1 R, 2 N, 3 D, 4 L)", "4004 b46, only 0 to 4"),
         ch("odometer_car", "km", "Car odometer", "cluster 7022 b6-8 (24-bit)"),
+        ch("odometer_engine", "km", "Odometer (engine computer)", "2660 b43-45 (24-bit); equals the cluster odometer"),
+        ch("ac_clutch", "bool", "A/C compressor on", "2610 b32 bit 1"),
+        ch("ac_pressure", "kPa", "A/C pressure", "2613 b15-16; from the public OBDb Honda Fit data", confirmed = false),
+        ch("air_fuel_ratio", "ratio", "Air/fuel ratio", "2611 b8-9 x 29.4 / 65535, FFFF = none; from OBDb", confirmed = false),
+        ch("brake_pressure", "kPa", "Brake pressure", "4005 (b7-8 - 25) x 100; offset seen here, the unit is from OBDb", confirmed = false),
+        ch("fuel_tank", "L", "Fuel in the tank", "cluster 7029 b12-13 / 100; from OBDb, not yet checked on this car", confirmed = false),
+        ch("range_car", "km", "Range (dashboard)", "cluster 702A b12-13; from OBDb (other Honda models), not yet checked", confirmed = false),
+        ch(
+            "outside_temp_cluster", "deg", "Outside air temperature (dashboard units)",
+            "cluster 7028, 12 bits signed (b16 low half, b17); deg C or deg F as the dashboard shows; from OBDb, not yet checked",
+            confirmed = false,
+        ),
     )
 
     private val byKey = channels.associateBy { it.key }
@@ -45,6 +62,12 @@ object HondaDecoder {
     private fun ByteArray.u16(i: Int): Int? {
         val a = u8(i) ?: return null
         val b = u8(i + 1) ?: return null
+        return a * 256 + b
+    }
+
+    private fun ByteArray.u24(i: Int): Int? {
+        val a = u16(i) ?: return null
+        val b = u8(i + 2) ?: return null
         return a * 256 + b
     }
 
@@ -65,6 +88,14 @@ object HondaDecoder {
                 if (drive != null && driven != null && driven >= 300) add("cvt_ratio", drive.toDouble() / driven)
                 if (engine != null && drive != null && driven != null && driven > 0) add("tc_slip_rpm", engine - drive)
             }
+            HondaBlocks.ENGINE to 0x2610 -> add("ac_clutch", data.u8(32)?.let { (it shr 1) and 1 })
+            HondaBlocks.ENGINE to 0x2611 -> add("air_fuel_ratio", data.u16(8)?.takeIf { it != 0xFFFF }?.let { it * 29.4 / 65535 })
+            HondaBlocks.ENGINE to 0x2613 -> add("ac_pressure", data.u16(15))
+            HondaBlocks.ENGINE to 0x2660 -> add("odometer_engine", data.u24(43))
+            HondaBlocks.VSA to 0x4005 -> add("brake_pressure", data.u16(7)?.let { (it - 25) * 100 })
+            HondaBlocks.CLUSTER to 0x7029 -> add("fuel_tank", data.u16(12)?.takeIf { it != 0xFFFF }?.let { it / 100.0 })
+            HondaBlocks.CLUSTER to 0x702A -> add("range_car", data.u16(12)?.takeIf { it != 0xFFFF })
+            HondaBlocks.CLUSTER to 0x7028 -> add("outside_temp_cluster", data.u16(16)?.let { ((it and 0xFFF) xor 0x800) - 0x800 })
             HondaBlocks.ENGINE to 0x2322 -> {
                 add("cvt_input_shaft_rpm", data.u16(13))
                 add("tc_speed_ratio_pct", data.u8(26))
@@ -75,12 +106,7 @@ object HondaDecoder {
                 if (wheels.all { it != null }) add("wheel_speed_avg", wheels.sumOf { it!! } * 160 / 400.0)
                 add("selector", data.u8(46)?.takeIf { it in 0..4 })
             }
-            HondaBlocks.CLUSTER to 0x7022 -> {
-                val a = data.u8(6)
-                val b = data.u8(7)
-                val c = data.u8(8)
-                if (a != null && b != null && c != null) add("odometer_car", (a shl 16) or (b shl 8) or c)
-            }
+            HondaBlocks.CLUSTER to 0x7022 -> add("odometer_car", data.u24(6))
         }
         return out
     }

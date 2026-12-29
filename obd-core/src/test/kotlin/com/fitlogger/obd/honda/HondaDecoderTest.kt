@@ -111,4 +111,43 @@ class HondaDecoderTest {
         assertEquals("rpm", PidCatalog.channel("rpm")?.unit)
         assertEquals(null, PidCatalog.channel("nope"))
     }
+
+    @Test
+    fun fuelRangeAndOutsideTemperatureFromTheCluster() {
+        assertEquals(mapOf("fuel_tank" to 29.0), decode("60", 0x7029, bytes(54, *u16(12, 2900))))
+        assertEquals(mapOf("range_car" to 500.0), decode("60", 0x702A, bytes(54, *u16(12, 500))))
+        // 12 bits: the low half of byte 16 and byte 17, signed.
+        assertEquals(mapOf("outside_temp_cluster" to 45.0), decode("60", 0x7028, bytes(54, 16 to 0xA0, 17 to 0x2D)))
+        assertEquals(mapOf("outside_temp_cluster" to -10.0), decode("60", 0x7028, bytes(54, 16 to 0x0F, 17 to 0xF6)))
+        // FFFF is "no value", not 655 L or 65,535 km.
+        assertTrue(decode("60", 0x7029, bytes(54, *u16(12, 0xFFFF))).isEmpty())
+        assertTrue(decode("60", 0x702A, bytes(54, *u16(12, 0xFFFF))).isEmpty())
+        // Too short for the field: nothing, and nothing throws.
+        assertTrue(decode("60", 0x7029, bytes(13)).isEmpty())
+        assertTrue(decode("60", 0x7028, bytes(17)).isEmpty())
+    }
+
+    @Test
+    fun engineOdometerAndAirConditioning() {
+        assertEquals(138983.0, decode("0E", 0x2660, bytes(54, 43 to 0x02, 44 to 0x1E, 45 to 0xE7))["odometer_engine"])
+        assertEquals(1.0, decode("0E", 0x2610, bytes(54, 32 to 0x02))["ac_clutch"])
+        assertEquals(0.0, decode("0E", 0x2610, bytes(54, 32 to 0xFD))["ac_clutch"])
+        assertEquals(1037.0, decode("0E", 0x2613, bytes(54, *u16(15, 1037)))["ac_pressure"])
+    }
+
+    @Test
+    fun brakePressureAndAirFuelRatio() {
+        assertEquals(0.0, decode("28", 0x4005, bytes(56, *u16(7, 25)))["brake_pressure"])
+        assertEquals(4100.0, decode("28", 0x4005, bytes(56, *u16(7, 66)))["brake_pressure"])
+        assertEquals(14.7, decode("0E", 0x2611, bytes(54, *u16(8, 32768)))["air_fuel_ratio"]!!, 0.001)
+        // FFFF is the engine computer's "no value".
+        assertTrue("air_fuel_ratio" !in decode("0E", 0x2611, bytes(54, *u16(8, 0xFFFF))))
+    }
+
+    @Test
+    fun onlyProvenDecodesAreMarkedConfirmed() {
+        val unconfirmed = HondaDecoder.channels.filter { !it.confirmed }.map { it.key }.toSet()
+        assertEquals(setOf("fuel_tank", "range_car", "outside_temp_cluster", "ac_pressure", "brake_pressure", "air_fuel_ratio"), unconfirmed)
+        assertTrue(HondaDecoder.channel("odometer_engine")!!.confirmed && HondaDecoder.channel("ac_clutch")!!.confirmed)
+    }
 }

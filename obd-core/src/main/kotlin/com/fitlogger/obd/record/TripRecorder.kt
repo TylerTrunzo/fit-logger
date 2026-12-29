@@ -14,7 +14,7 @@ import com.fitlogger.obd.honda.BlockId
 import com.fitlogger.obd.honda.BlockScheduler
 import com.fitlogger.obd.honda.HondaBlocks
 import com.fitlogger.obd.honda.HondaDecoder
-import com.fitlogger.obd.honda.OdometerTimer
+import com.fitlogger.obd.honda.ClusterSchedule
 import com.fitlogger.obd.honda.PriorityBlocks
 import com.fitlogger.obd.parseCanLines
 import com.fitlogger.obd.pids.PidCatalog
@@ -167,7 +167,7 @@ internal class Recorder(
     /** The current trip's priority blocks; set together with [learner]. */
     private var priorityReads: PriorityBlocks? = null
     /** The current trip's odometer schedule; null when discovery did not find the Honda engine ECU. */
-    private var odometer: OdometerTimer? = null
+    private var odometer: ClusterSchedule? = null
     private var valuesSinceEmit = 0
     private var lastAnswerAt = 0L
     private var rpmOffSince: Long? = null
@@ -459,7 +459,12 @@ internal class Recorder(
         writeCrank()
         learner = if (learn) BlockScheduler(blocks, blockStore?.load().orEmpty(), priority) else null
         priorityReads = if (learn) PriorityBlocks(priority) else null
-        odometer = if (odometerApplies(report)) OdometerTimer() else null
+        // The odometer on every Honda trip; with learning on the cluster's other blocks too.
+        odometer = when {
+            !odometerApplies(report) -> null
+            learn -> ClusterSchedule.all()
+            else -> ClusterSchedule.odometerOnly()
+        }
         val reason = try {
             if (learn || odometer != null) session.command(BLOCK_REPLY_TIMEOUT)
             val dtcs = if (open == null) onceReads(report) else emptyList()
@@ -537,7 +542,7 @@ internal class Recorder(
                 val l = learner
                 val p = priorityReads
                 if (l != null && p != null) learnRound(l, p, now - roundStart)
-                odometer?.let { odometerTurn(it, roundStart) }
+                odometer?.let { clusterTurn(it, roundStart) }
                 flushIfDue()
             }
         }

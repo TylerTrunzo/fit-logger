@@ -32,6 +32,18 @@ object HondaBlocks {
     /** The instrument cluster's odometer block (module 60). Read on its own schedule, so not part of [data]. */
     val ODOMETER: BlockId = BlockId(CLUSTER, 0x7022)
 
+    /**
+     * The instrument cluster's other data blocks: every identifier besides the odometer that answered positively in
+     * the owner's full cluster scan (2026-11-25), left out the identification ones. The first three carry the fuel in
+     * the tank, the outside air temperature and the range (per the public OBDb Honda Fit data; not yet checked on this
+     * car); the rest are recorded raw, their meaning is unknown. Read on the cluster's own schedule with [ODOMETER].
+     */
+    val CLUSTER_DATA: List<BlockId> =
+        "7029 7028 702A 7010 7012 7020 7021 702B 7068 70A8 70C0 70C1 70C2".dids(CLUSTER)
+
+    /** Every cluster block a trip may read: the odometer first, then [CLUSTER_DATA]. */
+    val cluster: List<BlockId> = listOf(ODOMETER) + CLUSTER_DATA
+
     /** Blocks that never changed a byte in trips 10-18 (see the decode findings): candidates for the slow rate. */
     val neverChanged: Set<BlockId> = (
         "2300 2311 2330 2331 2332 2333 2341 2342 23E1 23E2 23E3 23E4 2600 2601 2615 2620 2621 2622 2623 2625 2630 " +

@@ -166,28 +166,69 @@ class PriorityBlocks(private val ids: List<BlockId>) {
 }
 
 /**
- * When to read the cluster's odometer ([HondaBlocks.ODOMETER]): due at once, then every [ODOMETER_EVERY_MS]; after
- * [MISSES_TO_BACKOFF] refused or silent reads in a row every [ODOMETER_BACKOFF_MS]; a successful read clears that.
+ * When to read the instrument cluster's blocks, each on its own period ([everyMs], in first-read order). [next] gives
+ * the one block to read now: a never-read block first, in order; else the block furthest past its time. After
+ * [MISSES_TO_BACKOFF] refused or silent reads in a row a block waits [BACKOFF_MS]; a successful read clears that.
+ * One block per turn and at least [MIN_GAP_MS] between two cluster reads: a read costs two header switches, and at a
+ * trip's start every block is due at once, so without the gap the first rounds would all carry one and the
+ * once-a-second blocks (CVT, wheel speeds) would fall behind. In steady state about one read in 5 s is due.
  */
-class OdometerTimer {
+class ClusterSchedule(private val everyMs: Map<BlockId, Long>) {
     companion object {
         const val ODOMETER_EVERY_MS = 60_000L
-        const val ODOMETER_BACKOFF_MS = 300_000L
+        /** The fuel in the tank: often enough to see a fill and to compare with the fuel estimate. */
+        const val FUEL_EVERY_MS = 15_000L
+        /** Outside air temperature and range. */
+        const val GAUGE_EVERY_MS = 60_000L
+        /** Blocks whose meaning is unknown: recorded so they can be decoded later. */
+        const val RAW_EVERY_MS = 120_000L
+        const val BACKOFF_MS = 300_000L
         const val MISSES_TO_BACKOFF = 3
+        const val MIN_GAP_MS = 2_000L
+        private val GAUGES = setOf(0x7028, 0x702A)
+
+        /** Only the odometer: trips with learning off. */
+        fun odometerOnly() = ClusterSchedule(mapOf(HondaBlocks.ODOMETER to ODOMETER_EVERY_MS))
+
+        /** The odometer and every block of [HondaBlocks.CLUSTER_DATA]. */
+        fun all() = ClusterSchedule(
+            HondaBlocks.cluster.associateWith { id ->
+                when {
+                    id == HondaBlocks.ODOMETER -> ODOMETER_EVERY_MS
+                    id.did == 0x7029 -> FUEL_EVERY_MS
+                    id.did in GAUGES -> GAUGE_EVERY_MS
+                    else -> RAW_EVERY_MS
+                }
+            },
+        )
     }
 
-    private var lastReadMs: Long? = null
-    private var misses = 0
+    private val lastReadMs = HashMap<BlockId, Long>()
+    private val misses = HashMap<BlockId, Int>()
+    private var lastAnyMs: Long? = null
 
-    fun due(nowMs: Long): Boolean {
-        val last = lastReadMs ?: return true
-        return nowMs - last >= if (misses >= MISSES_TO_BACKOFF) ODOMETER_BACKOFF_MS else ODOMETER_EVERY_MS
+    /** The block to read now, or null when none is due or the last cluster read is under [MIN_GAP_MS] ago. */
+    fun next(nowMs: Long): BlockId? {
+        if (lastAnyMs.let { it != null && nowMs - it < MIN_GAP_MS }) return null
+        var best: BlockId? = null
+        var bestLate = -1L
+        for ((id, every) in everyMs) {
+            val last = lastReadMs[id] ?: return id
+            val wait = if ((misses[id] ?: 0) >= MISSES_TO_BACKOFF) maxOf(every, BACKOFF_MS) else every
+            val late = nowMs - last - wait
+            if (late > bestLate) {
+                best = id
+                bestLate = late
+            }
+        }
+        return best
     }
 
     /** Records a read attempt; [ok] is false when the cluster refused or did not answer. */
-    fun onRead(nowMs: Long, ok: Boolean) {
-        lastReadMs = nowMs
-        misses = if (ok) 0 else misses + 1
+    fun onRead(id: BlockId, nowMs: Long, ok: Boolean) {
+        lastReadMs[id] = nowMs
+        lastAnyMs = nowMs
+        misses[id] = if (ok) 0 else (misses[id] ?: 0) + 1
     }
 }
 
