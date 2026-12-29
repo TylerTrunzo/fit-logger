@@ -3,6 +3,34 @@
 Last updated 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
 
+## Public Honda Fit database (OBDb / Pelican), compared 2026-12-29
+The owner found https://pelican.clutch.engineering/cars/honda/fit. Its data is the public repository `OBDb/Honda-Fit`
+(file `signalsets/v3/default.json`, licence CC BY-SA 4.0, crowd-sourced from other drivers; its README asks anyone
+building with the data to get in touch at obdb@clutch.engineering). Its 2019 test cases cover the same modules and
+identifiers our scans found (0E, 28, 53, 60), which independently supports our catalog. Its bit index counts from the
+first byte after `62 DD DD`, like our byte numbering. Checked against the raw blocks of trips 10–18:
+
+| Reading (OBDb) | Block, bytes | Result on this car |
+|---|---|---|
+| Odometer in the engine computer, km | 2660 b43-45 | CONFIRMED: 138,890 → 138,990 across trips, 138,983 when the cluster read 138,983 |
+| Run time, s | 2660 b46-47 | CONFIRMED (we had it; r 1.000) |
+| Cluster odometer | 7022 b6-8 | same bytes as ours (OBDb labels it miles; this car reads km) |
+| Brake switch | 4004 b15 bit0 | same as ours |
+| Brake pressure, `raw − 25` bar | 4005 b7-8 | same offset as ours (25 released); 0 at rest, 10–50 in normal stops, max 102. The unit (bar) is OBDb's claim, not measured here |
+| A/C clutch | 2610 b32 bit1 | CONFIRMED: on only in the `ac_on` and `loads_all_on` steps of the parked test |
+| A/C pressure, kPa | 2613 b15-16 | LIKELY: 590–790 off, up to 1,037 with the compressor on |
+| Air/fuel ratio, `x × 29.4 / 65535` | 2611 b8-9 | LIKELY: median 14.66, r 0.58 against the lambda PID |
+| Misfire counters per cylinder | 2663 b34-41 (cyl 1–4) | PLAUSIBLE: 0 in almost every read, 1–2 a few times (most often cylinder 4). No fault codes. Meaning not provable without a real misfire |
+| Misfire counters, second set | 266C b6-9 | UNCLEAR: small values 0–7 that are often non-zero; do not present as misfires |
+| Knock control, VTC duty | 2662 b10, b28 | PLAUSIBLE ranges (0.11–0.31; 0–100 %), no reference |
+| Generator %, active cylinders, commanded ratio, gear | 2610 b23, 2615 b50, 2661 b8-9, 2612 b46 | always 0 here: not valid for this car |
+
+Not checked (the app does not read them; they need one read from the car): cluster `7029` b12-13 / 100 = fuel level
+in litres, cluster `7028` (12 bits from b16 low nibble) = outside air temperature (°F up to 2019 per OBDb), cluster
+`7060` maintenance items (OBDb marks it debug; our full cluster scan did not get a positive answer for it).
+If any of this is added to the app: the decodes from blocks we already record need no new request to the car; the
+cluster reads need the guard to allow those identifiers. Credit OBDb (CC BY-SA) where its formulas are used.
+
 ## v0.5.6 (why a start was caught late: diagnostic events)
 - **Why:** one start was caught about 12 minutes late (19 km unlogged, see "One late connect lost 19 km" below) and the
   export could not say why. The owner does not remember whether the phone was plugged in late.
