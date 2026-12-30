@@ -21,6 +21,7 @@ data class DecodedChannel(val key: String, val unit: String, val label: String, 
 object HondaDecoder {
     /** The source name decoded samples carry. */
     const val SOURCE = "decoded"
+    private const val KM_PER_MILE = 1.609344
 
     private fun ch(key: String, unit: String, label: String, how: String, confirmed: Boolean = true) =
         DecodedChannel(key, unit, label, how, confirmed)
@@ -45,12 +46,18 @@ object HondaDecoder {
         ch("ac_pressure", "kPa", "A/C pressure", "2613 b15-16; from the public OBDb Honda Fit data", confirmed = false),
         ch("air_fuel_ratio", "ratio", "Air/fuel ratio", "2611 b8-9 x 29.4 / 65535, FFFF = none; from OBDb", confirmed = false),
         ch("brake_pressure", "kPa", "Brake pressure", "4005 (b7-8 - 25) x 100; offset seen here, the unit is from OBDb", confirmed = false),
-        ch("fuel_tank", "L", "Fuel in the tank", "cluster 7029 b12-13 / 100; from OBDb, not yet checked on this car", confirmed = false),
-        ch("range_car", "km", "Range (dashboard)", "cluster 702A b12-13; from OBDb (other Honda models), not yet checked", confirmed = false),
         ch(
-            "outside_temp_cluster", "deg", "Outside air temperature (dashboard units)",
-            "cluster 7028, 12 bits signed (b16 low half, b17); deg C or deg F as the dashboard shows; from OBDb, not yet checked",
+            "fuel_tank", "L", "Fuel in the tank",
+            "cluster 7029 b12-13 / 100 (OBDb); on 2026-12-30 it equalled the fuel level PID x 40 L; 37.2 L is the most seen",
+        ),
+        ch(
+            "range_car", "km", "Range (dashboard)",
+            "cluster 702A b12-13, taken as miles and converted (as km the 2026-12-30 values mean 11.6 L/100 km); not yet compared with the dashboard",
             confirmed = false,
+        ),
+        ch(
+            "outside_temp_cluster", "°C", "Outside air temperature",
+            "cluster 7028, 12 bits signed (b16 low half, b17), deg F converted (OBDb); on 2026-12-30 it tracked intake air (r 0.91, 1.5 deg C lower)",
         ),
     )
 
@@ -94,8 +101,8 @@ object HondaDecoder {
             HondaBlocks.ENGINE to 0x2660 -> add("odometer_engine", data.u24(43))
             HondaBlocks.VSA to 0x4005 -> add("brake_pressure", data.u16(7)?.let { (it - 25) * 100 })
             HondaBlocks.CLUSTER to 0x7029 -> add("fuel_tank", data.u16(12)?.takeIf { it != 0xFFFF }?.let { it / 100.0 })
-            HondaBlocks.CLUSTER to 0x702A -> add("range_car", data.u16(12)?.takeIf { it != 0xFFFF })
-            HondaBlocks.CLUSTER to 0x7028 -> add("outside_temp_cluster", data.u16(16)?.let { ((it and 0xFFF) xor 0x800) - 0x800 })
+            HondaBlocks.CLUSTER to 0x702A -> add("range_car", data.u16(12)?.takeIf { it != 0xFFFF }?.let { it * KM_PER_MILE })
+            HondaBlocks.CLUSTER to 0x7028 -> add("outside_temp_cluster", data.u16(16)?.let { (((it and 0xFFF) xor 0x800) - 0x800 - 32) / 1.8 })
             HondaBlocks.ENGINE to 0x2322 -> {
                 add("cvt_input_shaft_rpm", data.u16(13))
                 add("tc_speed_ratio_pct", data.u8(26))
