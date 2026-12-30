@@ -115,10 +115,14 @@ class HondaDecoderTest {
     @Test
     fun fuelRangeAndOutsideTemperatureFromTheCluster() {
         assertEquals(mapOf("fuel_tank" to 29.0), decode("60", 0x7029, bytes(54, *u16(12, 2900))))
-        assertEquals(mapOf("range_car" to 500.0), decode("60", 0x702A, bytes(54, *u16(12, 500))))
+        // The cluster counts the range in miles; stored in km.
+        assertEquals(416.82, decode("60", 0x702A, bytes(54, *u16(12, 259)))["range_car"]!!, 0.01)
         // 12 bits: the low half of byte 16 and byte 17, signed.
-        assertEquals(mapOf("outside_temp_cluster" to 45.0), decode("60", 0x7028, bytes(54, 16 to 0xA0, 17 to 0x2D)))
-        assertEquals(mapOf("outside_temp_cluster" to -10.0), decode("60", 0x7028, bytes(54, 16 to 0x0F, 17 to 0xF6)))
+        // The cluster reports deg F; stored in deg C.
+        assertEquals(15.0, decode("60", 0x7028, bytes(54, 16 to 0xA0, 17 to 59))["outside_temp_cluster"]!!, 1e-9)
+        assertEquals(-23.33, decode("60", 0x7028, bytes(54, 16 to 0x0F, 17 to 0xF6))["outside_temp_cluster"]!!, 0.01)
+        assertEquals("°C", HondaDecoder.channel("outside_temp_cluster")!!.unit)
+        assertEquals("km", HondaDecoder.channel("range_car")!!.unit)
         // FFFF is "no value", not 655 L or 65,535 km.
         assertTrue(decode("60", 0x7029, bytes(54, *u16(12, 0xFFFF))).isEmpty())
         assertTrue(decode("60", 0x702A, bytes(54, *u16(12, 0xFFFF))).isEmpty())
@@ -147,7 +151,8 @@ class HondaDecoderTest {
     @Test
     fun onlyProvenDecodesAreMarkedConfirmed() {
         val unconfirmed = HondaDecoder.channels.filter { !it.confirmed }.map { it.key }.toSet()
-        assertEquals(setOf("fuel_tank", "range_car", "outside_temp_cluster", "ac_pressure", "brake_pressure", "air_fuel_ratio"), unconfirmed)
+        // Fuel in the tank and the outside temperature were checked against the 2026-12-30 drive.
+        assertEquals(setOf("range_car", "ac_pressure", "brake_pressure", "air_fuel_ratio"), unconfirmed)
         assertTrue(HondaDecoder.channel("odometer_engine")!!.confirmed && HondaDecoder.channel("ac_clutch")!!.confirmed)
     }
 }

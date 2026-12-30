@@ -52,9 +52,10 @@ class LiveCarGroupTest {
 
     @Test
     fun allValuesMarksReadingsNotYetProvenOnThisCar() {
-        assertEquals("Fuel in the tank (unconfirmed)", liveValueLabel("fuel_tank"))
         assertEquals("Range (dashboard) (unconfirmed)", liveValueLabel("range_car"))
-        for (key in listOf("ac_pressure", "air_fuel_ratio", "brake_pressure", "outside_temp_cluster")) {
+        assertEquals("Fuel in the tank", liveValueLabel("fuel_tank"))
+        assertEquals("Outside air temperature", liveValueLabel("outside_temp_cluster"))
+        for (key in listOf("ac_pressure", "air_fuel_ratio", "brake_pressure")) {
             assertTrue(liveValueLabel(key).endsWith(" (unconfirmed)"), key)
         }
         // Proven decodes, standard readings and unknown keys keep their plain name.

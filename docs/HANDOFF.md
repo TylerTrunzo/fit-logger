@@ -1,7 +1,37 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-29: **v0.5.7** (13 more cluster blocks recorded, new decoded channels, see "v0.5.7" below; `VERSION` 0.5.7). Before it, 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
+Last updated 2026-12-30: **v0.5.8** (cluster temperature now °C, range converted from miles, see "v0.5.8" below; `VERSION` 0.5.8). Before it, 2026-12-29: **v0.5.7** (13 more cluster blocks recorded, new decoded channels, see "v0.5.7" below; `VERSION` 0.5.7). Before it, 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
+
+## v0.5.8 (cluster formulas corrected from the first v0.5.7 export, 2026-12-30)
+Export of 2026-12-30 (trips 20 to 78; only trip 78, 133 km of motorway, ran v0.5.7):
+- **Outside temperature** (`7028`) is in °F: 55 to 67 raw while intake air read 16 to 21 °C; converted it tracks
+  intake air with r 0.91 and sits 1.5 °C lower. Now stored in °C and marked confirmed.
+- **Fuel in the tank** (`7029`): 37.2 L at the start with the fuel level PID at 92.94 % (× 40 L = 37.2), 29.6 L at the
+  end with the PID's median at 76.3 % (30.5 L; the PID swings by ±10 %). Smooth, 15 s apart. Marked confirmed.
+  37.2 L was the highest value and 92.94 % is the PID's highest on every trip, so both seem to stop at the same
+  "full" mark: a brim-full tank is not visible. Still worth one check against a pump receipt.
+- **Range** (`702A`): 319 → 259 raw. As km that is 8.6 km per litre in the tank (11.6 L/100 km), which this car never
+  averages; as miles, and with Honda's usual reserve, it fits about 6 L/100 km. Now converted from miles to km and
+  **still unconfirmed**: the owner was asked to compare it with the dashboard once.
+- **Fuel estimate:** 7.61 L for trip 78 against a 7.6 L drop of `fuel_tank`. One trip only; the pump comparison of
+  2026-12-24 (estimate 9 % low) still stands until more tanks are compared.
+- **Reading rate unchanged:** seconds with an rpm value 99.4 % (99.3 to 99.6 % on comparable v0.5.6 trips), with
+  wheel speeds and CVT temperature 80.0 % (80.5 to 81.2 %); `values_per_s` 71.9 against 73 to 77.
+- `ac_pressure` (median 926 kPa with the clutch on, 483 off), `air_fuel_ratio` (median 14.65) and `brake_pressure`
+  (0 for 86 % of samples, max 8,300 kPa, a few samples at -100) look plausible and stay unconfirmed.
+- **Charging voltage changed on 2026-12-23.** Trips 20 to 46: engine-running median 14.2 V, at most 2 % of samples
+  under 13 V, never above 14.7 V. Since trip 47: stretches of minutes at 12.2 to 12.4 V (trip 53 57 % of samples
+  under 13 V, trip 67 84 % including the first three minutes after a 15 °C cold start, trip 69 36 %), single samples
+  down to 10.3 V at idle, and peaks of 15.5 to 16.3 V (trips 47, 52, 66, 69, 78). Either Honda's low-charge mode
+  showing for the first time now that long drives have filled the battery, or a charging fault (alternator
+  regulator, a connection, the weak battery: cranking minimum 5.4 to 8.1 V). The data cannot tell which; the owner
+  was told to have battery and charging tested. The live "charging" warning fired twice (trips 67, 69). If the test
+  is clean, teach that rule about the low-charge mode.
+- CVT fluid reached 95 °C on trip 78 on two motorway climbs (545 s at 90 °C or more) with coolant at 85 °C or less;
+  same pattern as trip 52. A CVT warning limit must sit above this.
+- No odometer gap of 2 km or more between trips since trip 46. v0.5.7 was installed with the engine running, which
+  cut trip 77 short ("interrupted"); trip 78 started 15 s later.
 
 ## v0.5.7 (the cluster's other blocks, and decodes from the public database)
 - **Why:** the owner wants everything the public OBDb Honda Fit data lists to be recorded (see the next section).
@@ -18,7 +48,7 @@ GitHub billing is still unfixed; CI and releases run because the repository is p
   `outside_temp_cluster` (7028, 12 bits signed, unit "deg": °C or °F as the dashboard shows). The Live screen's
   "All values" list shows them with " (unconfirmed)" after the name (`liveValueLabel`); the dashboard, the Car group,
   warnings and trip summaries do not use them; they appear as All Readings columns.
-- **To do with the first v0.5.7 export:** check `fuel_tank` against the fuel level PID and a fill, `range_car`
+- **Done in v0.5.8 (see above), except the range.** Originally: check `fuel_tank` against the fuel level PID and a fill, `range_car`
   against the dashboard, `outside_temp_cluster` against intake air at a cold start and the weather (that also settles
   °C or °F); then set `confirmed` or fix the formula. Check `values_per_s` did not drop by more than a few percent.
 - **Not added:** database identifiers this car refused in a scan (engine 2666, E82A; steering 3004, 3008; SRS 0006;
