@@ -9,7 +9,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 
 class ExportRangesTest {
-    private val zone = ZoneId.of("Europe/Rome")
+    private val zone = ZoneId.of("Europe/Belgrade")
     private fun ms(text: String) = LocalDateTime.parse(text).atZone(zone).toInstant().toEpochMilli()
     private fun day(text: String) = LocalDate.parse(text)
 
@@ -36,7 +36,7 @@ class ExportRangesTest {
     }
 
     @Test fun aDayWithAClockChangeIsStillOneWholeDay() {
-        val r = ExportRanges.days(day("2026-10-25"), day("2026-10-25"), zone) // 25 hours long in Rome
+        val r = ExportRanges.days(day("2026-10-25"), day("2026-10-25"), zone) // 25 hours long
         assertEquals(25 * 3_600_000L, r.toMs - r.fromMs)
     }
 
