@@ -48,12 +48,12 @@ object HondaDecoder {
         ch("brake_pressure", "kPa", "Brake pressure", "4005 (b7-8 - 25) x 100; offset seen here, the unit is from OBDb", confirmed = false),
         ch(
             "fuel_tank", "L", "Fuel in the tank",
-            "cluster 7029 b12-13 / 100 (OBDb); on 2026-12-30 it equalled the fuel level PID x 40 L; 37.2 L is the most seen",
+            "cluster 7029 b12-13 / 100 (OBDb); plus the litres added at two fill-ups it gave 39.6 and 40.5 L (a 40 L tank). " +
+                "It stops at 37.2 L: the top 3 L or so of a full tank, about the first 48 km, are not seen",
         ),
         ch(
             "range_car", "km", "Range (dashboard)",
-            "cluster 702A b12-13, taken as miles and converted (as km the 2026-12-30 values mean 11.6 L/100 km); not yet compared with the dashboard",
-            confirmed = false,
+            "cluster 702A b12-13 in miles, converted (OBDb); 362 after a fill-up and 46 after the next 504 km (313 miles)",
         ),
         ch(
             "outside_temp_cluster", "°C", "Outside air temperature",

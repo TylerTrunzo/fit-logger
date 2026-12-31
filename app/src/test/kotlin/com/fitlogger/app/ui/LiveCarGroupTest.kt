@@ -52,7 +52,7 @@ class LiveCarGroupTest {
 
     @Test
     fun allValuesMarksReadingsNotYetProvenOnThisCar() {
-        assertEquals("Range (dashboard) (unconfirmed)", liveValueLabel("range_car"))
+        assertEquals("Range (dashboard)", liveValueLabel("range_car"))
         assertEquals("Fuel in the tank", liveValueLabel("fuel_tank"))
         assertEquals("Outside air temperature", liveValueLabel("outside_temp_cluster"))
         for (key in listOf("ac_pressure", "air_fuel_ratio", "brake_pressure")) {

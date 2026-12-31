@@ -145,20 +145,22 @@ class TripSummarizerTest {
     }
 
     @Test fun fuelFromMaf() {
+        // 147 s at 10 g/s of air = 100 g of fuel = 0.1342 L, raised by the pump calibration (x 1.10).
         val n = summarize(fuelTrip(2.0, 1.0)).numbers
-        assertEquals(0.1342, n["fuel_used_est_l"]!!, 0.001)
+        assertEquals(0.1342 * TripSummarizer.FUEL_CALIBRATION, n["fuel_used_est_l"]!!, 0.0005)
+        assertEquals(1.10, TripSummarizer.FUEL_CALIBRATION)
         assertEquals(0.0, n["fuel_est_lambda_missing_s"])
     }
 
     @Test fun fuelCutIsZero() = assertEquals(0.0, summarize(fuelTrip(4.0, 1.0)).numbers["fuel_used_est_l"]!!, 1e-9)
 
     @Test fun enrichmentUsesLambda() =
-        assertEquals(0.1579, summarize(fuelTrip(4.0, 0.85)).numbers["fuel_used_est_l"]!!, 0.001)
+        assertEquals(0.1579 * 1.10, summarize(fuelTrip(4.0, 0.85)).numbers["fuel_used_est_l"]!!, 0.0005)
 
     @Test fun fuelLambdaMissingCounted() {
         val s = build { steps(0.0, 147.0).forEach { at(it, "fuel_system_1_status", 2.0); at(it, "maf_a", 10.0) } }
         val n = summarize(s).numbers
-        assertEquals(0.1342, n["fuel_used_est_l"]!!, 0.001)
+        assertEquals(0.1342 * 1.10, n["fuel_used_est_l"]!!, 0.0005)
         assertEquals(147.0, n["fuel_est_lambda_missing_s"]!!, 0.01)
     }
 
@@ -245,7 +247,7 @@ class TripSummarizerTest {
 
     @Test fun economyComputed() {
         val s = build { steps(0.0, 100.0).forEach { at(it, "speed", 36.0); at(it, "maf_a", 14.7) } } // 1 km, 100 g
-        assertEquals(100.0 / 745 * 100, summarize(s).numbers["economy_est_l_per_100km"]!!, 0.01)
+        assertEquals(100.0 / 745 * 100 * 1.10, summarize(s).numbers["economy_est_l_per_100km"]!!, 0.01)
     }
 
     @Test fun absentChannelIsNull() {
@@ -547,7 +549,7 @@ class TripSummarizerTest {
         assertEquals("vehicle speed", r.texts["trip_distance_source"])
         assertEquals(r.numbers["distance_km"], r.numbers["trip_distance_km"])
         assertTrue(newNumberKeys.all { it in r.numbers } && "trip_distance_km" in r.numbers)
-        assertEquals(3, TripSummarizer.VERSION)
+        assertEquals(4, TripSummarizer.VERSION)
     }
 
     @Test fun odometerFirstAndLast() {

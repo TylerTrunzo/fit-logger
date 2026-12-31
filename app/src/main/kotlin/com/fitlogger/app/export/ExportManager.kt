@@ -129,7 +129,16 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
     }
 
     /** Rows the All Readings sheet will have, about one per second of driving. */
-    fun estimateRows(fromMs: Long, toMs: Long): Long = store.trips(fromMs, toMs).sumOf { maxOf(0L, (it.endMs - it.startMs) / 1000) }
+    fun estimateRows(fromMs: Long, toMs: Long): Long = preview(fromMs, toMs).seconds
+
+    /** What an export of [fromMs, toMs) would hold, for the screen to show before anything is written. */
+    fun preview(fromMs: Long, toMs: Long): ExportPreview {
+        val trips = store.trips(fromMs, toMs)
+        return ExportPreview(
+            trips.size, trips.sumOf { maxOf(0L, (it.endMs - it.startMs) / 1000) },
+            trips.minOfOrNull { it.startMs }, trips.maxOfOrNull { it.startMs },
+        )
+    }
 
     /** [fromMs, toMs) cut at the start of each local calendar month in [zone]. */
     fun monthRanges(fromMs: Long, toMs: Long, zone: ZoneId): List<Pair<Long, Long>> {
