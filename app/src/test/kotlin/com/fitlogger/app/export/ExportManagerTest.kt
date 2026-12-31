@@ -249,6 +249,10 @@ class ExportManagerTest {
         assertEquals(listOf(late.toDouble()), eventTrips, "events of other or unfinished trips are left out")
         assertTrue(early != late)
         assertEquals(5L, manager.estimateRows(nov20 - 1_000, nov20 + 86_400_000))
+        // The preview counts closed trips by their start, like the export itself.
+        assertEquals(ExportPreview(1, 5, nov20, nov20), manager.preview(nov20 - 1_000, nov20 + 86_400_000))
+        assertEquals(ExportPreview(2, 10, nov3, nov20), manager.preview(0, Long.MAX_VALUE))
+        assertEquals(ExportPreview(0, 0, null, null), manager.preview(nov20 + 1, Long.MAX_VALUE))
     }
 
     @Test fun splitRangesCutAtTripStartsUnderTheRowLimit() {

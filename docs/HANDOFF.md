@@ -1,7 +1,54 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-30: **v0.5.8** (cluster temperature now °C, range converted from miles, see "v0.5.8" below; `VERSION` 0.5.8). Before it, 2026-12-29: **v0.5.7** (13 more cluster blocks recorded, new decoded channels, see "v0.5.7" below; `VERSION` 0.5.7). Before it, 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
+Last updated 2026-12-31: **v0.5.9** (export date selector, fuel estimate × 1.10, see "v0.5.9" below; `VERSION` 0.5.9). Before it, 2026-12-30: **v0.5.8** (cluster temperature now °C, range converted from miles, see "v0.5.8" below; `VERSION` 0.5.8). Before it, 2026-12-29: **v0.5.7** (13 more cluster blocks recorded, new decoded channels, see "v0.5.7" below; `VERSION` 0.5.7). Before it, 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
+
+## v0.5.9 (export date selector, fuel estimate calibrated, range confirmed; 2026-12-31)
+- **Export screen:** the month list is gone. Three shortcuts (All, Last 7 days, Since last export) and two date
+  buttons (From, To) set an `ExportRange` of trip **start** times, so a drive past midnight stays whole
+  (`export/ExportRanges.kt`). Both picked days count in full, by the phone's time zone. A preview line shows trips,
+  total length and rows before exporting (`ExportManager.preview`). "Small files", "One workbook per month" and
+  "Include database file" are unchanged.
+- **Since last export:** the app remembers the start of the newest trip up to which everything was exported
+  (`export_newest_trip_start_ms` in the app prefs, saved after all files were written). It only moves forward, and
+  it stays put when an export leaves out trips between the marker and its own first moment, so those are still
+  offered. The screen opens on it when it holds a new trip, else on All. The owner had been re-exporting every trip
+  each time (59 trips, 4 to 5 files).
+- The screen's choice is one `ExportChoice` (range plus the two days shown), null until the trips are read; nothing
+  can be tapped before that. Both came from the independent review, which also noted (not changed): an export made
+  while old summaries are still being recalculated holds the old fuel figures for those trips; a trip stamped by a
+  wrong, future phone clock would pin the marker.
+- **Fuel estimate × 1.10** (`TripSummarizer.FUEL_CALIBRATION`, summary `VERSION` 4 so old trips are recalculated at
+  app start). Six tanks, full to full, every kilometre recorded (pump litres from the owner's fill-up list against the
+  sum of the trips' uncalibrated estimates):
+
+  | Tank ending (km) | Pump L | Estimate L | Low by |
+  |---|---|---|---|
+  | 140,487 | 27.44 | 24.35 | 11 % |
+  | 140,928 | 26.27 | 24.63 | 6 % |
+  | 141,354 | 26.87 | 24.12 | 10 % |
+  | 141,594 | 16.59 | 15.47 | 7 % |
+  | 142,013 | 30.01 | 26.65 | 11 % |
+  | 142,518 | 32.10 | 28.90 | 10 % |
+  | all six | 159.28 | 144.12 | 9.5 % |
+
+  The earlier "19 % low" tank included drives that were not recorded and does not count. Check the factor again
+  after more tanks, and on short cold trips in particular (all six tanks are mostly motorway).
+- **`fuel_tank` confirmed against the pump:** reading before the fill plus litres added = 39.6 L and 40.5 L (40 L
+  tank). It stops at 37.2 L: after both fill-ups it stayed there for the first 48 km. Do not use it to measure fuel
+  used on a trip that starts with a full tank.
+- **`range_car` confirmed as miles:** 362 after a fill-up, 46 after the next 504 km (313 miles).
+- **Outside temperature** again tracked intake air (r 0.94 and 0.95 on the two long drives, 1.3 °C lower).
+- **Electrical, 2026-12-30/31:** no more long stretches at 12.3 V, but one-second peaks above 15 V continue at steady
+  motorway speed (71, 36 and 23 on three drives, up to 16.0 V), three idle dips down to 10.1 V, cranking minimum 5.8
+  and 7.5 V. **Pending P0685** (ECM/PCM power relay control circuit) at the two trip starts of the evening of
+  2026-12-30, gone the next afternoon; nothing stored or permanent. The owner was told to have battery and charging
+  tested and to mention the code.
+- Warm LTFT averaged -11.4 % on a 25 minute idle (trip 79; the after-trip rule's limit is 10 %); -2 to -3 % on the
+  motorway. Idle-only trips have read -7 to -12 % since mid December. Watch it.
+- The owner made a Google Drive folder "Fitlogger" (App Exports, APK). The Drive connector can list it and upload
+  into it, but cannot bring 14 MB workbooks into a session, so exports still arrive as chat uploads.
+- Not checked on the phone.
 
 ## v0.5.8 (cluster formulas corrected from the first v0.5.7 export, 2026-12-30)
 Export of 2026-12-30 (trips 20 to 78; only trip 78, 133 km of motorway, ran v0.5.7):

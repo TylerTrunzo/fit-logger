@@ -151,8 +151,8 @@ class HondaDecoderTest {
     @Test
     fun onlyProvenDecodesAreMarkedConfirmed() {
         val unconfirmed = HondaDecoder.channels.filter { !it.confirmed }.map { it.key }.toSet()
-        // Fuel in the tank and the outside temperature were checked against the 2026-12-30 drive.
-        assertEquals(setOf("range_car", "ac_pressure", "brake_pressure", "air_fuel_ratio"), unconfirmed)
+        // Fuel in the tank, the outside temperature and the range were checked against the drives of 2026-12-30.
+        assertEquals(setOf("ac_pressure", "brake_pressure", "air_fuel_ratio"), unconfirmed)
         assertTrue(HondaDecoder.channel("odometer_engine")!!.confirmed && HondaDecoder.channel("ac_clutch")!!.confirmed)
     }
 }

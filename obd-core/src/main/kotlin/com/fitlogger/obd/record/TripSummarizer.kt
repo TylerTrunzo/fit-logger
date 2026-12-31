@@ -23,7 +23,7 @@ data class TripSummary(val numbers: LinkedHashMap<String, Double?>, val texts: L
  */
 object TripSummarizer {
     /** Version of the summary's columns and rules; stored with each summary so old ones can be recalculated. */
-    const val VERSION = 3
+    const val VERSION = 4
 
     private const val GAP_MS = 5_000L
     private const val WHEEL_GAP_MS = 10_000L
@@ -38,6 +38,13 @@ object TripSummarizer {
     private const val LONG_GAP_MS = 30_000L
     private const val STOICH_AFR = 14.7
     private const val PETROL_G_PER_L = 745.0
+
+    /**
+     * Raises the fuel estimate to what the pump shows. Over six tanks where every kilometre was recorded (2026-12-23
+     * to 2026-12-30, full to full) the uncalibrated estimate was 144.12 L against 159.28 L at the pump: 9.5 % low,
+     * between 6 % and 11 % on each tank. With this factor each of the six is within 4 % of the pump.
+     */
+    const val FUEL_CALIBRATION = 1.10
     private const val GPS_MAX_ACCURACY_M = 30.0
     private const val EARTH_RADIUS_M = 6_371_000.0
 
@@ -130,8 +137,8 @@ object TripSummarizer {
         "fuel_level_start" to "%; first fuel_level sample",
         "fuel_level_end" to "%; last fuel_level sample",
         "fuel_used_est_l" to "L; ESTIMATE: Σ over maf_a intervals (≤ 5 s) of maf_a / (14.7 · λ) · dt / 745 g/L, λ = latest " +
-            "commanded_lambda (≤ 5 s old, else 1.0); 0 g/s while latest fuel_system_1_status = 4 and λ ≥ 1.0 (fuel cut). " +
-            "Check against the workbook's full-to-full fill-ups",
+            "commanded_lambda (≤ 5 s old, else 1.0); 0 g/s while latest fuel_system_1_status = 4 and λ ≥ 1.0 (fuel cut); the sum × 1.10, " +
+            "the factor that matched six full-to-full tanks at the pump (each within 4 %)",
         "fuel_est_lambda_missing_s" to "s; part of the fuel estimate's maf_a intervals with no commanded_lambda ≤ 5 s old (λ 1.0 assumed)",
         "economy_est_l_per_100km" to "L/100 km; ESTIMATE: fuel_used_est_l / trip_distance_km · 100; null when trip_distance_km < 0.5",
         "catalyst_temp_max_c" to "°C; maximum of catalyst_temp_b1s1 samples",
@@ -536,7 +543,7 @@ object TripSummarizer {
 
     /** Distance, fuel and economy from the accumulator; [fillKm] is the vehicle-speed fill counted so far. */
     private fun totals(a: Acc, fillKm: Double): Totals {
-        val fuelL = a.fuelGrams?.let { it / PETROL_G_PER_L }
+        val fuelL = a.fuelGrams?.let { it / PETROL_G_PER_L * FUEL_CALIBRATION }
         val wheelPart = a.wheelKm
         val wheelTotal = wheelPart?.let { it + fillKm }
         val coverage = if (wheelPart != null && wheelTotal != null && wheelTotal > 0.0) wheelPart / wheelTotal * 100.0 else null

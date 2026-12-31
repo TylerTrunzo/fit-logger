@@ -1,5 +1,6 @@
 package com.fitlogger.app.ui
 
+import android.app.DatePickerDialog
 import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
@@ -10,14 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,8 +35,12 @@ import com.fitlogger.app.TripService
 import com.fitlogger.app.backup.BackupSpace
 import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.data.RoomTripStore
+import com.fitlogger.app.export.ExportChoice
 import com.fitlogger.app.export.ExportFiles
 import com.fitlogger.app.export.ExportManager
+import com.fitlogger.app.export.ExportPreview
+import com.fitlogger.app.export.ExportRange
+import com.fitlogger.app.export.ExportRanges
 import com.fitlogger.app.export.ExportProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,13 +49,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/** Export range: [fromMs, toMs) of trip start times. */
-private data class ExportRange(val label: String, val fromMs: Long, val toMs: Long)
+/** Long: start time of the newest trip ever exported, for the "Since last export" shortcut. */
+private const val KEY_LAST_EXPORTED_TRIP_MS = "export_newest_trip_start_ms"
+private val DAY_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy")
+private val MOMENT_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM HH:mm")
 
 /** Above this many estimated All Readings rows, one workbook per month is offered. */
 private const val PER_MONTH_THRESHOLD = 1_000_000L
@@ -85,13 +91,20 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val zone = remember { ZoneId.systemDefault() }
     val manager = remember { ExportManager(store, appVersion(context)) { System.currentTimeMillis() } }
-    val now = remember { System.currentTimeMillis() }
-    val fixed = remember {
-        listOf(ExportRange("All trips", 0L, Long.MAX_VALUE), ExportRange("Last 30 days", now - 30L * 86_400_000L, Long.MAX_VALUE))
+    val prefs = remember { Prefs.app(context) }
+    // Read when a choice is made, so a screen left open past midnight still counts the new day.
+    fun today(): LocalDate = LocalDate.now(zone)
+    // Start of the newest trip ever exported; null until the first export.
+    var lastExported by remember {
+        mutableStateOf(prefs.getLong(KEY_LAST_EXPORTED_TRIP_MS, -1L).takeIf { it >= 0 })
     }
-    var months by remember { mutableStateOf<List<ExportRange>>(emptyList()) }
-    var range by remember { mutableStateOf(fixed[0]) }
-    var estimate by remember { mutableStateOf<Long?>(null) }
+    // The trips to export and the two days shown for them; null until the trips are read, and nothing can be tapped
+    // before that, so the screen never shows other days than it would export.
+    var choice by remember { mutableStateOf<ExportChoice?>(null) }
+    var firstTripDay by remember { mutableStateOf<LocalDate?>(null) }
+    var preview by remember { mutableStateOf<ExportPreview?>(null) }
+    val estimate = preview?.seconds
+    val range = choice?.range ?: ExportRanges.ALL
     var perMonth by remember { mutableStateOf(true) }
     var smallFiles by remember { mutableStateOf(true) }
     var includeDb by remember { mutableStateOf(false) }
@@ -100,26 +113,34 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
     var result by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    fun pickDay(shown: LocalDate, onPicked: (LocalDate) -> Unit) {
+        DatePickerDialog(context, { _, y, m, d -> onPicked(LocalDate.of(y, m + 1, d)) }, shown.year, shown.monthValue - 1, shown.dayOfMonth).show()
+    }
+
     LaunchedEffect(Unit) {
-        months = runCatching {
-            withContext(Dispatchers.IO) {
-                store.closedTrips()
-                    .map { YearMonth.from(Instant.ofEpochMilli(it.startMs).atZone(zone)) }
-                    .distinct().sortedDescending()
-                    .map { ym ->
-                        val a = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                        val b = ym.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                        ExportRange(ym.toString(), a, b)
-                    }
+        // Opens on the trips not exported yet when there are any, else on everything.
+        try {
+            val (first, newTrips) = withContext(Dispatchers.IO) {
+                manager.preview(0L, Long.MAX_VALUE).firstStartMs to (lastExported?.let { manager.preview(it + 1, Long.MAX_VALUE).trips } ?: 0)
             }
-        }.getOrElse { e ->
+            firstTripDay = first?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+            choice = ExportChoice.initial(lastExported, newTrips, firstTripDay, today(), zone)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             error = "Could not load trips: ${e.message ?: e.javaClass.simpleName}"
-            emptyList()
         }
     }
-    LaunchedEffect(range) {
-        estimate = null
-        estimate = runCatching { withContext(Dispatchers.IO) { manager.estimateRows(range.fromMs, range.toMs) } }.getOrNull()
+    LaunchedEffect(choice?.range) {
+        preview = null
+        val r = choice?.range ?: return@LaunchedEffect
+        try {
+            preview = withContext(Dispatchers.IO) { manager.preview(r.fromMs, r.toMs) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "Could not count trips: ${e.message ?: e.javaClass.simpleName}"
+        }
     }
     val offerPerMonth = (estimate ?: 0L) > PER_MONTH_THRESHOLD
     // One workbook of this many rows can pass an upload limit: offer several smaller ones instead.
@@ -131,9 +152,15 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
         progress = "Starting..."
         job = scope.launch {
             val onProgress: (ExportProgress) -> Unit = { p -> progress = "${p.stage}: trip ${p.trip} of ${p.of}" }
+            var newest: Long? = null
+            var skipped = 0
             try {
                 val stamp = LocalDateTime.now(zone).format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
                 val (uris, mime) = withContext(Dispatchers.IO) {
+                    // Read before writing: a trip that closes while the files are written is not in them.
+                    newest = manager.preview(range.fromMs, range.toMs).lastStartMs
+                    // Trips between the ones already exported and this export's first moment: left out by this export.
+                    skipped = lastExported?.let { if (range.fromMs > it + 1) manager.preview(it + 1, range.fromMs).trips else 0 } ?: 0
                     when {
                         kind == Kind.Zip -> listOf(saveZip(context, manager, range, includeDb, "fit-logger-$stamp.zip", onProgress)) to ExportFiles.MIME_ZIP
                         // Decided from the trips themselves, not from the estimate on screen, which may not be there yet.
@@ -165,7 +192,14 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
                     }
                 }
                 result = if (uris.isEmpty()) "No trips in this range." else "Saved ${uris.size} file(s) to ${ExportFiles.RELATIVE_DIR}"
-                if (uris.isNotEmpty()) ExportFiles.share(context, uris, mime)
+                if (uris.isNotEmpty()) {
+                    // Remembered once the files are saved, for the "Since last export" shortcut.
+                    ExportRanges.newestExported(lastExported, newest, skipped)?.let {
+                        prefs.edit().putLong(KEY_LAST_EXPORTED_TRIP_MS, it).apply()
+                        lastExported = it
+                    }
+                    ExportFiles.share(context, uris, mime)
+                }
             } catch (e: CancellationException) {
                 result = "Export cancelled."
                 throw e
@@ -179,6 +213,8 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
     }
 
     val running = job != null
+    // Nothing to tap until the trips are read; while an export runs the choice is fixed.
+    val ready = choice != null && !running
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -186,16 +222,31 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
         OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to trips") }
         Text("Export", style = MaterialTheme.typography.headlineMedium)
         Text("Trips", style = MaterialTheme.typography.titleMedium)
-        (fixed + months).forEach { r ->
-            Row(
-                Modifier.fillMaxWidth().selectable(selected = r == range, enabled = !running, role = Role.RadioButton) { range = r },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = r == range, onClick = null, enabled = !running)
-                Text(r.label, Modifier.padding(start = 8.dp), fontSize = 18.sp)
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { choice = ExportChoice.all(firstTripDay, today()) }, enabled = ready, modifier = Modifier.weight(1f)) { Text("All") }
+            OutlinedButton(onClick = { choice = ExportChoice.lastDays(7, today(), zone) }, enabled = ready, modifier = Modifier.weight(1f)) { Text("Last 7 days") }
         }
-        estimate?.let { Text("About ${"%,d".format(it)} rows of per-second readings.", fontSize = 15.sp) }
+        OutlinedButton(
+            onClick = { lastExported?.let { choice = ExportChoice.since(it, today(), zone) } },
+            enabled = ready && lastExported != null,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (lastExported == null) "Since last export (none yet)" else "Since last export") }
+        val shown = choice
+        OutlinedButton(
+            onClick = { shown?.let { c -> pickDay(c.fromDay) { choice = ExportChoice.days(it, c.toDay, zone) } } },
+            enabled = ready, modifier = Modifier.fillMaxWidth(),
+        ) { Text("From  ${shown?.fromDay?.format(DAY_FORMAT) ?: "..."}", fontSize = 18.sp) }
+        OutlinedButton(
+            onClick = { shown?.let { c -> pickDay(c.toDay) { choice = ExportChoice.days(c.fromDay, it, zone) } } },
+            enabled = ready, modifier = Modifier.fillMaxWidth(),
+        ) { Text("To  ${shown?.toDay?.format(DAY_FORMAT) ?: "..."}", fontSize = 18.sp) }
+        Text(preview?.text() ?: "Counting trips...", fontSize = 16.sp)
+        Text(
+            shown?.sinceMs?.let {
+                "Only trips that started after ${Instant.ofEpochMilli(it).atZone(zone).format(MOMENT_FORMAT)}: everything up to then was already exported."
+            } ?: "Trips are chosen by the day they started, so a drive past midnight stays whole.",
+            fontSize = 14.sp,
+        )
         if (offerSmallFiles) {
             CheckRow("Small files for uploading: several smaller workbooks instead of one big one (Excel workbook only)", smallFiles, !running) { smallFiles = it }
         }
@@ -203,8 +254,8 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
             CheckRow("One workbook per month (Excel workbook only)", perMonth, !running) { perMonth = it }
         }
         CheckRow("Include database file (Full zip only)", includeDb, !running) { includeDb = it }
-        Button(onClick = { start(Kind.Workbook) }, enabled = !running, modifier = Modifier.fillMaxWidth()) { Text("Excel workbook") }
-        Button(onClick = { start(Kind.Zip) }, enabled = !running, modifier = Modifier.fillMaxWidth()) { Text("Full zip") }
+        Button(onClick = { start(Kind.Workbook) }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("Excel workbook") }
+        Button(onClick = { start(Kind.Zip) }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("Full zip") }
         progress?.let {
             Text(it, fontSize = 16.sp)
             OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
