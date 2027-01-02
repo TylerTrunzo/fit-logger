@@ -194,7 +194,8 @@ private class LearningCar(
         val counted = lineCount(sent)
         val cmd = counted?.first ?: sent
         val quicker = if (counted != null) countedExtraMs else 0L
-        if (cmd.startsWith("01") && cmd.length >= 4) return pollExtraMs(cmd) + quicker
+        // [pollExtraMs] sees the request as sent, line count included.
+        if (cmd.startsWith("01") && cmd.length >= 4) return pollExtraMs(sent) + quicker
         if (!cmd.startsWith("22") || cmd.length != 6) return 0
         val did = cmd.drop(2).toInt(16)
         return when {
@@ -474,7 +475,10 @@ class TripRecorderLearningTest {
         // Nothing outside Mode 01 and Mode 22 carries a count (the trouble-code reads at trip start and end).
         assertTrue(car.counted().all { it.third.startsWith("01") || it.third.startsWith("22") }, "${car.counted()}")
         val end = sink.events.single { it.type == "quick_replies" }
-        assertTrue(Regex("""\d+ of \d+ requests counted, 0 cut short; on average a counted reply took 20 ms, a plain one 50 ms""").matches(end.detail), end.detail)
+        assertTrue(
+            Regex("""\d+ of \d+ requests counted, 0 dropped, 0 back to plain for being slower; on average a counted reply took 20 ms, a plain one 50 ms""").matches(end.detail),
+            end.detail,
+        )
     }
 
     /** With the owner's car's readings: everything comes about twice as often, nothing less often. */
@@ -516,32 +520,66 @@ class TripRecorderLearningTest {
         val stored = sink.samples.filter { it.key == "did_2610" }.map { it.raw }
         assertTrue(stored.all { it == "0A0B0C" || it == LONG_BLOCK }, "a cut-short reply was stored: ${stored.toSet()}")
         assertTrue(LONG_BLOCK in stored && "0A0B0C" in stored)
-        assertEquals(3, sink.events.count { it.type == "quick_reply_cut_short" }, "${sink.events.map { it.type }}")
+        assertEquals(3, sink.events.count { it.type == "quick_reply_dropped" }, "${sink.events.map { it.type }}")
         val off = sink.events.single { it.type == "quick_replies_off" }
+        assertTrue("3 answers dropped" in off.detail, off.detail)
         assertTrue(car.log.none { it.first > off.tMs && lineCount(it.third) != null }, "a count was sent after quick replies were turned off")
         // The trip itself goes on.
         assertTrue(sink.samples.count { it.key == "rpm" && it.tMs > off.tMs } > 20)
-        assertTrue(sink.events.single { it.type == "quick_replies" }.detail.contains("requests counted, 3 cut short"))
-        assertTrue("3 replies cut short" in off.detail, off.detail)
+        assertTrue(sink.events.single { it.type == "quick_replies" }.detail.contains("requests counted, 3 dropped"))
     }
 
     /**
-     * An adapter that takes the digit to mean something else and waits longer than for a plain request: after five
-     * slower counted replies in a row the counts stop, and the trip goes on at its old pace.
+     * A counted request answered by something else than its own positive answer (here the module refuses it once its
+     * count is known) is dropped like a cut-short one: what the decoders get is only ever an answer to the request.
      */
-    @Test fun countsThatMakeRepliesSlowerAreGivenUp() = runTest {
+    @Test fun aCountedReplyThatIsNotTheRequestsOwnAnswerIsDropped() = runTest {
+        val sink = FakeRecordSink()
+        var calls = 0
+        val car = car(override = { cmd ->
+            if (cmd != "222610") null else if (++calls == 2) "7F2231" else "6226100A0B0C"
+        })
+        record(car, sink, config = quick, store = MemoryStore(mapOf(engineA to BlockClass.MOVING)), untilMs = 90_000)
+        assertEquals(1, sink.events.count { it.type == "quick_reply_dropped" })
+        assertEquals(0, sink.events.count { it.type == "quick_replies_off" })
+        assertTrue(sink.samples.filter { it.key == "did_2610" }.all { it.raw == "0A0B0C" })
+        // Asked plain again after the drop, then counted again.
+        val sent = car.afterTripStart().map { it.third }.filter { it.startsWith("222610") }
+        assertEquals(listOf("222610", "2226101", "222610", "2226101"), sent.take(4), "$sent")
+    }
+
+    /**
+     * An adapter that takes the digit to mean something else and waits longer than for a plain request: a request
+     * whose counted reply was slower twice in a row goes back to plain for good, and the trip keeps its old pace.
+     */
+    @Test fun requestsWhoseCountedRepliesAreSlowerGoBackToPlain() = runTest {
         val sink = FakeRecordSink()
         val car = car(countedExtraMs = 150)
-        record(car, sink, config = quick, untilMs = 40_000)
-        val off = sink.events.single { it.type == "quick_replies_off" }
-        assertTrue("slower" in off.detail, off.detail)
-        assertEquals(5, car.counted().size, "${car.counted().map { it.third }}")
-        assertTrue(car.log.none { it.first > off.tMs && lineCount(it.third) != null })
-        assertEquals(0, sink.events.count { it.type == "quick_reply_cut_short" })
+        record(car, sink, config = quick, untilMs = 60_000)
+        val counted = car.counted().groupingBy { it.second to it.third }.eachCount()
+        assertTrue(counted.size > 5 && counted.values.all { it <= 2 }, "no request was tried with a count more than twice: $counted")
+        val gaveUp = counted.count { it.value == 2 }
+        assertEquals(0, sink.events.count { it.type == "quick_reply_dropped" || it.type == "quick_replies_off" })
+        val slower = sink.events.filter { it.type == "quick_reply_slower" }
+        assertTrue(gaveUp > 5, "$counted")
+        assertEquals(5, slower.size, "said for the first five requests only")
+        val lastCounted = car.counted().maxOf { it.first }
         val start = sink.starts.single()
-        val rpm = sink.samples.filter { it.key == "rpm" && it.tMs in start + 5_000 until start + 25_000 }.map { it.tMs }
-        assertTrue(rpm.zipWithNext { a, b -> b - a }.max() <= 1_000 && rpm.size >= 40, "rpm ${rpm.size}")
-        assertTrue(sink.samples.any { it.key == "did_2611" && it.tMs > off.tMs })
+        val rpm = sink.samples.filter { it.key == "rpm" && it.tMs > lastCounted }.map { it.tMs }
+        assertTrue(rpm.size >= 40 && rpm.zipWithNext { a, b -> b - a }.max() <= 1_000, "rpm ${rpm.size} after ${lastCounted - start} ms")
+        assertTrue(sink.samples.count { it.key.startsWith("did_") && it.tMs > lastCounted } > 10, "block reads after ${lastCounted - start} ms")
+        val end = sink.events.single { it.type == "quick_replies" }.detail
+        assertTrue("$gaveUp back to plain for being slower" in end, end)
+    }
+
+    /** One slow counted reply (a Bluetooth hiccup) changes nothing: it takes two in a row. */
+    @Test fun oneSlowCountedReplyDoesNotEndTheCounts() = runTest {
+        val sink = FakeRecordSink()
+        var hiccups = 0
+        val car = car(pollExtraMs = { cmd -> if (cmd.length % 2 == 1 && hiccups++ % 7 == 0) 200 else 0 })
+        record(car, sink, config = quick, untilMs = 30_000)
+        assertEquals(0, sink.events.count { it.type == "quick_reply_slower" })
+        assertTrue("0 back to plain" in sink.events.single { it.type == "quick_replies" }.detail)
     }
 
     @Test fun largestRpmGapUnderOneSecondWhileStopped() = runTest { largestRpmGap(speedKmh = 0) }

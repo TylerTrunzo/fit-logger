@@ -11,27 +11,27 @@ import com.fitlogger.obd.reassembleAll
  * tells it how many lines to wait for; it then answers at once. The digit goes to the adapter only, never to the car.
  *
  * A count is learned per module and request from a reply received without one, and only if that reply was one
- * complete positive message of at most [MAX_LINES] lines from the module addressed. A counted reply that does not
- * hold one complete message was cut short (the reply was longer than the one the count came from): it is dropped, the
- * count is forgotten so the request goes out plain again, and after [MAX_CUT_SHORT] of those the trip goes on without
- * counts. A complete reply with another number of lines than counted (e.g. a refusal) is kept and the count relearned.
+ * complete positive answer to that very request, of at most [MAX_LINES] lines, all from the module addressed.
  *
- * The point of a count is a quicker reply. Should an adapter take the digit to mean something else and wait longer
- * than it did for the plain request, that shows in the time: [MAX_SLOWER] counted replies in a row that each took
- * over [SLOWER_MARGIN_MS] longer than their request's plain reply also end the counts for the connection.
+ * Two things can go wrong, and both are watched on every counted reply:
+ * - The reply is not one complete positive answer to the request: it was cut short (the answer has more lines than
+ *   the one the count came from), or it is something else (a refusal, a "please wait", another request's late answer).
+ *   It is dropped, never stored; the count is forgotten, so the request goes out plain again; and after
+ *   [MAX_DROPPED] of those the connection goes on without counts.
+ * - The reply is right but no quicker: an adapter may take the digit to mean something else and wait longer than it
+ *   did for the plain request. A request whose counted reply took over [SLOWER_MARGIN_MS] longer than its plain one
+ *   [MAX_SLOWER] times in a row is asked plain for the rest of the connection.
  */
 internal class QuickReplies(private val enabled: Boolean) {
     private val lines = HashMap<Pair<Int, String>, Int>()
     /** What the plain reply the count was learned from took. */
     private val plainMs = HashMap<Pair<Int, String>, Long>()
-    private var slowerRun = 0
+    private val slowerRun = HashMap<Pair<Int, String>, Int>()
+    /** Requests that stay plain: their counted replies were slower. */
+    private val plainOnly = HashSet<Pair<Int, String>>()
     private var countedMsSum = 0L
     private var plainMsSum = 0L
     private var plainReplies = 0
-
-    /** Why the counts were turned off ("cut short" or "slower"), or null. */
-    var offReason: String? = null
-        private set
 
     var on = enabled
         private set
@@ -39,8 +39,11 @@ internal class QuickReplies(private val enabled: Boolean) {
         private set
     var counted = 0
         private set
-    var cutShort = 0
+    var dropped = 0
         private set
+    val slowerRequests: Int get() = plainOnly.size
+
+    enum class Verdict { KEEP, KEEP_BUT_SLOWER, DROP, DROP_AND_OFF }
 
     /** The line count to send after [cmd] to the module answering with [header], or null to send it plain. */
     fun countFor(header: Int, cmd: String): Int? {
@@ -54,53 +57,48 @@ internal class QuickReplies(private val enabled: Boolean) {
         if (!eligible(cmd)) return
         plainMsSum += tookMs
         plainReplies++
-        if (!on) return
-        val whole = frames.size in 1..MAX_LINES && frames.all { it.header == header } && complete(header, frames)?.let { positive(cmd, it) } == true
-        if (whole) {
-            lines[header to cmd] = frames.size
-            plainMs[header to cmd] = tookMs
-        }
+        val key = header to cmd
+        if (!on || key in plainOnly || !whole(header, cmd, frames)) return
+        lines[key] = frames.size
+        plainMs[key] = tookMs
     }
 
     /**
-     * Takes the frames of a reply to [cmd] that was sent with a count and took [tookMs]. False: the reply was cut
-     * short and must be dropped. Either way [offReason] says afterwards whether this reply ended the counts.
+     * Takes the frames of a reply to [cmd] that was sent with a count and took [tookMs]. A DROP reply must not be
+     * used; KEEP_BUT_SLOWER says this request just went back to plain for good.
      */
-    fun accept(header: Int, cmd: String, frames: List<CanFrame>, tookMs: Long): Boolean {
+    fun accept(header: Int, cmd: String, frames: List<CanFrame>, tookMs: Long): Verdict {
         val key = header to cmd
         countedMsSum += tookMs
-        if (complete(header, frames) == null) {
+        if (!whole(header, cmd, frames)) {
             lines.remove(key)
-            cutShort++
-            if (cutShort >= MAX_CUT_SHORT) turnOff("cut short")
-            return false
+            dropped++
+            if (dropped < MAX_DROPPED) return Verdict.DROP
+            on = false
+            lines.clear()
+            return Verdict.DROP_AND_OFF
         }
+        // Whole, with fewer lines than counted: the adapter sat out its timeout for it. Count anew from this reply.
+        lines[key] = frames.size
         val slower = plainMs[key]?.let { tookMs > it + SLOWER_MARGIN_MS } == true
-        slowerRun = if (slower) slowerRun + 1 else 0
-        if (slowerRun >= MAX_SLOWER) turnOff("slower")
-        if (frames.size != lines[key]) {
-            // Complete, but another shape than counted (e.g. a refusal): keep it, and count anew from it.
-            val took = plainMs[key]
-            lines.remove(key)
-            val whole = on && frames.size in 1..MAX_LINES && frames.all { it.header == header } && complete(header, frames)?.let { positive(cmd, it) } == true
-            if (whole && took != null) lines[key] = frames.size
+        if (!slower) {
+            slowerRun.remove(key)
+            return Verdict.KEEP
         }
-        return true
-    }
-
-    private fun turnOff(reason: String) {
-        if (!on) return
-        on = false
-        offReason = reason
-        lines.clear()
+        val run = (slowerRun[key] ?: 0) + 1
+        slowerRun[key] = run
+        if (run < MAX_SLOWER) return Verdict.KEEP
+        lines.remove(key)
+        plainOnly += key
+        return Verdict.KEEP_BUT_SLOWER
     }
 
     /** For the trip's `quick_replies` event; null when the setting is off. The request counters restart. */
     fun summaryAndReset(): String? {
         val text = if (!enabled) null else {
             fun avg(sum: Long, n: Int) = if (n > 0) "${sum / n} ms" else "none"
-            "$counted of $requests requests counted, $cutShort cut short; on average a counted reply took " +
-                "${avg(countedMsSum, counted)}, a plain one ${avg(plainMsSum, plainReplies)}"
+            "$counted of $requests requests counted, $dropped dropped, $slowerRequests back to plain for being slower; " +
+                "on average a counted reply took ${avg(countedMsSum, counted)}, a plain one ${avg(plainMsSum, plainReplies)}"
         }
         requests = 0
         counted = 0
@@ -110,23 +108,36 @@ internal class QuickReplies(private val enabled: Boolean) {
         return text
     }
 
-    private fun complete(header: Int, frames: List<CanFrame>): ByteArray? =
-        reassembleAll(frames)[header]?.singleOrNull()?.takeIf { it.isNotEmpty() }
-
-    private fun positive(cmd: String, message: ByteArray): Boolean =
-        (message[0].toInt() and 0xFF) == cmd.take(2).toInt(16) + 0x40
+    /** One complete positive answer to [cmd], of 1 to [MAX_LINES] lines, every line from [header]. */
+    private fun whole(header: Int, cmd: String, frames: List<CanFrame>): Boolean {
+        if (frames.size !in 1..MAX_LINES || frames.any { it.header != header }) return false
+        val message = reassembleAll(frames)[header]?.singleOrNull() ?: return false
+        return answers(cmd, message)
+    }
 
     companion object {
         /** One hex digit: at most 15 lines. */
         const val MAX_LINES = 15
-        const val MAX_CUT_SHORT = 3
+        const val MAX_DROPPED = 3
         /** A counted reply this much slower than the plain one was: the count did not help. */
         const val SLOWER_MARGIN_MS = 25L
-        const val MAX_SLOWER = 5
-        /** After a cut-short reply: time for the rest of that message to pass before the next request. */
+        const val MAX_SLOWER = 2
+        /** After a dropped reply: time for the rest of that answer, or a late one, to pass before the next request. */
         const val SETTLE_MS = 100L
 
         /** Only the two services the trip polls; what the command guard allows a count on. */
         fun eligible(cmd: String): Boolean = cmd.length >= 4 && (cmd.startsWith("01") || cmd.startsWith("22"))
+
+        /**
+         * Whether [message] is the positive answer to [cmd]: the service byte plus 0x40, then the request's own
+         * identifier (Mode 01: its first PID; Mode 22: its two-byte data identifier).
+         */
+        fun answers(cmd: String, message: ByteArray): Boolean {
+            val request = cmd.chunked(2).map { it.toInt(16) }
+            val echo = if (request[0] == 0x22) 3 else 2
+            if (request.size < echo || message.size < echo) return false
+            if ((message[0].toInt() and 0xFF) != request[0] + 0x40) return false
+            return (1 until echo).all { (message[it].toInt() and 0xFF) == request[it] }
+        }
     }
 }

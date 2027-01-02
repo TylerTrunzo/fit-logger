@@ -230,8 +230,9 @@ fun SettingsScreen(
         }
         Text(
             "Tells the adapter how many lines each answer has, so it stops waiting once it has them. Readings should come about twice as often. " +
-                "The app asks the car for exactly the same things as before. Not yet tried on this car: if answers come back incomplete or slower, " +
-                "the app goes back to the normal way by itself for the rest of the drive and notes it in the export's Events sheet.",
+                "The app asks the car for exactly the same things as before. Not yet tried on this car: an answer that comes back incomplete is thrown away, " +
+                "never stored, and after three of those the app goes back to the normal way by itself for the rest of the drive. " +
+                "The export's Events sheet says what happened.",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)

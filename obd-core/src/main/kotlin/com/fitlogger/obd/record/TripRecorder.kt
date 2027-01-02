@@ -300,19 +300,23 @@ internal class Recorder(
             quick.learn(header, cmd, frames, tookMs)
             return frames
         }
-        val wasOn = quick.on
-        val whole = quick.accept(header, cmd, frames, tookMs)
-        if (!whole) event("quick_reply_cut_short", "${headerName(header)} $cmd: asked for $count lines, the reply was longer; asked plain again")
-        if (wasOn && !quick.on) {
-            val why = if (quick.offReason == "slower") {
-                "${QuickReplies.MAX_SLOWER} counted replies in a row were slower than the plain ones"
-            } else {
-                "${QuickReplies.MAX_CUT_SHORT} replies cut short"
+        val name = "${headerName(header)} $cmd"
+        when (quick.accept(header, cmd, frames, tookMs)) {
+            QuickReplies.Verdict.KEEP -> return frames
+            QuickReplies.Verdict.KEEP_BUT_SLOWER -> {
+                // Said for the first few only: an adapter that is slower with every count would fill the events.
+                if (quick.slowerRequests <= MAX_SLOWER_EVENTS) {
+                    event("quick_reply_slower", "$name: with a line count the answer took $tookMs ms, longer than without; asked plain from now on")
+                }
+                return frames
             }
-            event("quick_replies_off", "$why; the rest of this connection asks without line counts")
+            QuickReplies.Verdict.DROP -> event("quick_reply_dropped", "$name: asked for $count lines, the answer was not complete; dropped, asked plain again")
+            QuickReplies.Verdict.DROP_AND_OFF -> {
+                event("quick_reply_dropped", "$name: asked for $count lines, the answer was not complete; dropped, asked plain again")
+                event("quick_replies_off", "${QuickReplies.MAX_DROPPED} answers dropped; the rest of this connection asks without line counts")
+            }
         }
-        if (whole) return frames
-        // The rest of the cut-short message may still be on the wire: let it pass before the next request.
+        // The rest of the answer, or a late one, may still be on the wire: let it pass before the next request.
         delay(QuickReplies.SETTLE_MS)
         return null
     }
@@ -717,6 +721,7 @@ internal class Recorder(
         /** ATRV's reply timeout outside the crank watch (the session's default). */
         const val ATRV_TIMEOUT_MS = 2_000L
         const val MULTI_FAILS_TO_FALLBACK = 3
+        const val MAX_SLOWER_EVENTS = 5
         /** No-response closes as `engine_off` when the last running-RPM reading is at most this old at the last answer. */
         const val KEY_OFF_RPM_WINDOW_MS = 5_000L
         /** PID 31 has 1 km resolution and a SLOW reading can be up to 15 s old: smaller differences are not driving. */
