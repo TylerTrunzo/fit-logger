@@ -27,6 +27,13 @@ class ReadmeTest {
     }
 
     @Test
+    fun readmeSaysWhereCodeMeaningsComeFrom() {
+        val md = Readme.markdown("1.0", "2026-11-08T06:00:00Z", "r")
+        assertTrue("generic SAE descriptions from the app's built-in table" in md)
+        assertTrue("maker-specific codes have none" in md)
+    }
+
+    @Test
     fun readmeDocumentsWarningsWeatherTagsAndDriveProfile() {
         val md = Readme.markdown("1.0", "2026-11-08T06:00:00Z", "r")
         assertTrue("Warnings" in md && "Drive Context" in md)

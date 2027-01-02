@@ -64,6 +64,23 @@ class CommandGuardTest {
         assertRefused(TRIP, bad)
     }
 
+    /**
+     * One more hex digit after a Mode 01 or Mode 22 request is for the adapter, not the car: how many reply lines to
+     * wait for (1 to F), so it can answer without its final wait. The request itself must still pass.
+     */
+    @Test
+    fun allowsAReplyLineCountOnTripReadings() {
+        val ok = listOf("010C1", "010C0D6611490B3", "2226119", "22 2611 F", "2240041")
+        assertAllowed(TRIP, ok)
+        assertAllowed(SCAN, ok)
+        val bad = listOf(
+            "010C0", "22261110", "031", "071", "0A1", "09021", "06011", "0100112233445566 1", "22F11", "041", "2E26111",
+            "ATZ1", "010CG", "1A871", "0202001",
+        )
+        assertRefused(TRIP, bad)
+        assertRefused(SCAN, bad)
+    }
+
     @Test
     fun refusesAdapterTransmit() {
         val bad = listOf(

@@ -112,6 +112,20 @@ class BlockSchedulerTest {
         assertEquals(0, learningBudgetMs(1_200, stopped = false))
         assertEquals(450, learningBudgetMs(50, stopped = true))
         assertEquals(500, learningBudgetMs(300, stopped = true))
+        // Carried-over time: a short round's unused share is added to the next round's.
+        assertEquals(20, learningBudgetMs(20, stopped = false, carryMs = 0))
+        assertEquals(120, learningBudgetMs(20, stopped = false, carryMs = 100))
+        assertEquals(100, learningBudgetMs(700, stopped = false, carryMs = 200))
+    }
+
+    @Test fun shortRoundsSaveUpTheirShareForABlockRead() {
+        // A 20 ms round earns 20 ms (moving); nothing read: all of it is carried.
+        assertEquals(20, learningCarryMs(20, stopped = false, carryMs = 0, spentMs = 0))
+        assertEquals(30, learningCarryMs(20, stopped = false, carryMs = 60, spentMs = 50))
+        // A turn that ran over (the once-a-second priority reads, a slow block) is forgiven, as without quick replies.
+        assertEquals(0, learningCarryMs(20, stopped = false, carryMs = 0, spentMs = 170))
+        // Saved time does not grow without limit.
+        assertEquals(BlockScheduler.CARRY_MAX_MS, learningCarryMs(600, stopped = true, carryMs = 150, spentMs = 0))
     }
 
     @Test
@@ -348,6 +362,34 @@ class BlockSchedulerTest {
         HondaBlocks.cluster.filter { it != raw }.forEach { c.onRead(it, 117_000, ok = true) }
         assertNull(c.next(ClusterSchedule.RAW_EVERY_MS - 1))
         assertEquals(raw, c.next(ClusterSchedule.RAW_EVERY_MS))
+    }
+
+    /**
+     * While a Learning test runs every cluster block is due again after 5 s, with no gap between cluster reads, so a
+     * switch held for half a minute shows up in blocks otherwise read every two minutes.
+     */
+    @Test
+    fun boostedEveryClusterBlockIsDueEveryFiveSeconds() {
+        val c = ClusterSchedule.all()
+        HondaBlocks.cluster.forEach { c.onRead(it, 0, ok = true) }
+        assertNull(c.next(ClusterSchedule.BOOST_EVERY_MS - 1, boost = true))
+        assertNull(c.next(ClusterSchedule.BOOST_EVERY_MS, boost = false), "without the boost nothing is due yet")
+        val order = ArrayList<BlockId>()
+        var t = ClusterSchedule.BOOST_EVERY_MS
+        while (true) {
+            val id = c.next(t, boost = true) ?: break
+            order += id
+            c.onRead(id, t, ok = true)
+            t += 100 // no two-second gap while boosted
+        }
+        assertEquals(HondaBlocks.cluster.toSet(), order.toSet())
+        assertEquals(HondaBlocks.cluster.size, order.size, "each once, then nothing is due")
+        // A block that keeps refusing still backs off.
+        val raw = cluster(0x7010)
+        repeat(ClusterSchedule.MISSES_TO_BACKOFF) { c.onRead(raw, 10_000, ok = false) }
+        HondaBlocks.cluster.filter { it != raw }.forEach { c.onRead(it, 10_000, ok = true) }
+        assertNull(c.next(10_000 + ClusterSchedule.BOOST_EVERY_MS - 1, boost = true))
+        assertTrue(c.next(10_000 + ClusterSchedule.BOOST_EVERY_MS, boost = true) != raw)
     }
 
     @Test

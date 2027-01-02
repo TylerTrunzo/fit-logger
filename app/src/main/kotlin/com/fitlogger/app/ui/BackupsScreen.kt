@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -69,6 +70,16 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
     var working by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<RestorePlan.Ready?>(null) }
+    var newBackup by remember { mutableStateOf<Uri?>(null) }
+
+    /** Hands the backup file itself (already in Downloads) to the share sheet: no copy is made. */
+    fun share(uri: Uri) {
+        try {
+            ExportFiles.share(context, listOf(uri), ExportFiles.MIME_ZIP, title = "Share backup")
+        } catch (e: Exception) {
+            message = "Could not share the backup: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
 
     LaunchedEffect(resumeTick, refresh) {
         lastMs = Prefs.lastBackupMs(context)
@@ -142,6 +153,7 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+        StorageBanner(resumeTick to refresh)
         Text("Backups", style = MaterialTheme.typography.headlineMedium)
         Text("Last backup: " + (lastMs?.let { localTime(it) } ?: "never"))
         Text(
@@ -151,6 +163,10 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
         Text(
             "A backup is made automatically once a day after a new trip (not while logging), and saved to ${ExportFiles.BACKUP_DIR}. " +
                 "The 7 newest and the newest of each of the last 12 months are kept.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            "A backup kept only on this phone is lost with the phone, so share it somewhere else now and then.",
             style = MaterialTheme.typography.bodyMedium,
         )
 
@@ -164,6 +180,7 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
                 }
                 working = "Backing up..."
                 message = null
+                newBackup = null
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         manager.backupNow().also { r -> if (r.isSuccess) runCatching { manager.pruneNow() } }
@@ -172,6 +189,7 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
                         onSuccess = { "Backup saved to ${ExportFiles.BACKUP_DIR}" },
                         onFailure = { if (it is IllegalStateException) (it.message ?: "Stop logging first") else "Could not back up: ${it.message ?: it.javaClass.simpleName}" },
                     )
+                    newBackup = result.getOrNull()
                     working = null
                     refresh++
                 }
@@ -190,18 +208,33 @@ fun BackupsScreen(resumeTick: Int, onBack: () -> Unit) {
         working?.let { Text(it) }
         message?.let { Text(it, color = if (it.startsWith("Backup saved")) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error) }
 
+        newBackup?.let { uri ->
+            Button(onClick = { share(uri) }, modifier = Modifier.fillMaxWidth()) { Text("Share this new backup") }
+        }
+
         Text("Backups on this phone", style = MaterialTheme.typography.titleMedium)
         val list = backups
         when {
             list == null -> Text("Loading...")
             list.isEmpty() -> Text("No backups yet. Backups from an earlier install can be picked with \"Restore from backup…\".")
             else -> {
+                // The new backup's own button above already shares the latest one.
+                if (newBackup == null) {
+                    OutlinedButton(onClick = { share(manager.uri(list.first())) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Share latest backup")
+                    }
+                }
                 Text("Tap a backup to restore it.", style = MaterialTheme.typography.bodyMedium)
                 list.forEach { b ->
                     Card(Modifier.fillMaxWidth().clickable(enabled = working == null) { startRestore(manager.uri(b)) }) {
-                        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(localTime(b.createdMs), fontSize = 18.sp)
                             Text(formatMb(b.sizeBytes), fontSize = 18.sp)
+                            TextButton(onClick = { share(manager.uri(b)) }) { Text("Share") }
                         }
                     }
                 }

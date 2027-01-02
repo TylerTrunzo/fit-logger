@@ -8,6 +8,7 @@ import com.fitlogger.obd.honda.HondaBlocks
 import com.fitlogger.obd.honda.ClusterSchedule
 import com.fitlogger.obd.honda.PriorityBlocks
 import com.fitlogger.obd.honda.learningBudgetMs
+import com.fitlogger.obd.honda.learningCarryMs
 
 // Honda learning in the trip recorder: raw Mode 22 block reads in the time the standard polling leaves, and the
 // cluster's blocks (the odometer on every Honda trip, the others with learning on).
@@ -68,7 +69,12 @@ internal suspend fun Recorder.readBlock(id: BlockId): ByteArray? {
  */
 internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, priority: PriorityBlocks, standardMs: Long) {
     val start = clock()
-    val budget = learningBudgetMs(standardMs, isStopped(start))
+    val stopped = isStopped(start)
+    // Quick replies: rounds are short, so they pool their share ([learningCarryMs]), and a read is estimated at what
+    // reads have taken lately instead of the fixed 50 ms. Without quick replies both are as they always were.
+    val carry = if (quickReplies) learnCarryMs else 0L
+    val est = if (quickReplies) blockReadMs else BlockScheduler.EST_READ_MS
+    val budget = learningBudgetMs(standardMs, stopped, carry)
     var outcome = ReadOutcome.READ
     for (id in priority.due(start)) {
         outcome = readFitting(id, standardMs + clock() - start) { t, data -> priority.onRead(id, t, data != null) }
@@ -76,14 +82,17 @@ internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, priority: Pr
     }
     if (!outcome.stops) {
         val now = clock()
-        for (id in scheduler.next(now, (budget - (now - start)).coerceAtLeast(0))) {
+        // The scheduler counts reads at EST_READ_MS each: scale what is left so it counts them at [est].
+        val left = (budget - (now - start)).coerceAtLeast(0) * BlockScheduler.EST_READ_MS / est
+        for (id in scheduler.next(now, left)) {
             val spent = clock() - start
-            if (spent + BlockScheduler.EST_READ_MS > budget) break
+            if (spent + est > budget) break
             if (readFitting(id, standardMs + spent) { t, data -> scheduler.onRead(id, t, data) }.stops) break
         }
     }
     // Switch back here so the switch counts as learning time, not as the next standard round's.
     select(HondaBlocks.ENGINE_RESPONSE)
+    if (quickReplies) learnCarryMs = learningCarryMs(standardMs, stopped, carry, clock() - start)
 }
 
 /**
@@ -93,7 +102,7 @@ internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, priority: Pr
  * counts it in `poll_stat`, and addresses the engine again.
  */
 internal suspend fun Recorder.clusterTurn(schedule: ClusterSchedule, roundStart: Long) {
-    val id = schedule.next(clock()) ?: return
+    val id = schedule.next(clock(), clusterBoost()) ?: return
     readFitting(id, clock() - roundStart) { t, data -> schedule.onRead(id, t, data != null) }
     select(HondaBlocks.ENGINE_RESPONSE)
 }
@@ -121,10 +130,13 @@ private suspend fun Recorder.readFitting(id: BlockId, usedMs: Long, onRead: (Lon
     if (!select(h)) return ReadOutcome.SWITCH_FAILED
     val s = stat(h, BLOCK_STAT_BASE or id.did)
     s.requests++
+    val sentAt = clock()
     val data = readBlock(id)
     val t = clock()
     onRead(t, data)
     if (data != null) {
+        // A running estimate of what an answered read takes (a silent one is the adapter's timeout, not a read).
+        blockReadMs = ((3 * blockReadMs + (t - sentAt)) / 4).coerceIn(BlockScheduler.MIN_READ_MS, BlockScheduler.EST_READ_MS)
         s.answered++
         addRaw(t, headerName(h), "did_%04x".format(id.did), data)
     }

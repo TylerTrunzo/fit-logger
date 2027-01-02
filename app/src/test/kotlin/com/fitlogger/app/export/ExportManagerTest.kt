@@ -1,5 +1,6 @@
 package com.fitlogger.app.export
 
+import com.fitlogger.obd.pids.DtcMeanings
 import com.fitlogger.app.data.FakeTripStore
 import com.fitlogger.app.data.WeatherEntity
 import com.fitlogger.obd.DiscoveryReport
@@ -81,6 +82,52 @@ class ExportManagerTest {
         assertEquals(12_345.0, odo.getRow(1).getCell(1).numericCellValue)
         assertEquals(12_345.0, wb.getSheet("Trip Summary").getRow(1).getCell(6).numericCellValue, "start odometer")
         assertEquals("P0420", wb.getSheet("Codes & Tests").getRow(1).map { it.toString() }.first { it == "P0420" })
+        val codes = wb.getSheet("Codes & Tests")
+        assertEquals(listOf("trip_id", "drive_id", "time_local", "kind", "code", "value", "meaning"), codes.getRow(0).map { it.stringCellValue })
+        assertEquals(DtcMeanings.meaning("P0420"), codes.getRow(1).getCell(6).stringCellValue)
+    }
+
+    @Test fun onlyDtcRowsGetAMeaning() = runBlocking {
+        val id = trip(nov3)
+        store.insertOnce(id, OncePerTripRecord(nov3 + 60, "dtc_pending", "18DAF11D:P0300", "trip_start"))
+        store.insertOnce(id, OncePerTripRecord(nov3 + 70, "readiness", "dtc_count", "1"))
+        store.insertOnce(id, OncePerTripRecord(nov3 + 80, "dtc_stored", "P1456", "trip_start"))
+        val bos = ByteArrayOutputStream()
+        manager.writeWorkbook(bos, 0, Long.MAX_VALUE)
+        val sheet = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray())).getSheet("Codes & Tests")
+        val meanings = (1..sheet.lastRowNum).map { sheet.getRow(it).getCell(6)?.toString().orEmpty() }
+        assertEquals(listOf(DtcMeanings.meaning("P0420"), DtcMeanings.meaning("P0300"), "", ""), meanings)
+    }
+
+    /** The detailed workbook: up to five rows a second, each holding only what was read in that fifth of a second. */
+    @Test fun detailedWorkbookHasARowPerFifthOfASecond() = runBlocking {
+        trip(nov3)
+        val bos = ByteArrayOutputStream()
+        manager.writeWorkbook(bos, 0, Long.MAX_VALUE, binMs = ExportManager.DETAILED_BIN_MS)
+        val wb = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray()))
+        val readings = wb.getSheet("All Readings")
+        // 10 speed samples half a second apart: a row each. The two GPS fixes fall into two of those rows.
+        assertEquals(10, readings.lastRowNum)
+        assertEquals((0 until 10).map { 30.0 + it }, (1..10).map { readings.getRow(it).getCell(3).numericCellValue }, "no averaging across half seconds")
+        assertEquals(44.8, readings.getRow(1).getCell(4).numericCellValue, 1e-9)
+        assertEquals(null, readings.getRow(2).getCell(4))
+        assertEquals(44.9, readings.getRow(3).getCell(4).numericCellValue, 1e-9)
+        // The time cell keeps the fraction of the second and is shown with it.
+        val t1 = readings.getRow(1).getCell(2)
+        val t2 = readings.getRow(2).getCell(2)
+        // A row's time is the start of its fifth of a second: the samples at 0 and 500 ms are in the rows of 0 and 400 ms.
+        assertEquals(0.4 / 86_400, t2.numericCellValue - t1.numericCellValue, 1e-9)
+        assertTrue(t1.cellStyle.dataFormatString.endsWith("ss.000"), t1.cellStyle.dataFormatString)
+        val readme = wb.getSheet("README")
+        val rows = (0..readme.lastRowNum).map { r -> readme.getRow(r).map { it.stringCellValue } }
+        assertTrue(rows.any { it[1] == "Detailed export" && "fifth of a second" in it[2] }, "the README says what the rows are")
+        // The normal workbook is unchanged: one row a second, no such note.
+        val plain = ByteArrayOutputStream()
+        manager.writeWorkbook(plain, 0, Long.MAX_VALUE)
+        val pw = XSSFWorkbook(ByteArrayInputStream(plain.toByteArray()))
+        assertEquals(5, pw.getSheet("All Readings").lastRowNum)
+        assertTrue((0..pw.getSheet("README").lastRowNum).none { pw.getSheet("README").getRow(it).getCell(1).stringCellValue == "Detailed export" })
+        assertTrue(pw.getSheet("All Readings").getRow(1).getCell(2).cellStyle.dataFormatString.endsWith("ss"))
     }
 
     @Test fun zipHasAllFiles() = runBlocking {
@@ -101,6 +148,9 @@ class ExportManagerTest {
             val wb = XSSFWorkbook(ByteArrayInputStream(entries.getValue("fit-logger.xlsx")))
             assertEquals("README", wb.getSheetName(0))
             assertEquals("sqlite", String(entries.getValue("fit.db")))
+            val codes = String(entries.getValue("codes_and_tests.csv"), Charsets.UTF_8).split("\r\n")
+            assertEquals("trip_id,drive_id,time_utc,time_local,kind,code,value,meaning", codes[0].removePrefix("\uFEFF"))
+            assertTrue(DtcMeanings.meaning("P0420")!! in codes[1], codes[1])
             val summary = String(entries.getValue("trips_summary.csv"), Charsets.UTF_8)
             assertTrue(summary.startsWith("trip_id,drive_id,"), summary)
             assertTrue(summary.contains("\r\n"))

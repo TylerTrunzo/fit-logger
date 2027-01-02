@@ -26,6 +26,32 @@ class LiveAlertsTest {
         assertEquals("Coolant 114 °C (limit 113 °C)", w[0].detail)
     }
 
+    @Test fun cvtFluidHotForTwentySeconds() {
+        val a = LiveAlerts(previousMilOn = false)
+        assertTrue(run(a, 0, 60, "cvt_fluid_temp" to 119.0).isEmpty(), "under the limit")
+        assertTrue(run(a, 61, 80, "cvt_fluid_temp" to 121.0).isEmpty())
+        val w = a.update(snap(81_000, "cvt_fluid_temp" to 121.0), 81_000)
+        assertEquals(1, w.size)
+        assertEquals("cvt", w[0].rule)
+        assertTrue(w[0].live)
+        assertEquals(121.0, w[0].value)
+        assertEquals(120.0, w[0].threshold)
+        assertEquals("CVT fluid 121 °C (the app's own limit 120 °C)", w[0].detail)
+        assertTrue(run(a, 82, 300, "cvt_fluid_temp" to 125.0).isEmpty(), "once per trip")
+    }
+
+    @Test fun cvtFluidHoldResetsWhenItCoolsOrTheReadingStops() {
+        val a = LiveAlerts(previousMilOn = false)
+        assertTrue(run(a, 0, 15, "cvt_fluid_temp" to 122.0).isEmpty())
+        assertTrue(run(a, 16, 17, "cvt_fluid_temp" to 110.0).isEmpty())
+        assertTrue(run(a, 18, 36, "cvt_fluid_temp" to 122.0).isEmpty())
+        // The reading goes stale (Honda readings off, or the block stopped answering): the hold starts over.
+        val stale = snap(36_000, "cvt_fluid_temp" to 122.0)
+        assertTrue(a.update(stale, 50_000).isEmpty())
+        assertTrue(run(a, 51, 70, "cvt_fluid_temp" to 122.0).isEmpty())
+        assertEquals(1, run(a, 71, 72, "cvt_fluid_temp" to 122.0).size)
+    }
+
     @Test fun overheatOnlyOnce() {
         val a = LiveAlerts(previousMilOn = false)
         val all = run(a, 0, 120, "coolant_1" to 115.0)

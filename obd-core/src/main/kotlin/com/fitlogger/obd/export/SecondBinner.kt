@@ -7,8 +7,10 @@ object SecondBinner {
     /**
      * Numeric samples of [keys] are averaged within each UTC second (second start ms = tMs floored to 1000). A key with
      * no reading in a second is absent from that second's map; seconds with no reading at all are skipped.
+     * [binMs] makes the bins shorter than a second (the detailed export uses a fifth of a second).
      */
-    fun bins(samples: Sequence<Sample>, keys: List<String>): Sequence<Pair<Long, Map<String, Double>>> = sequence {
+    fun bins(samples: Sequence<Sample>, keys: List<String>, binMs: Long = 1000L): Sequence<Pair<Long, Map<String, Double>>> = sequence {
+        require(binMs > 0) { "binMs $binMs" }
         val wanted = keys.toHashSet()
         var cur = Long.MIN_VALUE
         var sums = HashMap<String, Double>()
@@ -25,7 +27,7 @@ object SecondBinner {
         for (s in samples) {
             val v = s.value ?: continue
             if (s.key !in wanted) continue
-            val sec = Math.floorDiv(s.tMs, 1000L) * 1000L
+            val sec = Math.floorDiv(s.tMs, binMs) * binMs
             if (sec != cur) {
                 flush()
                 cur = sec

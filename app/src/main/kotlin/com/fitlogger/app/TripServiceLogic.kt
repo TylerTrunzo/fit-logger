@@ -1,7 +1,10 @@
 package com.fitlogger.app
 
+import com.fitlogger.app.backup.StorageLevel
+import com.fitlogger.app.backup.StorageSpace
 import com.fitlogger.app.ui.Units
 import com.fitlogger.obd.record.RecorderStatus
+import com.fitlogger.obd.record.TripEvent
 import java.util.Locale
 
 /** [ServiceState.lastError] while the search that follows a lost link runs; cleared when the adapter connects. */
@@ -9,6 +12,24 @@ internal const val ADAPTER_LOST_NOTE = "adapter lost – looking again"
 
 /** How soon after a lost link the follow-up search has to start for [ADAPTER_LOST_NOTE] to apply. */
 internal const val ADAPTER_LOST_NOTE_MS = 30_000L
+
+/**
+ * The low-storage check made once at a trip start: when free space is LOW or CRITICAL, [notify]s the owner and
+ * [record]s a `low_storage` event. [read] gives (free bytes, database bytes). Every failure is swallowed, each step on
+ * its own: a full phone that refuses the event must not lose the notification, and nothing may reach the recording.
+ */
+internal fun warnIfStorageLow(
+    tMs: Long,
+    read: () -> Pair<Long, Long>,
+    notify: (StorageLevel, String) -> Unit,
+    record: (TripEvent) -> Unit,
+) {
+    val (free, db) = runCatching(read).getOrNull() ?: return
+    val level = StorageSpace.level(free, db)
+    val message = StorageSpace.message(level, free) ?: return
+    runCatching { notify(level, message) }
+    runCatching { record(TripEvent(tMs, "low_storage", "${StorageSpace.freeText(free)} free")) }
+}
 
 /**
  * What [TripService] is doing. [recorder] is the latest recorder status of the current (or last) connection;

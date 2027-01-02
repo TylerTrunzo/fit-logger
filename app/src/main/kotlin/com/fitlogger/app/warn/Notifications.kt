@@ -17,7 +17,11 @@ import com.fitlogger.app.MainActivity
 import com.fitlogger.obd.warn.Warning
 
 /** Text of a live alert notification. */
-internal fun liveAlertText(w: Warning): String = if (w.rule == "coolant") "${w.detail} — pull over when safe" else w.detail
+internal fun liveAlertText(w: Warning): String = when (w.rule) {
+    "coolant" -> "${w.detail} — pull over when safe"
+    "cvt" -> "${w.detail} — ease off, and stop to let it cool if it keeps rising"
+    else -> w.detail
+}
 
 /** Text of the after-trip notification: one line per warning, or "No warnings". */
 internal fun afterTripText(warnings: List<Warning>): String =
@@ -30,6 +34,7 @@ object Notifications {
     private const val TAG = "Notifications"
     private const val ALERT_BASE_ID = 7000
     private const val AFTER_TRIP_BASE_ID = 10_000
+    private const val LOW_STORAGE_ID = 7500
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -75,6 +80,28 @@ object Notifications {
                 .setSilent(warnings.isEmpty())
                 .setAutoCancel(true)
                 .addAction(0, "Tag this trip", tag)
+                .build()
+        }
+    }
+
+    /**
+     * Phone storage warning at a trip start; tapping opens the app. Almost full goes to the urgent channel (trips are
+     * about to be lost), merely low to the ordinary one. One fixed id: a newer warning replaces the older one.
+     */
+    fun lowStorage(context: Context, critical: Boolean, message: String) {
+        post(context, null, LOW_STORAGE_ID) {
+            val open = PendingIntent.getActivity(
+                context, LOW_STORAGE_ID,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            NotificationCompat.Builder(context, if (critical) ALERTS_CHANNEL else AFTER_TRIP_CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle("Free up phone storage")
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setContentIntent(open)
+                .setAutoCancel(true)
                 .build()
         }
     }

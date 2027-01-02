@@ -66,6 +66,12 @@ object Prefs {
     /** Boolean, default true: read the adapter voltage back-to-back while waiting for the engine (applies from the next connection). */
     const val KEY_CRANK_WATCH = "crank_watch"
     const val DEFAULT_CRANK_WATCH = true
+    /**
+     * Boolean, default false: ask the adapter for a known number of reply lines so it answers sooner (applies from
+     * the next connection). Off until the owner turns it on: it has not been tried on the car.
+     */
+    const val KEY_QUICK_REPLIES = "quick_replies"
+    const val DEFAULT_QUICK_REPLIES = false
     /** String: JSON of each Honda block's remembered class (a scheduling hint kept between trips). */
     const val KEY_HONDA_CLASSES = "honda_block_classes"
 
@@ -81,6 +87,7 @@ object Prefs {
     fun hondaLearning(c: Context): Boolean = app(c).getBoolean(KEY_HONDA_LEARNING, DEFAULT_HONDA_LEARNING)
     fun phoneSensors(c: Context): Boolean = app(c).getBoolean(KEY_PHONE_SENSORS, DEFAULT_PHONE_SENSORS)
     fun crankWatch(c: Context): Boolean = app(c).getBoolean(KEY_CRANK_WATCH, DEFAULT_CRANK_WATCH)
+    fun quickReplies(c: Context): Boolean = app(c).getBoolean(KEY_QUICK_REPLIES, DEFAULT_QUICK_REPLIES)
     fun setupDone(c: Context): Boolean = app(c).getBoolean(KEY_SETUP_DONE, false)
     fun lastBackupMs(c: Context): Long? = app(c).getLong(KEY_LAST_BACKUP_MS, -1).takeIf { it >= 0 }
 }

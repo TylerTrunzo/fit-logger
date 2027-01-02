@@ -107,6 +107,8 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
     val range = choice?.range ?: ExportRanges.ALL
     var perMonth by remember { mutableStateOf(true) }
     var smallFiles by remember { mutableStateOf(true) }
+    // Off each time the screen opens: the normal export is what the master workbook and the upload limit expect.
+    var detailed by remember { mutableStateOf(false) }
     var includeDb by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     var progress by remember { mutableStateOf<String?>(null) }
@@ -144,7 +146,9 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
     }
     val offerPerMonth = (estimate ?: 0L) > PER_MONTH_THRESHOLD
     // One workbook of this many rows can pass an upload limit: offer several smaller ones instead.
-    val offerSmallFiles = (estimate ?: 0L) > ExportManager.SMALL_FILE_ROWS
+    val smallFileSeconds = if (detailed) ExportManager.DETAILED_SMALL_FILE_SECONDS else ExportManager.SMALL_FILE_ROWS
+    val offerSmallFiles = (estimate ?: 0L) > smallFileSeconds
+    val binMs = if (detailed) ExportManager.DETAILED_BIN_MS else 1000L
 
     fun start(kind: Kind) {
         result = null
@@ -155,6 +159,8 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
             var newest: Long? = null
             var skipped = 0
             try {
+                // A detailed workbook says so in its name, so it is not taken for the normal one later.
+                val tag = if (detailed) "-detail" else ""
                 val stamp = LocalDateTime.now(zone).format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
                 val (uris, mime) = withContext(Dispatchers.IO) {
                     // Read before writing: a trip that closes while the files are written is not in them.
@@ -165,11 +171,11 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
                         kind == Kind.Zip -> listOf(saveZip(context, manager, range, includeDb, "fit-logger-$stamp.zip", onProgress)) to ExportFiles.MIME_ZIP
                         // Decided from the trips themselves, not from the estimate on screen, which may not be there yet.
                         kind == Kind.Workbook && smallFiles -> {
-                            val ranges = manager.smallFileRanges(range.fromMs, range.toMs)
+                            val ranges = manager.smallFileRanges(range.fromMs, range.toMs, smallFileSeconds)
                             ranges.mapIndexed { i, (a, b) ->
-                                val name = if (ranges.size == 1) "fit-logger-$stamp.xlsx" else "fit-logger-$stamp-part${i + 1}of${ranges.size}.xlsx"
+                                val name = if (ranges.size == 1) "fit-logger-$stamp$tag.xlsx" else "fit-logger-$stamp$tag-part${i + 1}of${ranges.size}.xlsx"
                                 ExportFiles.save(context, name, ExportFiles.MIME_XLSX) { out ->
-                                    manager.writeWorkbook(out, a, b, tripEventsToMs = range.toMs) { p ->
+                                    manager.writeWorkbook(out, a, b, tripEventsToMs = range.toMs, binMs = binMs) { p ->
                                         onProgress(if (ranges.size == 1) p else p.copy(stage = "File ${i + 1} of ${ranges.size}, ${p.stage}"))
                                     }
                                 }
@@ -179,14 +185,14 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
                             val ranges = manager.monthsWithTrips(range.fromMs, range.toMs, zone)
                             ranges.mapIndexed { i, (a, b) ->
                                 val ym = YearMonth.from(Instant.ofEpochMilli(a).atZone(zone))
-                                ExportFiles.save(context, "fit-logger-$ym.xlsx", ExportFiles.MIME_XLSX) { out ->
-                                    manager.writeWorkbook(out, a, b, tripEventsToMs = range.toMs) { p -> onProgress(p.copy(stage = "Month ${i + 1} of ${ranges.size}, ${p.stage}")) }
+                                ExportFiles.save(context, "fit-logger-$ym$tag.xlsx", ExportFiles.MIME_XLSX) { out ->
+                                    manager.writeWorkbook(out, a, b, tripEventsToMs = range.toMs, binMs = binMs) { p -> onProgress(p.copy(stage = "Month ${i + 1} of ${ranges.size}, ${p.stage}")) }
                                 }
                             } to ExportFiles.MIME_XLSX
                         }
                         else -> listOf(
-                            ExportFiles.save(context, "fit-logger-$stamp.xlsx", ExportFiles.MIME_XLSX) { out ->
-                                manager.writeWorkbook(out, range.fromMs, range.toMs, onProgress = onProgress)
+                            ExportFiles.save(context, "fit-logger-$stamp$tag.xlsx", ExportFiles.MIME_XLSX) { out ->
+                                manager.writeWorkbook(out, range.fromMs, range.toMs, binMs = binMs, onProgress = onProgress)
                             },
                         ) to ExportFiles.MIME_XLSX
                     }
@@ -247,6 +253,7 @@ private fun ExportContent(store: RoomTripStore, onBack: () -> Unit) {
             } ?: "Trips are chosen by the day they started, so a drive past midnight stays whole.",
             fontSize = 14.sp,
         )
+        CheckRow("More detail: up to 5 rows a second instead of 1, so quick changes are not averaged away. Files get 2 to 3 times bigger (Excel workbook only)", detailed, !running) { detailed = it }
         if (offerSmallFiles) {
             CheckRow("Small files for uploading: several smaller workbooks instead of one big one (Excel workbook only)", smallFiles, !running) { smallFiles = it }
         }

@@ -1,5 +1,6 @@
 package com.fitlogger.obd.warn
 
+import com.fitlogger.obd.pids.DtcMeanings
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.TripSummary
 import org.junit.jupiter.api.Test
@@ -20,8 +21,9 @@ class WarningRulesTest {
     private fun misfire(c1: Int, c2: Int, c3: Int, c4: Int) =
         listOf(mode06(0xA2, c1), mode06(0xA3, c2), mode06(0xA4, c3), mode06(0xA5, c4))
 
-    private fun coolantTrip(maxC: Double, warmS: Double = 700.0) =
-        PastTrip(summary("coolant_max_c" to maxC, "warm_s" to warmS), emptyList())
+    /** An earlier trip whose coolant reached [atSpeedC] while driving at speed. */
+    private fun coolantTrip(atSpeedC: Double, warmS: Double = 700.0) =
+        PastTrip(summary("coolant_max_c" to atSpeedC, "coolant_max_at_speed_c" to atSpeedC, "warm_s" to warmS), emptyList())
 
     private fun eval(s: TripSummary, once: List<OncePerTripRecord> = emptyList(), h: List<PastTrip> = emptyList()) =
         WarningRules.evaluate(1000L, s, once, h)
@@ -60,42 +62,83 @@ class WarningRulesTest {
         assertTrue(eval(summary("running_module_voltage_max" to 12.9, "running_s" to 200.0)).isEmpty())
     }
 
-    @Test fun coolantFixedBeforeTenTrips() {
-        val h = List(9) { coolantTrip(100.0) }
-        val w = eval(summary("coolant_max_c" to 109.0), h = h)
-        assertEquals(listOf("coolant"), rules(w))
-        assertEquals(108.0, w[0].threshold)
-        assertTrue(eval(summary("coolant_max_c" to 108.0), h = h).isEmpty())
+    @Test fun coolantAboveTheFixedLimitWarnsAtAnySpeed() {
+        for (h in listOf(emptyList(), List(12) { coolantTrip(84.0) })) {
+            val w = eval(summary("coolant_max_c" to 105.0), h = h)
+            assertEquals(listOf("coolant"), rules(w))
+            assertEquals(104.0, w[0].threshold)
+            assertEquals(105.0, w[0].value)
+            assertEquals("Coolant max 105 °C (limit 104 °C at any speed)", w[0].detail)
+            assertTrue(eval(summary("coolant_max_c" to 104.0), h = h).isEmpty())
+        }
     }
 
-    @Test fun coolantNonWarmTripsDoNotCount() {
-        val h = List(9) { coolantTrip(100.0) } + List(5) { coolantTrip(90.0, warmS = 100.0) }
-        assertEquals(108.0, eval(summary("coolant_max_c" to 109.0), h = h)[0].threshold)
+    /**
+     * The owner's two false warnings: long crawls at 5 to 15 km/h where the radiator fan lets the coolant swing up to
+     * 96 °C, against a normal of 83 °C. Hot while crawling is how the car works; only the reading at speed is compared.
+     */
+    @Test fun coolantInATrafficJamIsNotAWarning() {
+        val h = List(12) { coolantTrip(83.0) }
+        assertTrue(eval(summary("coolant_max_c" to 96.0, "coolant_max_at_speed_c" to 85.0), h = h).isEmpty())
+        assertTrue(eval(summary("coolant_max_c" to 92.0, "coolant_max_at_speed_c" to 84.0), h = h).isEmpty())
+        // A trip that never got up to speed has nothing to compare: only the fixed limit applies.
+        assertTrue(eval(summary("coolant_max_c" to 100.0), h = h).isEmpty())
     }
 
-    @Test fun coolantLearnedAfterTenTrips() {
-        val h = List(10) { coolantTrip(100.0) }
-        assertTrue(eval(summary("coolant_max_c" to 107.0), h = h).isEmpty())
-        assertTrue(eval(summary("coolant_max_c" to 108.0), h = h).isEmpty())
-        val w = eval(summary("coolant_max_c" to 109.0), h = h)
+    @Test fun coolantHotAtSpeedWarnsOnceTenTripsAreKnown() {
+        val h = List(10) { coolantTrip(84.0) }
+        assertTrue(eval(summary("coolant_max_c" to 92.0, "coolant_max_at_speed_c" to 92.0), h = h).isEmpty())
+        val w = eval(summary("coolant_max_c" to 96.0, "coolant_max_at_speed_c" to 93.0), h = h)
         assertEquals(listOf("coolant"), rules(w))
-        assertEquals(108.0, w[0].threshold)
-        assertTrue(w[0].detail.contains("normal 100 °C (+8 °C)"), w[0].detail)
+        assertEquals(92.0, w[0].threshold)
+        assertEquals(93.0, w[0].value)
+        assertEquals("Coolant max 93 °C at speed, normal 84 °C (+8 °C)", w[0].detail)
+        // Nine trips are not enough to call anything normal.
+        assertTrue(eval(summary("coolant_max_c" to 100.0, "coolant_max_at_speed_c" to 100.0), h = h.drop(1)).isEmpty())
     }
 
-    @Test fun coolantLearnedUsesMedianOfMostRecent30() {
-        // newest first: 30 trips at 95, then older 10 at 110 that must be ignored
-        val h = List(30) { coolantTrip(95.0) } + List(10) { coolantTrip(110.0) }
-        val w = eval(summary("coolant_max_c" to 104.0), h = h)
+    @Test fun coolantNormalIgnoresTripsThatWereNotWarmOrNeverAtSpeed() {
+        val short = List(5) { coolantTrip(70.0, warmS = 100.0) }
+        val crawl = List(5) { PastTrip(summary("coolant_max_c" to 96.0, "warm_s" to 900.0), emptyList()) }
+        val h = short + crawl + List(10) { coolantTrip(84.0) }
+        assertEquals(92.0, eval(summary("coolant_max_c" to 95.0, "coolant_max_at_speed_c" to 95.0), h = h)[0].threshold)
+    }
+
+    @Test fun coolantNormalIsTheMedianOfTheMostRecent30() {
+        // newest first: 30 trips at 85, then older 10 at 100 that must be ignored
+        val h = List(30) { coolantTrip(85.0) } + List(10) { coolantTrip(100.0) }
+        val w = eval(summary("coolant_max_c" to 94.0, "coolant_max_at_speed_c" to 94.0), h = h)
         assertEquals(listOf("coolant"), rules(w))
-        assertEquals(103.0, w[0].threshold)
+        assertEquals(93.0, w[0].threshold)
+    }
+
+    /** The gearbox: this car reaches 96 to 98 °C on climbs and in slow traffic, so the limit sits well above that. */
+    @Test fun cvtFluidAboveTheLimit() {
+        assertTrue(eval(summary("cvt_fluid_temp_max_c" to 98.0)).isEmpty())
+        assertTrue(eval(summary("cvt_fluid_temp_max_c" to 110.0)).isEmpty())
+        val w = eval(summary("cvt_fluid_temp_max_c" to 111.0))
+        assertEquals(listOf("cvt"), rules(w))
+        assertTrue(!w[0].live)
+        assertEquals(111.0, w[0].value)
+        assertEquals(110.0, w[0].threshold)
+        assertEquals("CVT fluid max 111 °C (the app's own limit 110 °C; this car's usual maximum is 98 °C)", w[0].detail)
+        assertTrue(eval(summary("coolant_max_c" to 90.0)).isEmpty(), "no CVT reading, no warning")
     }
 
     @Test fun newStoredCode() {
         val prev = PastTrip(summary(), listOf(dtc("dtc_stored", "none")))
         val w = eval(summary(), listOf(dtc("dtc_stored", "P0420")), listOf(prev))
         assertEquals(listOf("dtc"), rules(w))
-        assertTrue(w[0].detail.contains("P0420"), w[0].detail)
+        assertEquals("New trouble code: " + DtcMeanings.label("P0420"), w[0].detail)
+    }
+
+    @Test fun newCodeFromAnotherModuleKeepsItsPrefixAndMeaning() {
+        val prev = PastTrip(summary(), listOf(dtc("dtc_stored", "none")))
+        val w = eval(summary(), listOf(dtc("dtc_stored", "18DAF11D:P0420"), dtc("dtc_stored", "P1456")), listOf(prev))
+        assertEquals(
+            "New trouble code: 18DAF11D:${DtcMeanings.label("P0420")}; P1456: no built-in meaning (maker-specific code)",
+            w[0].detail,
+        )
     }
 
     @Test fun samePendingCodeNotNew() {

@@ -16,7 +16,10 @@ data class GuidedStep(
     val revTarget: Int? = null,
 )
 
-/** The spec's 13 groups expanded into their steps, in order (about 15 minutes). */
+/**
+ * The spec's 13 groups expanded into their steps, in order, plus since v0.6.0 the `dash_` group: switches only the
+ * instrument cluster knows about, to find them in its undecoded blocks (about 20 minutes in all).
+ */
 val GUIDED_STEPS: List<GuidedStep> = buildList {
     // 1
     add(GuidedStep("baseline", "Everything off (A/C, fan, lights, defrost). Don't touch anything.", 60))
@@ -61,7 +64,21 @@ val GUIDED_STEPS: List<GuidedStep> = buildList {
     // 12
     add(GuidedStep("loads_all_on", "A/C, fan 4, headlights and rear defrost all on.", 30))
     add(GuidedStep("loads_all_off", "Now all of them off.", 30))
-    // 13
+    // 13, since v0.6.0: what the dashboard shows. Half a minute each: the cluster's blocks come round every 15 s or so.
+    add(GuidedStep("dash_park_brake_off", "Foot on the brake. Release the parking brake.", 30))
+    add(GuidedStep("dash_park_brake_on", "Parking brake back on.", 30))
+    add(GuidedStep("dash_door_open", "Open the driver's door and leave it open.", 30))
+    add(GuidedStep("dash_door_closed", "Close the door.", 30))
+    add(GuidedStep("dash_belt_off", "Unbuckle your seat belt.", 30))
+    add(GuidedStep("dash_belt_on", "Buckle the seat belt again.", 30))
+    add(GuidedStep("dash_signal_left", "Left turn signal on.", 30))
+    add(GuidedStep("dash_signal_right", "Right turn signal on.", 30))
+    add(GuidedStep("dash_signal_off", "Turn signal off.", 20))
+    add(GuidedStep("dash_hazards_on", "Hazard lights on.", 30))
+    add(GuidedStep("dash_hazards_off", "Hazard lights off.", 20))
+    add(GuidedStep("dash_wipers_on", "Front wipers on, slow.", 30))
+    add(GuidedStep("dash_wipers_off", "Wipers off.", 20))
+    // 14
     add(GuidedStep("final_idle", "Everything off. Don't touch anything.", 60))
 }
 

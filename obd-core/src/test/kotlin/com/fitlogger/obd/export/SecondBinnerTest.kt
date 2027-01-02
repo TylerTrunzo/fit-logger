@@ -16,6 +16,21 @@ class SecondBinnerTest {
         assertEquals(850.0, out[0].second.getValue("rpm"), 1e-9)
     }
 
+    /** The detailed export: the same averaging in bins of a fifth of a second, so nearly every reading keeps its own row. */
+    @Test
+    fun finerBinsKeepReadingsApart() {
+        val out = SecondBinner.bins(
+            sequenceOf(s(10_100, "rpm", 800.0), s(10_190, "rpm", 810.0), s(10_450, "rpm", 900.0), s(10_460, "speed", 5.0), s(11_999, "rpm", 700.0)),
+            listOf("rpm", "speed"), binMs = 200,
+        ).toList()
+        assertEquals(listOf(10_000L, 10_400L, 11_800L), out.map { it.first })
+        assertEquals(805.0, out[0].second.getValue("rpm"), 1e-9)
+        assertNull(out[0].second["speed"])
+        assertEquals(mapOf("rpm" to 900.0, "speed" to 5.0), out[1].second)
+        // Times before 1970 still fall into the bin that starts at or before them.
+        assertEquals(-200L, SecondBinner.bins(sequenceOf(s(-1, "rpm", 1.0)), listOf("rpm"), binMs = 200).single().first)
+    }
+
     @Test
     fun emptySecondIsAbsent() {
         val out = SecondBinner.bins(

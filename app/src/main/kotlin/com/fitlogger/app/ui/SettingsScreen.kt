@@ -91,6 +91,7 @@ fun SettingsScreen(
     var hondaLearning by remember { mutableStateOf(Prefs.hondaLearning(context)) }
     var phoneSensors by remember { mutableStateOf(Prefs.phoneSensors(context)) }
     var crankWatch by remember { mutableStateOf(Prefs.crankWatch(context)) }
+    var quickReplies by remember { mutableStateOf(Prefs.quickReplies(context)) }
 
     var typed by remember { mutableStateOf("") }
     var alsoBackups by remember { mutableStateOf(false) }
@@ -215,6 +216,23 @@ fun SettingsScreen(
         }
         Text(
             "While waiting for the engine, reads the battery voltage many times a second to catch the dip while the engine cranks. Turn it off if trips start late or are missed.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)
+
+        Text("Faster recording (trial)", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (quickReplies) "Faster recording is on" else "Faster recording is off", Modifier.weight(1f))
+            Switch(checked = quickReplies, onCheckedChange = {
+                quickReplies = it
+                Prefs.app(context).edit().putBoolean(Prefs.KEY_QUICK_REPLIES, it).apply()
+            })
+        }
+        Text(
+            "Tells the adapter how many lines each answer has, so it stops waiting once it has them. Readings should come about twice as often. " +
+                "The app asks the car for exactly the same things as before. Not yet tried on this car: an answer that comes back incomplete is thrown away, " +
+                "never stored. If that keeps happening, or the adapter does not accept it, the app goes back to the normal way by itself for the rest of the drive. " +
+                "The export's Events sheet says what happened.",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text("Applies from the next connection.", style = MaterialTheme.typography.bodyMedium)

@@ -47,6 +47,10 @@ class BlockScheduler(
         private const val NULL_BACKOFF_AFTER = 3
         /** At least one slot in this many goes to non-moving work. */
         const val NON_MOVING_EVERY = 4
+        /** Quick replies: the most time the block reads may save up from rounds too short for a read. */
+        const val CARRY_MAX_MS = 200L
+        /** Quick replies: the measured time of a block read is used as the estimate, but never less than this. */
+        const val MIN_READ_MS = 10L
     }
 
     private class State(val id: BlockId, val order: Int, var cls: BlockClass) {
@@ -185,6 +189,8 @@ class ClusterSchedule(private val everyMs: Map<BlockId, Long>) {
         const val BACKOFF_MS = 300_000L
         const val MISSES_TO_BACKOFF = 3
         const val MIN_GAP_MS = 2_000L
+        /** While a Learning test runs ([next] with boost): every block this often, and no gap between cluster reads. */
+        const val BOOST_EVERY_MS = 5_000L
         private val GAUGES = setOf(0x7028, 0x702A)
 
         /** Only the odometer: trips with learning off. */
@@ -207,13 +213,18 @@ class ClusterSchedule(private val everyMs: Map<BlockId, Long>) {
     private val misses = HashMap<BlockId, Int>()
     private var lastAnyMs: Long? = null
 
-    /** The block to read now, or null when none is due or the last cluster read is under [MIN_GAP_MS] ago. */
-    fun next(nowMs: Long): BlockId? {
-        if (lastAnyMs.let { it != null && nowMs - it < MIN_GAP_MS }) return null
+    /**
+     * The block to read now, or null when none is due or the last cluster read is under [MIN_GAP_MS] ago. With
+     * [boost] (a Learning test is running, the car is parked) every block is due after [BOOST_EVERY_MS] at the
+     * latest and the gap does not apply: still one cluster read a round at most, so the other readings keep their turn.
+     */
+    fun next(nowMs: Long, boost: Boolean = false): BlockId? {
+        if (!boost && lastAnyMs.let { it != null && nowMs - it < MIN_GAP_MS }) return null
         var best: BlockId? = null
         var bestLate = -1L
-        for ((id, every) in everyMs) {
+        for ((id, normal) in everyMs) {
             val last = lastReadMs[id] ?: return id
+            val every = if (boost) minOf(normal, BOOST_EVERY_MS) else normal
             val wait = if ((misses[id] ?: 0) >= MISSES_TO_BACKOFF) maxOf(every, BACKOFF_MS) else every
             val late = nowMs - last - wait
             if (late > bestLate) {
@@ -236,8 +247,24 @@ class ClusterSchedule(private val everyMs: Map<BlockId, Long>) {
  * Time the learning scheduler may use after a standard round that took [standardMs]: its share, but never more than
  * leaves the round within [BlockScheduler.FAST_TIER_TARGET_MS].
  */
-fun learningBudgetMs(standardMs: Long, stopped: Boolean): Long {
+fun learningBudgetMs(standardMs: Long, stopped: Boolean, carryMs: Long = 0): Long =
+    minOf(
+        learningShareMs(standardMs, stopped) + carryMs.coerceAtLeast(0),
+        (BlockScheduler.FAST_TIER_TARGET_MS - standardMs).coerceAtLeast(0),
+    )
+
+/** The block reads' share of a round whose standard part took [standardMs], before any cap. */
+private fun learningShareMs(standardMs: Long, stopped: Boolean): Long {
     val share = if (stopped) BlockScheduler.STOPPED_BUDGET else BlockScheduler.BUDGET
-    val byShare = (standardMs * share / (1 - share)).toLong()
-    return minOf(byShare, (BlockScheduler.FAST_TIER_TARGET_MS - standardMs).coerceAtLeast(0))
+    return (standardMs * share / (1 - share)).toLong()
 }
+
+/**
+ * Quick replies make rounds short, often too short for a block read on their own. What the block reads carry into
+ * the next round: this round's share plus what was carried in ([carryMs]), less the time the turn really took
+ * ([spentMs], priority reads and header switches included). Never negative: a turn that ran over (the once-a-second
+ * priority reads, a slow or silent block) is forgiven, as it always was. At most [BlockScheduler.CARRY_MAX_MS], so
+ * saved time cannot pile up into one long turn.
+ */
+fun learningCarryMs(standardMs: Long, stopped: Boolean, carryMs: Long, spentMs: Long): Long =
+    (learningShareMs(standardMs, stopped) + carryMs - spentMs).coerceIn(0, BlockScheduler.CARRY_MAX_MS)

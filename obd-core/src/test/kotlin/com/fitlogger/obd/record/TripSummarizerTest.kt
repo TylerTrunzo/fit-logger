@@ -33,6 +33,42 @@ class TripSummarizerTest {
         return (0..n).map { fromSec + it * stepSec }
     }
 
+    /**
+     * coolant_max_at_speed_c: the hottest coolant reading taken once the car had been at 40 km/h or more for two
+     * minutes without a break. A slow crawl, and the first two minutes after it, do not count.
+     */
+    @Test fun coolantMaxAtSpeedLeavesOutCrawlingAndTheTwoMinutesAfterIt() {
+        val s = build {
+            // 0–300 s: crawling at 10 km/h, coolant swinging up to 96.
+            for (t in steps(0.0, 300.0, 1.0)) { at(t, "speed", 10.0); at(t + 0.1, "coolant_1", if (t < 200) 90.0 else 96.0) }
+            // 301–420 s: back at 90 km/h, coolant still 95 for the first two minutes.
+            for (t in steps(301.0, 420.0, 1.0)) { at(t, "speed", 90.0); at(t + 0.1, "coolant_1", 95.0) }
+            // 421–600 s: two minutes at speed have passed; 85, with one reading of 87.
+            for (t in steps(421.0, 600.0, 1.0)) { at(t, "speed", 90.0); at(t + 0.1, "coolant_1", if (t == 500.0) 87.0 else 85.0) }
+            // 601–660 s: one dip to 30 km/h restarts the two minutes, so this 99 is left out.
+            at(601.0, "speed", 30.0)
+            for (t in steps(602.0, 660.0, 1.0)) { at(t, "speed", 90.0); at(t + 0.1, "coolant_1", 99.0) }
+        }
+        val n = summarize(s, endSec = 660.0).numbers
+        assertEquals(99.0, n["coolant_max_c"])
+        assertEquals(87.0, n["coolant_max_at_speed_c"])
+    }
+
+    @Test fun coolantMaxAtSpeedIsEmptyWithoutTimeAtSpeedOrWithoutFreshSpeed() {
+        val crawl = build { for (t in steps(0.0, 400.0, 1.0)) { at(t, "speed", 20.0); at(t + 0.1, "coolant_1", 95.0) } }
+        assertEquals(null, summarize(crawl, endSec = 400.0).numbers["coolant_max_at_speed_c"])
+        // Speed readings stop for 10 s: the car may have slowed meanwhile, so the two minutes start over.
+        val gap = build {
+            for (t in steps(0.0, 100.0, 1.0)) at(t, "speed", 90.0)
+            for (t in steps(110.0, 260.0, 1.0)) { at(t, "speed", 90.0); at(t + 0.1, "coolant_1", if (t < 230) 94.0 else 91.0) }
+            // A coolant reading with no speed reading in the last 5 s does not count either.
+            at(270.0, "coolant_1", 97.0)
+        }
+        val n = summarize(gap, endSec = 270.0).numbers
+        assertEquals(97.0, n["coolant_max_c"])
+        assertEquals(91.0, n["coolant_max_at_speed_c"], "only readings from 230 s on, with a fresh speed")
+    }
+
     @Test fun blockReadsCounted() {
         val s = build {
             at(1.0, "rpm", 800.0)
@@ -549,7 +585,7 @@ class TripSummarizerTest {
         assertEquals("vehicle speed", r.texts["trip_distance_source"])
         assertEquals(r.numbers["distance_km"], r.numbers["trip_distance_km"])
         assertTrue(newNumberKeys.all { it in r.numbers } && "trip_distance_km" in r.numbers)
-        assertEquals(4, TripSummarizer.VERSION)
+        assertEquals(5, TripSummarizer.VERSION)
     }
 
     @Test fun odometerFirstAndLast() {

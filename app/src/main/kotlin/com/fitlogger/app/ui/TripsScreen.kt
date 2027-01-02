@@ -46,6 +46,7 @@ import com.fitlogger.app.data.SummaryJson
 import com.fitlogger.app.data.TripCloser
 import com.fitlogger.app.data.SummaryRefresher
 import com.fitlogger.app.data.WeatherEntity
+import com.fitlogger.obd.pids.DtcMeanings
 import com.fitlogger.obd.export.WorkbookSheets
 import com.fitlogger.obd.fuel.TankEconomy
 import com.fitlogger.obd.fuel.TankResult
@@ -140,6 +141,7 @@ fun TripsScreen(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        StorageBanner(resumeTick)
         Text("Trips", style = MaterialTheme.typography.headlineMedium)
         Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export") }
         Button(onClick = onLogFillUp, modifier = Modifier.fillMaxWidth()) { Text("Log fill-up") }
@@ -348,6 +350,7 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
                     Text(key, Modifier.weight(1f), fontSize = 15.sp)
                     Text(value ?: "-", Modifier.weight(1f), fontSize = 15.sp)
                 }
+                if (key == "dtc_codes") DtcMeanings.labelsIn(value.orEmpty()).forEach { Text(it, fontSize = 15.sp) }
             }
         }
     }

@@ -1,10 +1,12 @@
 package com.fitlogger.obd.record
 
+import com.fitlogger.obd.CanFrame
 import com.fitlogger.obd.Dir
 import com.fitlogger.obd.Discovery
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.EcuInfo
 import com.fitlogger.obd.ElmResponse
+import com.fitlogger.obd.ErrorKind
 import com.fitlogger.obd.ElmSession
 import com.fitlogger.obd.TranscriptEntry
 import com.fitlogger.obd.TranscriptSink
@@ -113,6 +115,15 @@ internal class Recorder(
     /** The response header requests are addressed to now (null = unknown). */
     internal var lastHeader: Int? = null
         private set
+    private val quick = QuickReplies(cfg.quickReplies)
+    /** Whether the setting is on (the block reads then budget for short rounds), even after a fallback turned counts off. */
+    internal val quickReplies: Boolean get() = cfg.quickReplies
+    /** True while a Learning test runs and Honda learning is on (an odometer-only schedule is never boosted). */
+    internal fun clusterBoost(): Boolean = learner != null && cfg.clusterBoost()
+    /** Quick replies: the block reads' time saved up from rounds too short for a read. */
+    internal var learnCarryMs = 0L
+    /** Quick replies: what an answered block read has taken lately. */
+    internal var blockReadMs = BlockScheduler.EST_READ_MS
     /** Learned data length per PID per ECU (response header); PIDs missing here are polled singly. */
     private val lengths = HashMap<Int, Map<Int, Int>>()
     private val multiFails = HashMap<Int, Int>()
@@ -272,26 +283,82 @@ internal class Recorder(
      */
     internal suspend fun requestFrom(responseHeader: Int, cmd: String): List<ByteArray>? {
         if (!select(responseHeader)) return null
-        val r = session.command(cmd)
-        if (r !is ElmResponse.Lines) return null
-        return reassembleAll(parseCanLines(r.lines))[responseHeader]?.takeIf { it.isNotEmpty() }
+        val frames = exchange(responseHeader, cmd) ?: return null
+        return reassembleAll(frames)[responseHeader]?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Sends [cmd] to the module selected ([header]) and returns the reply's CAN frames, or null when there was no
+     * data reply. With quick replies the request carries the line count learned for it ([QuickReplies]); a counted
+     * reply that came back cut short is dropped here (null, as if unanswered) and never reaches a decoder.
+     */
+    private suspend fun exchange(header: Int, cmd: String): List<CanFrame>? {
+        val count = quick.countFor(header, cmd)
+        val sentAt = clock()
+        val r = session.command(if (count == null) cmd else cmd + "%X".format(count))
+        if (r !is ElmResponse.Lines) {
+            if (count != null) countedFailed(header, cmd, count, r)
+            return null
+        }
+        val tookMs = clock() - sentAt
+        val frames = parseCanLines(r.lines)
+        if (count == null) {
+            quick.learn(header, cmd, frames, tookMs)
+            return frames
+        }
+        val name = "${headerName(header)} $cmd"
+        when (quick.accept(header, cmd, frames, tookMs)) {
+            QuickReplies.Verdict.KEEP -> return frames
+            QuickReplies.Verdict.KEEP_BUT_SLOWER -> {
+                // Said for the first few only: an adapter that is slower with every count would fill the events.
+                if (quick.slowerRequests <= MAX_SLOWER_EVENTS) {
+                    event("quick_reply_slower", "$name: with a line count the answer took $tookMs ms, longer than without; asked plain from now on")
+                }
+                return frames
+            }
+            QuickReplies.Verdict.DROP -> event("quick_reply_dropped", "$name: asked for $count lines, the answer was not complete; dropped, asked plain again")
+            QuickReplies.Verdict.DROP_AND_OFF -> {
+                event("quick_reply_dropped", "$name: asked for $count lines, the answer was not complete; dropped, asked plain again")
+                event("quick_replies_off", "${QuickReplies.MAX_DROPPED} answers dropped; the rest of this connection asks without line counts")
+            }
+        }
+        // The rest of the answer, or a late one, may still be on the wire: let it pass before the next request.
+        delay(QuickReplies.SETTLE_MS)
+        return null
+    }
+
+    /**
+     * A request sent with a line count got no data reply. If the plain request is answered, the adapter does not take
+     * the count: [QuickReplies.failed] sends the request plain again and gives the counts up after a few of these.
+     */
+    private fun countedFailed(header: Int, cmd: String, count: Int, r: ElmResponse) {
+        val unknown = r is ElmResponse.AdapterError && r.kind == ErrorKind.UNKNOWN_COMMAND
+        val name = "${headerName(header)} $cmd"
+        when (quick.failed(header, cmd, unknown)) {
+            QuickReplies.Failure.AGAIN_PLAIN -> Unit
+            QuickReplies.Failure.STAYS_PLAIN ->
+                event("quick_reply_failed", "$name: no answer with a line count ($count) twice; asked plain from now on")
+            QuickReplies.Failure.OFF -> event(
+                "quick_replies_off",
+                if (unknown) "$name: the adapter did not accept a line count; this connection asks without line counts"
+                else "${QuickReplies.MAX_FAILED_REQUESTS} requests got no answer with a line count; the rest of this connection asks without line counts",
+            )
+        }
     }
 
     /** All completed messages from [ecu] for [cmd], or null if it did not answer. */
     internal suspend fun requestAll(ecu: EcuInfo, cmd: String): List<ByteArray>? {
         if (!select(ecu.responseHeader)) return null
-        val r = session.command(cmd)
-        if (r !is ElmResponse.Lines) return null
-        val msgs = reassembleAll(parseCanLines(r.lines))[ecu.responseHeader]?.takeIf { it.isNotEmpty() } ?: return null
+        val frames = exchange(ecu.responseHeader, cmd) ?: return null
+        val msgs = reassembleAll(frames)[ecu.responseHeader]?.takeIf { it.isNotEmpty() } ?: return null
         lastAnswerAt = clock()
         return msgs
     }
 
     internal suspend fun request(ecu: EcuInfo, cmd: String): ByteArray? {
         if (!select(ecu.responseHeader)) return null
-        val r = session.command(cmd)
-        if (r !is ElmResponse.Lines) return null
-        val p = reassemble(parseCanLines(r.lines))[ecu.responseHeader] ?: return null
+        val frames = exchange(ecu.responseHeader, cmd) ?: return null
+        val p = reassemble(frames)[ecu.responseHeader] ?: return null
         lastAnswerAt = clock()
         return p
     }
@@ -472,6 +539,7 @@ internal class Recorder(
             pollUntilEnd(out, report, startedMs, dtcs)
         } catch (e: CancellationException) {
             flushSamples()
+            quick.summaryAndReset()?.let { event("quick_replies", it) }
             sink.tripEnded(clock(), "stopped", stats())
             stats.clear()
             saveClasses()
@@ -486,6 +554,7 @@ internal class Recorder(
             for (ecu in report.ecus) dtcRead(ecu, report, "03", "dtc_stored", "trip_end")
         } finally {
             flushSamples()
+            quick.summaryAndReset()?.let { event("quick_replies", it) }
             sink.tripEnded(endMs, reason, stats())
             stats.clear()
             saveClasses()
@@ -505,6 +574,7 @@ internal class Recorder(
         dtcs: List<String>,
     ): String {
         val schedulers = report.ecus.map { it to TierScheduler(it.mode01Pids) }
+        learnCarryMs = 0L
         var lastEmit = clock()
         valuesSinceEmit = 0
         while (true) {
@@ -676,6 +746,7 @@ internal class Recorder(
         /** ATRV's reply timeout outside the crank watch (the session's default). */
         const val ATRV_TIMEOUT_MS = 2_000L
         const val MULTI_FAILS_TO_FALLBACK = 3
+        const val MAX_SLOWER_EVENTS = 5
         /** No-response closes as `engine_off` when the last running-RPM reading is at most this old at the last answer. */
         const val KEY_OFF_RPM_WINDOW_MS = 5_000L
         /** PID 31 has 1 km resolution and a SLOW reading can be up to 15 s old: smaller differences are not driving. */

@@ -22,7 +22,8 @@ class WarningService(private val store: TripStore) {
     }
 
     private companion object {
-        const val HISTORY = 30
+        /** More than the rules use at once: the coolant rule skips trips that were short or never got up to speed. */
+        const val HISTORY = 100
     }
 }
 

@@ -20,6 +20,8 @@ import android.os.SystemClock
 import android.util.Log
 import com.fitlogger.app.auto.AutoStartState
 import com.fitlogger.app.auto.noteNotChargingIfUnplugged
+import com.fitlogger.app.backup.StorageLevel
+import com.fitlogger.app.backup.phoneStorage
 import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
@@ -267,12 +269,17 @@ class TripService : Service() {
         writeEvent(TripEvent(System.currentTimeMillis(), "resumed", ""))
     }
 
+    /** Until when (elapsedRealtime) a Learning test counts as running: see [mark]. Read on the recorder's thread. */
+    @Volatile private var learningTestUntil = 0L
+
     /**
      * Guided test marker: written as a `learning_marker` event on the open trip, in the order the marks arrive. Refused
      * (counted in [ServiceState.markRefusals], nothing written) when no trip is open.
      */
     private fun mark(detail: String?) {
         if (detail.isNullOrBlank()) return
+        // A Learning test is running: read the dashboard's blocks often until no marker has come for two minutes.
+        learningTestUntil = SystemClock.elapsedRealtime() + LEARNING_TEST_BOOST_MS
         val writer = session?.marker ?: return refuseMark(detail)
         scope.launch(markDispatcher) {
             val written = try {
@@ -353,7 +360,7 @@ class TripService : Service() {
                 Log.e(TAG, "after-trip warnings failed for trip $id", e)
             }
         })
-        val recSink = ServiceSink(sink, s)
+        val recSink = ServiceSink(sink, s) { tripId, tMs -> checkStorage(st, tripId, tMs) }
         // Stamped on the current connection's wall clock, like the recorder's own events.
         s.marker = { detail -> sink.eventOnOpenTrip(TripEvent(wall.now(), LEARNING_MARKER, detail)) }
         // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
@@ -447,6 +454,22 @@ class TripService : Service() {
     }
 
     /**
+     * Low-storage warning for the trip just started, on its own IO coroutine: the recorder never waits for it. Called
+     * once per trip (a reconnect continues the trip without starting it again).
+     */
+    private fun checkStorage(st: RoomTripStore, tripId: Long, tMs: Long) {
+        val app = applicationContext
+        eventScope.launch {
+            warnIfStorageLow(
+                tMs,
+                { phoneStorage(app) },
+                { level, message -> Notifications.lowStorage(app, level == StorageLevel.CRITICAL, message) },
+                { st.insertEvent(tripId, it) },
+            )
+        }
+    }
+
+    /**
      * Writes a `gps_error` (or [type], e.g. `phone_sensor_error`) event off the sensor thread (a database write may wait
      * on the sink's lock); failures here are swallowed so a GPS or phone sensor problem can never take the service down.
      * Rate-limited by [GpsSampler] / [PhoneSensors] (rare), so a short-lived thread per event is enough.
@@ -483,6 +506,8 @@ class TripService : Service() {
             val config = RecorderConfig(
                 learning = Prefs.hondaLearning(this@TripService),
                 crankWatch = Prefs.crankWatch(this@TripService),
+                quickReplies = Prefs.quickReplies(this@TripService),
+                clusterBoost = { SystemClock.elapsedRealtime() < learningTestUntil },
             )
             val phoneOn = Prefs.phoneSensors(this@TripService)
             TripRecorder.run(
@@ -791,7 +816,12 @@ class TripService : Service() {
      * `paused` event (so the event belongs to the trip). A trip start that lost to the watch-end stop
      * ([WatchEndGate]) opens nothing: it cancels the recorder, and the session ends as the watch-end asked.
      */
-    private class ServiceSink(private val inner: RoomRecordSink, private val s: Session) : RecordSink by inner {
+    private class ServiceSink(
+        private val inner: RoomRecordSink,
+        private val s: Session,
+        /** Called with each new trip's id and start time; must return at once (it runs on the recorder's thread). */
+        private val onTripStarted: (tripId: Long, tMs: Long) -> Unit,
+    ) : RecordSink by inner {
         private var pausedLogged = false
 
         override fun tripStarted(tMs: Long, report: DiscoveryReport) {
@@ -799,6 +829,7 @@ class TripService : Service() {
             s.tripOpen = true
             s.hadTrip = true
             inner.tripStarted(tMs, report)
+            inner.openTripId()?.let { runCatching { onTripStarted(it, tMs) } }
         }
 
         override fun tripEnded(tMs: Long, reason: String, stats: List<PollStat>) {
@@ -870,6 +901,8 @@ class TripService : Service() {
         private const val ADAPTER_FOUND = "adapter_found"
         private const val SESSION_ENDED = "session_ended"
         private const val LEARNING_MARKER = "learning_marker"
+        /** Longer than the longest Learning test step (60 s), so the boost holds from one marker to the next. */
+        private const val LEARNING_TEST_BOOST_MS = 120_000L
         private const val PHONE_SENSOR_ERROR = "phone_sensor_error"
         private const val MANUAL_WINDOW_MS = 10 * 60_000L
         private const val MANUAL_INTERVAL_MS = 20_000L

@@ -26,7 +26,25 @@ object CommandGuard {
         val n = cmd.replace(" ", "").uppercase()
         if (n.isEmpty()) return false
         if (n.startsWith("AT") || n.startsWith("ST")) return ADAPTER_COMMANDS.any { it.matches(n) }
-        if (n.length % 2 != 0 || !n.all { it in '0'..'9' || it in 'A'..'F' }) return false
+        if (!n.all { it in '0'..'9' || it in 'A'..'F' }) return false
+        if (n.length % 2 != 0) return withLineCount(n, profile)
+        return request(n, profile)
+    }
+
+    /**
+     * A Mode 01 or Mode 22 request followed by one hex digit 1 to F. The digit is for the adapter and never reaches
+     * the car: it is the number of reply lines to wait for, so the adapter answers as soon as it has them instead of
+     * waiting for replies that do not come. The request in front of it must pass on its own.
+     */
+    private fun withLineCount(n: String, profile: GuardProfile): Boolean {
+        val request = n.dropLast(1)
+        if (n.last() == '0' || request.length < 4) return false
+        return request.take(2) in LINE_COUNT_SERVICES && request(request, profile)
+    }
+
+    private val LINE_COUNT_SERVICES = setOf("01", "22")
+
+    private fun request(n: String, profile: GuardProfile): Boolean {
         val bytes = n.chunked(2).map { it.toInt(16) }
         val service = bytes[0]
         val services = if (profile == GuardProfile.SCAN) SCAN_SERVICES else TRIP_SERVICES
