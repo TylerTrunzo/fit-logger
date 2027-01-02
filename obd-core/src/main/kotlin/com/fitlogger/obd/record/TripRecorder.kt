@@ -6,6 +6,7 @@ import com.fitlogger.obd.Discovery
 import com.fitlogger.obd.DiscoveryReport
 import com.fitlogger.obd.EcuInfo
 import com.fitlogger.obd.ElmResponse
+import com.fitlogger.obd.ErrorKind
 import com.fitlogger.obd.ElmSession
 import com.fitlogger.obd.TranscriptEntry
 import com.fitlogger.obd.TranscriptSink
@@ -117,6 +118,8 @@ internal class Recorder(
     private val quick = QuickReplies(cfg.quickReplies)
     /** Whether the setting is on (the block reads then budget for short rounds), even after a fallback turned counts off. */
     internal val quickReplies: Boolean get() = cfg.quickReplies
+    /** True while a Learning test runs and Honda learning is on (an odometer-only schedule is never boosted). */
+    internal fun clusterBoost(): Boolean = learner != null && cfg.clusterBoost()
     /** Quick replies: the block reads' time saved up from rounds too short for a read. */
     internal var learnCarryMs = 0L
     /** Quick replies: what an answered block read has taken lately. */
@@ -293,7 +296,10 @@ internal class Recorder(
         val count = quick.countFor(header, cmd)
         val sentAt = clock()
         val r = session.command(if (count == null) cmd else cmd + "%X".format(count))
-        if (r !is ElmResponse.Lines) return null
+        if (r !is ElmResponse.Lines) {
+            if (count != null) countedFailed(header, cmd, count, r)
+            return null
+        }
         val tookMs = clock() - sentAt
         val frames = parseCanLines(r.lines)
         if (count == null) {
@@ -319,6 +325,25 @@ internal class Recorder(
         // The rest of the answer, or a late one, may still be on the wire: let it pass before the next request.
         delay(QuickReplies.SETTLE_MS)
         return null
+    }
+
+    /**
+     * A request sent with a line count got no data reply. If the plain request is answered, the adapter does not take
+     * the count: [QuickReplies.failed] sends the request plain again and gives the counts up after a few of these.
+     */
+    private fun countedFailed(header: Int, cmd: String, count: Int, r: ElmResponse) {
+        val unknown = r is ElmResponse.AdapterError && r.kind == ErrorKind.UNKNOWN_COMMAND
+        val name = "${headerName(header)} $cmd"
+        when (quick.failed(header, cmd, unknown)) {
+            QuickReplies.Failure.AGAIN_PLAIN -> Unit
+            QuickReplies.Failure.STAYS_PLAIN ->
+                event("quick_reply_failed", "$name: no answer with a line count ($count) twice; asked plain from now on")
+            QuickReplies.Failure.OFF -> event(
+                "quick_replies_off",
+                if (unknown) "$name: the adapter did not accept a line count; this connection asks without line counts"
+                else "${QuickReplies.MAX_FAILED_REQUESTS} requests got no answer with a line count; the rest of this connection asks without line counts",
+            )
+        }
     }
 
     /** All completed messages from [ecu] for [cmd], or null if it did not answer. */

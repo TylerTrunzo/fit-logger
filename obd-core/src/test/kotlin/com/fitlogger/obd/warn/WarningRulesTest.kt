@@ -64,12 +64,12 @@ class WarningRulesTest {
 
     @Test fun coolantAboveTheFixedLimitWarnsAtAnySpeed() {
         for (h in listOf(emptyList(), List(12) { coolantTrip(84.0) })) {
-            val w = eval(summary("coolant_max_c" to 109.0), h = h)
+            val w = eval(summary("coolant_max_c" to 105.0), h = h)
             assertEquals(listOf("coolant"), rules(w))
-            assertEquals(108.0, w[0].threshold)
-            assertEquals(109.0, w[0].value)
-            assertEquals("Coolant max 109 °C (limit 108 °C at any speed)", w[0].detail)
-            assertTrue(eval(summary("coolant_max_c" to 108.0), h = h).isEmpty())
+            assertEquals(104.0, w[0].threshold)
+            assertEquals(105.0, w[0].value)
+            assertEquals("Coolant max 105 °C (limit 104 °C at any speed)", w[0].detail)
+            assertTrue(eval(summary("coolant_max_c" to 104.0), h = h).isEmpty())
         }
     }
 

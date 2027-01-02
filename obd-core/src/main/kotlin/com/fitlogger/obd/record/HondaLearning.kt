@@ -102,7 +102,7 @@ internal suspend fun Recorder.learnRound(scheduler: BlockScheduler, priority: Pr
  * counts it in `poll_stat`, and addresses the engine again.
  */
 internal suspend fun Recorder.clusterTurn(schedule: ClusterSchedule, roundStart: Long) {
-    val id = schedule.next(clock()) ?: return
+    val id = schedule.next(clock(), clusterBoost()) ?: return
     readFitting(id, clock() - roundStart) { t, data -> schedule.onRead(id, t, data != null) }
     select(HondaBlocks.ENGINE_RESPONSE)
 }

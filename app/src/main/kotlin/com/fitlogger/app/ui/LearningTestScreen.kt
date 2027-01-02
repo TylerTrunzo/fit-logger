@@ -123,7 +123,7 @@ fun LearningTestScreen(onBack: () -> Unit) {
             }
             Text(SAFETY_TEXT, fontSize = 24.sp)
             Text(BEST_USE_TEXT)
-            Text("About 15 minutes, ${view.total} steps. Logging must be recording with the engine running.")
+            Text("About 20 minutes, ${view.total} steps. Logging must be recording with the engine running.")
             Button(onClick = { GuidedTests.start(context) }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (view.notice == null) "Start the test" else "Run it again", fontSize = 24.sp)
             }

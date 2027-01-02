@@ -269,12 +269,17 @@ class TripService : Service() {
         writeEvent(TripEvent(System.currentTimeMillis(), "resumed", ""))
     }
 
+    /** Until when (elapsedRealtime) a Learning test counts as running: see [mark]. Read on the recorder's thread. */
+    @Volatile private var learningTestUntil = 0L
+
     /**
      * Guided test marker: written as a `learning_marker` event on the open trip, in the order the marks arrive. Refused
      * (counted in [ServiceState.markRefusals], nothing written) when no trip is open.
      */
     private fun mark(detail: String?) {
         if (detail.isNullOrBlank()) return
+        // A Learning test is running: read the dashboard's blocks often until no marker has come for two minutes.
+        learningTestUntil = SystemClock.elapsedRealtime() + LEARNING_TEST_BOOST_MS
         val writer = session?.marker ?: return refuseMark(detail)
         scope.launch(markDispatcher) {
             val written = try {
@@ -502,6 +507,7 @@ class TripService : Service() {
                 learning = Prefs.hondaLearning(this@TripService),
                 crankWatch = Prefs.crankWatch(this@TripService),
                 quickReplies = Prefs.quickReplies(this@TripService),
+                clusterBoost = { SystemClock.elapsedRealtime() < learningTestUntil },
             )
             val phoneOn = Prefs.phoneSensors(this@TripService)
             TripRecorder.run(
@@ -895,6 +901,8 @@ class TripService : Service() {
         private const val ADAPTER_FOUND = "adapter_found"
         private const val SESSION_ENDED = "session_ended"
         private const val LEARNING_MARKER = "learning_marker"
+        /** Longer than the longest Learning test step (60 s), so the boost holds from one marker to the next. */
+        private const val LEARNING_TEST_BOOST_MS = 120_000L
         private const val PHONE_SENSOR_ERROR = "phone_sensor_error"
         private const val MANUAL_WINDOW_MS = 10 * 60_000L
         private const val MANUAL_INTERVAL_MS = 20_000L

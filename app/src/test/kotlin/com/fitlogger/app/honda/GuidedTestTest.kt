@@ -27,6 +27,9 @@ class GuidedTestTest {
             "rev_1500", "rev_2000", "rev_2500", "rev_release",
             "blip_1", "blip_2", "blip_3",
             "loads_all_on", "loads_all_off",
+            "dash_park_brake_off", "dash_park_brake_on", "dash_door_open", "dash_door_closed", "dash_belt_off", "dash_belt_on",
+            "dash_signal_left", "dash_signal_right", "dash_signal_off", "dash_hazards_on", "dash_hazards_off",
+            "dash_wipers_on", "dash_wipers_off",
             "final_idle",
         )
         assertEquals(expected, ids)
@@ -36,9 +39,12 @@ class GuidedTestTest {
             ids.filter { it.startsWith("lights_") }, ids.filter { it.startsWith("defrost_") },
             ids.filter { it.startsWith("seat_heat_") }, ids.filter { it.startsWith("steer_") },
             ids.filter { it.startsWith("brake_") }, ids.filter { it.startsWith("gear_") }, ids.filter { it.startsWith("rev_") },
-            ids.filter { it.startsWith("blip_") }, ids.filter { it.startsWith("loads_all_") }, listOf("final_idle"),
+            ids.filter { it.startsWith("blip_") }, ids.filter { it.startsWith("loads_all_") },
+            ids.filter { it.startsWith("dash_") }, listOf("final_idle"),
         )
-        assertEquals(13, groups.size)
+        assertEquals(14, groups.size)
+        // The dashboard steps last long enough for the cluster's blocks to come round twice.
+        assertTrue(GUIDED_STEPS.filter { it.id.startsWith("dash_") }.all { (it.seconds ?: 0) >= 20 })
         assertEquals(ids, groups.flatten(), "every step belongs to exactly one group, in order")
         assertEquals("baseline", GUIDED_STEPS.first().id)
         assertEquals("final_idle", GUIDED_STEPS.last().id)

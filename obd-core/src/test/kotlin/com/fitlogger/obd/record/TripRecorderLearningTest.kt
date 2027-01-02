@@ -75,6 +75,8 @@ private class LearningCar(
     val realPids: Boolean = false,
     /** What a request with a reply-line count takes beyond the 50 ms of a plain one (negative: it comes sooner). */
     val countedExtraMs: Long = -QUICK_SAVES_MS,
+    /** What the adapter says to every request that carries a line count (`?`, `NO DATA`); null: it takes the count. */
+    val countedAnswer: String? = null,
 ) {
     private var protocol = "6"
     private var adapterTimeout = 0x32
@@ -143,6 +145,10 @@ private class LearningCar(
      */
     fun reply(sent: String, n: Int): List<String> {
         val counted = lineCount(sent) ?: return answer(sent, sent, n)
+        if (countedAnswer != null) {
+            log += Triple(now(), header, sent)
+            return ok(countedAnswer)
+        }
         val whole = answer(sent, counted.first, n).single()
         val lines = whole.removeSuffix("\r\r>").split("\r")
         if (lines.any { !it.startsWith("18DAF1") }) return listOf(whole)
@@ -256,7 +262,8 @@ class TripRecorderLearningTest {
         slowTiming: Boolean = false,
         realPids: Boolean = false,
         countedExtraMs: Long = -LearningCar.QUICK_SAVES_MS,
-    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent, failAtsh, pollExtraMs, slowTiming, realPids, countedExtraMs)
+        countedAnswer: String? = null,
+    ) = LearningCar(clock(), rpm, speedKmh, override, slow, silent, failAtsh, pollExtraMs, slowTiming, realPids, countedExtraMs, countedAnswer)
 
     private suspend fun TestScope.record(
         car: LearningCar,
@@ -476,7 +483,7 @@ class TripRecorderLearningTest {
         assertTrue(car.counted().all { it.third.startsWith("01") || it.third.startsWith("22") }, "${car.counted()}")
         val end = sink.events.single { it.type == "quick_replies" }
         assertTrue(
-            Regex("""\d+ of \d+ requests counted, 0 dropped, 0 back to plain for being slower; on average a counted reply took 20 ms, a plain one 50 ms""").matches(end.detail),
+            Regex("""\d+ of \d+ requests counted, 0 dropped, 0 without an answer, 0 back to plain for being slower; on average a counted reply took 20 ms, a plain one 50 ms""").matches(end.detail),
             end.detail,
         )
     }
@@ -570,6 +577,44 @@ class TripRecorderLearningTest {
         assertTrue(sink.samples.count { it.key.startsWith("did_") && it.tMs > lastCounted } > 10, "block reads after ${lastCounted - start} ms")
         val end = sink.events.single { it.type == "quick_replies" }.detail
         assertTrue("$gaveUp back to plain for being slower" in end, end)
+    }
+
+    /** An adapter that does not know the digit answers `?`: the first such answer ends the counts, and nothing is lost. */
+    @Test fun anAdapterThatRejectsALineCountEndsTheCountsAtOnce() = runTest {
+        val sink = FakeRecordSink()
+        val car = car(countedAnswer = "?")
+        val statuses = record(car, sink, config = quick, untilMs = 60_000)
+        assertEquals(1, car.counted().size, "${car.counted()}")
+        val off = sink.events.single { it.type == "quick_replies_off" }
+        assertTrue("did not accept a line count" in off.detail, off.detail)
+        // Only the test's own stop ends the trip: never an engine-off or a lost adapter.
+        assertTrue(sink.ends.all { it.reason == "stopped" } && sink.starts.size == 1, "the trip goes on: ${sink.ends.map { it.reason }}")
+        assertTrue(statuses.last() is RecorderStatus.Recording)
+        val rpm = sink.samples.filter { it.key == "rpm" && it.tMs > off.tMs }.map { it.tMs }
+        assertTrue(rpm.size > 50 && rpm.zipWithNext { a, b -> b - a }.max() <= 1_000, "rpm ${rpm.size}")
+        assertTrue("1 without an answer" in sink.events.single { it.type == "quick_replies" }.detail)
+    }
+
+    /**
+     * An adapter that answers NO DATA to every counted request while the plain ones work: each request goes back to
+     * plain after failing twice, the third such request ends the counts, and the trip never looks like an engine-off.
+     */
+    @Test fun countedRequestsThatGetNoAnswerGoBackToPlainAndThenEndTheCounts() = runTest {
+        val sink = FakeRecordSink()
+        val car = car(countedAnswer = "NO DATA")
+        val statuses = record(car, sink, config = quick, untilMs = 90_000)
+        val off = sink.events.single { it.type == "quick_replies_off" }
+        assertTrue("3 requests got no answer with a line count" in off.detail, off.detail)
+        assertEquals(2, sink.events.count { it.type == "quick_reply_failed" }, "the third one is the off event")
+        assertTrue(car.counted().groupingBy { it.second to it.third }.eachCount().values.all { it <= 2 }, "${car.counted()}")
+        assertTrue(car.log.none { it.first > off.tMs && lineCount(it.third) != null })
+        // Only the test's own stop ends the trip: never an engine-off or a lost adapter.
+        assertTrue(sink.ends.all { it.reason == "stopped" } && sink.starts.size == 1, "the trip goes on: ${sink.ends.map { it.reason }}")
+        assertTrue(statuses.last() is RecorderStatus.Recording)
+        val start = sink.starts.single()
+        val rpm = sink.samples.filter { it.key == "rpm" && it.tMs >= start }.map { it.tMs }
+        assertTrue(rpm.zipWithNext { a, b -> b - a }.max() <= 2_000, "largest rpm gap ${rpm.zipWithNext { a, b -> b - a }.max()}")
+        assertEquals(0, sink.events.count { it.type == "quick_reply_dropped" })
     }
 
     /** One slow counted reply (a Bluetooth hiccup) changes nothing: it takes two in a row. */
@@ -713,6 +758,42 @@ class TripRecorderLearningTest {
         // The live screen sees the decoded odometer.
         val live = statuses.filterIsInstance<RecorderStatus.Recording>().last().latest
         assertEquals(123456.0, live["odometer_car"]?.first)
+    }
+
+    /**
+     * While a Learning test runs (the boost) every cluster block comes round about every quarter of a minute instead
+     * of every two minutes, and the once-a-second blocks still keep their turn.
+     */
+    @Test fun duringALearningTestTheClusterBlocksAreReadEveryFewSeconds() = runTest {
+        val sink = FakeRecordSink()
+        val car = car(speedKmh = 0)
+        var boost = false
+        val config = RecorderConfig(learning = true, clusterBoost = { boost })
+        record(car, sink, config = config, stop = {
+            if (sink.starts.isNotEmpty() && testScheduler.currentTime >= sink.starts.single() + 40_000) boost = true
+            sink.starts.isNotEmpty() && testScheduler.currentTime >= sink.starts.single() + 100_000
+        })
+        val start = sink.starts.single()
+        fun reads(did: Int, from: Long, to: Long) = sink.samples.count { it.key == "did_%04x".format(did) && it.tMs in start + from until start + to }
+        // An undecoded block: once in the first 40 s, then at least three times in each of the next two half minutes.
+        for (id in HondaBlocks.cluster.filter { it.did !in setOf(0x7022, 0x7029, 0x7028, 0x702A) }) {
+            assertEquals(1, reads(id.did, 0, 40_000), "%04x before the boost".format(id.did))
+            assertTrue(reads(id.did, 40_000, 70_000) >= 2, "%04x read ${reads(id.did, 40_000, 70_000)} times in the first boosted half minute".format(id.did))
+            assertTrue(reads(id.did, 70_000, 100_000) >= 2, "%04x read ${reads(id.did, 70_000, 100_000)} times in the second".format(id.did))
+        }
+        val wheels = sink.samples.filter { it.key == "did_4004" && it.tMs >= start + 40_000 }.map { it.tMs }
+        assertTrue(wheels.zipWithNext { a, b -> b - a }.all { it in 1_000..1_600 }, "did_4004 at ${wheels.map { it - start }}")
+        val rpm = sink.samples.filter { it.key == "rpm" && it.tMs >= start + 40_000 }.map { it.tMs }
+        assertTrue(rpm.zipWithNext { a, b -> b - a }.max() <= 1_000)
+    }
+
+    /** With Honda learning off only the odometer is read, and a boost changes nothing. */
+    @Test fun theBoostDoesNothingWithLearningOff() = runTest {
+        val sink = FakeRecordSink()
+        val car = car()
+        record(car, sink, config = RecorderConfig(learning = false, clusterBoost = { true }), untilMs = 70_000)
+        assertTrue(car.mode22().all { it.third == "227022" }, "${car.mode22()}")
+        assertTrue(car.mode22().size <= 2, "${car.mode22()}")
     }
 
     @Test fun learningTripReadsEveryClusterBlockSpacedOut() = runTest {

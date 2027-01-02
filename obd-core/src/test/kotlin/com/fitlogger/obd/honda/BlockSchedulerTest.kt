@@ -364,6 +364,34 @@ class BlockSchedulerTest {
         assertEquals(raw, c.next(ClusterSchedule.RAW_EVERY_MS))
     }
 
+    /**
+     * While a Learning test runs every cluster block is due again after 5 s, with no gap between cluster reads, so a
+     * switch held for half a minute shows up in blocks otherwise read every two minutes.
+     */
+    @Test
+    fun boostedEveryClusterBlockIsDueEveryFiveSeconds() {
+        val c = ClusterSchedule.all()
+        HondaBlocks.cluster.forEach { c.onRead(it, 0, ok = true) }
+        assertNull(c.next(ClusterSchedule.BOOST_EVERY_MS - 1, boost = true))
+        assertNull(c.next(ClusterSchedule.BOOST_EVERY_MS, boost = false), "without the boost nothing is due yet")
+        val order = ArrayList<BlockId>()
+        var t = ClusterSchedule.BOOST_EVERY_MS
+        while (true) {
+            val id = c.next(t, boost = true) ?: break
+            order += id
+            c.onRead(id, t, ok = true)
+            t += 100 // no two-second gap while boosted
+        }
+        assertEquals(HondaBlocks.cluster.toSet(), order.toSet())
+        assertEquals(HondaBlocks.cluster.size, order.size, "each once, then nothing is due")
+        // A block that keeps refusing still backs off.
+        val raw = cluster(0x7010)
+        repeat(ClusterSchedule.MISSES_TO_BACKOFF) { c.onRead(raw, 10_000, ok = false) }
+        HondaBlocks.cluster.filter { it != raw }.forEach { c.onRead(it, 10_000, ok = true) }
+        assertNull(c.next(10_000 + ClusterSchedule.BOOST_EVERY_MS - 1, boost = true))
+        assertTrue(c.next(10_000 + ClusterSchedule.BOOST_EVERY_MS, boost = true) != raw)
+    }
+
     @Test
     fun aRefusedBlockBacksOffWithoutHoldingUpTheOthers() {
         val c = ClusterSchedule.all()

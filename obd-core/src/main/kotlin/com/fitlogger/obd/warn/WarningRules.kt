@@ -29,7 +29,8 @@ object WarningRules {
     const val LTFT_MIN_WARM_S = 120.0
     const val CHARGING_MAX_V = 13.5
     const val CHARGING_MIN_RUNNING_S = 300.0
-    const val COOLANT_FIXED_C = 108.0
+    /** At any speed: 8 °C above the 96 °C the radiator fan lets this car's coolant reach in slow traffic. */
+    const val COOLANT_FIXED_C = 104.0
     const val COOLANT_MARGIN_C = 8.0
     const val COOLANT_LEARN_TRIPS = 10
     const val COOLANT_HISTORY = 30

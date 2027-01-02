@@ -27,9 +27,15 @@ version; two wait for the owner (see the end of this section).
   from the module addressed), later sends carry that line count (`010C0D...3`, `2226119`). The digit goes to the
   adapter only; the car is asked exactly the same. `CommandGuard` allows the digit only after a Mode 01 or Mode 22
   request that passes on its own (`withLineCount`). Safety, checked on every counted reply (`TripRecorder.exchange`):
-  - not one complete positive answer to its own request (cut short, a refusal, a "please wait", another request's
-    late answer): dropped, never stored; the request is asked plain again; the app waits 100 ms; event
-    `quick_reply_dropped`. Three drops: no more counts on that connection (`quick_replies_off`).
+  - not one complete positive answer to its own request, as long as the plain answer was (cut short, a refusal, a
+    "please wait", another request's late answer; a Mode 01 answer must also name every PID asked for): dropped, never
+    stored; the request is asked plain again; the app waits 100 ms; event `quick_reply_dropped`. Three drops: no
+    more counts on that connection (`quick_replies_off`).
+  - no data reply at all to a counted request (`?`, NO DATA, an error, a timeout): `?` ends the counts at once;
+    otherwise the count is forgotten, a request that fails counted twice with no counted reply in between stays plain
+    (`quick_reply_failed`), and three such requests end the counts. An engine switched off (every request fails
+    once) ends nothing. Found by the review: without this an adapter that rejects the digit would have made every
+    trip end as "engine off" after the first plain round.
   - right but slower than the request's plain reply by over 25 ms twice in a row: that request stays plain
     (`quick_reply_slower`, written for the first five requests only). This covers an adapter that counts whole
     messages instead of lines and so waits out its timeout on multi-line answers.
@@ -48,11 +54,13 @@ version; two wait for the owner (see the end of this section).
   measured yet. The Full zip is unchanged (its per-trip CSVs always had every reading).
 - **Coolant warning no longer fires in traffic jams.** New summary number `coolant_max_at_speed_c`: the hottest
   coolant reading once speed had stayed at 40 km/h or more for 120 s (`TripSummarizer.AT_SPEED_*`; summary `VERSION`
-  4 → 5, so the app recalculates stored summaries once after the update). After-trip rule: above 108 °C at any speed,
-  or `coolant_max_at_speed_c` above the median of that figure over the last 30 warm trips + 8 °C (needs 10 such
-  trips). The old rule compared the trip's overall maximum and fired twice on long crawls (96 and 92 °C against
-  83 + 8). Less sensitive than before on trips that never reach 40 km/h for two minutes: there only the 108 °C limit
-  and the live 113 °C alert apply. Warnings already stored are not re-evaluated.
+  4 → 5, so the app recalculates stored summaries once after the update). After-trip rule: above 104 °C at any speed
+  (was 108; 8 °C above the 96 °C the fan lets it reach in a crawl), or `coolant_max_at_speed_c` above the median of
+  that figure over the last 30 warm trips that have it + 8 °C (needs 10 such trips; the rules now get the last 100
+  trips as history, `WarningService.HISTORY`, because short and slow trips do not count). The old rule compared the
+  trip's overall maximum and fired twice on long crawls (96 and 92 °C against 83 + 8). Less sensitive than before
+  between 97 and 104 °C in slow traffic or on trips that never hold 40 km/h for two minutes: there only the 104 °C
+  limit and the live 113 °C alert apply. Warnings already stored are not re-evaluated.
 - **CVT fluid warning (new rule `cvt`):** after trip above 110 °C, live at 120 °C or more for 20 s. Both limits are
   the app's own, not Honda's: set above the 98 °C this car reaches in slow traffic (95 to 96 °C on motorway climbs).
   Honda's own limit is not known to us; say so if asked.
@@ -71,18 +79,23 @@ version; two wait for the owner (see the end of this section).
 - **Google Drive:** the owner has a Drive folder for the app with an "APK" and an "App Exports" subfolder. The Drive
   connector cannot upload files over about 7 MB (the APK is 23 MB) and cannot bring the 14 MB workbooks into a
   session, so APKs go by the GitHub link and exports by upload in the chat.
-- Checks: `:obd-core:test :app:testDebugUnitTest :app:assembleDebug` exit 0 (869 tests). Independent review: see the
-  pull request. **Nothing in this version has run on the phone or the car.**
+- **Learning test extended for the dashboard** (Live screen → Learning test, now 14 groups, about 20 minutes): 13 new
+  `dash_` steps before the final idle (parking brake, driver's door, seat belt, turn signals, hazards, wipers; 20 to
+  30 s each, `app/.../honda/GuidedTest.kt`). While a test runs the cluster's blocks are read every round instead of
+  every one or two minutes: `RecorderConfig.clusterBoost`, true for 120 s after each marker
+  (`TripService.learningTestUntil`), `ClusterSchedule.next(boost = true)` makes every block due after 5 s and drops
+  the 2 s gap; in the simulation each block then comes round at least twice per half minute and the once-a-second
+  blocks keep their turn. Only with Honda learning on. This is the "parked switch test" for the unknown dashboard
+  readings, and it also re-covers A/C, lights and brake for `ac_pressure`, `air_fuel_ratio`, `brake_pressure`.
+- Checks: `:obd-core:test :app:testDebugUnitTest :app:assembleDebug` exit 0 (874 tests). Independent review (one
+  round, before the Learning test change): no critical finding; one important (the missing fallback above, fixed and
+  tested), two minor (the Mode 01 answer check and the coolant trade-off, both tightened as described). The fixes and
+  the Learning test change were not reviewed again. **Nothing in this version has run on the phone or the car.**
 - **Waiting for the owner:** (1) try Faster recording on a normal drive, then export (normal export is enough; the
   Events sheet has the `quick_replies` line); (2) the Full module scan, run to the end while parked with the engine
-  running (for battery current and the other computers); (3) a parked switch test to name the unknown dashboard readings and settle `ac_pressure`, `air_fuel_ratio`,
-  `brake_pressure`. **Not ready yet, and not just a list of instructions:** the app's Learning test (Live screen,
-  `app/.../honda/GuidedTest.kt`, 13 groups, about 15 minutes) already walks through A/C, fan, lights, defrost,
-  steering, brake and selector with markers, but the cluster's unknown blocks are read only every 120 s
-  (`ClusterSchedule.RAW_EVERY_MS`, one cluster read per 2 s), far too slowly for 15 to 45 s steps. It needs (a) the
-  cluster blocks read every few seconds while a Learning test runs and (b) new steps for what only the dashboard
-  knows: parking brake, a door, turn signals, hazards, wipers, seat belt. Build that before asking the owner to run
-  it; (4) the battery and charging test result.
+  running (for battery current and the other computers); (3) the extended Learning test, run once parked with the engine running and Honda
+  readings on, then an export of that day (the unknown dashboard readings are the `did_70xx` rows of the Full zip's
+  per-trip CSV, the steps are `learning_marker` events); (4) the battery and charging test result.
 - **More ideas given to the owner on 2027-01-02, none built, none chosen yet:** fault snapshot (freeze frame, mode
   02), parked battery log, unrecorded-drive detector from the odometer gap, driving events (hard braking), soft-tyre
   check from wheel speeds, service reminders (oil every 5,000 miles), cost per trip, trip notes, self-tuning fuel

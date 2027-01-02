@@ -189,6 +189,8 @@ class ClusterSchedule(private val everyMs: Map<BlockId, Long>) {
         const val BACKOFF_MS = 300_000L
         const val MISSES_TO_BACKOFF = 3
         const val MIN_GAP_MS = 2_000L
+        /** While a Learning test runs ([next] with boost): every block this often, and no gap between cluster reads. */
+        const val BOOST_EVERY_MS = 5_000L
         private val GAUGES = setOf(0x7028, 0x702A)
 
         /** Only the odometer: trips with learning off. */
@@ -211,13 +213,18 @@ class ClusterSchedule(private val everyMs: Map<BlockId, Long>) {
     private val misses = HashMap<BlockId, Int>()
     private var lastAnyMs: Long? = null
 
-    /** The block to read now, or null when none is due or the last cluster read is under [MIN_GAP_MS] ago. */
-    fun next(nowMs: Long): BlockId? {
-        if (lastAnyMs.let { it != null && nowMs - it < MIN_GAP_MS }) return null
+    /**
+     * The block to read now, or null when none is due or the last cluster read is under [MIN_GAP_MS] ago. With
+     * [boost] (a Learning test is running, the car is parked) every block is due after [BOOST_EVERY_MS] at the
+     * latest and the gap does not apply: still one cluster read a round at most, so the other readings keep their turn.
+     */
+    fun next(nowMs: Long, boost: Boolean = false): BlockId? {
+        if (!boost && lastAnyMs.let { it != null && nowMs - it < MIN_GAP_MS }) return null
         var best: BlockId? = null
         var bestLate = -1L
-        for ((id, every) in everyMs) {
+        for ((id, normal) in everyMs) {
             val last = lastReadMs[id] ?: return id
+            val every = if (boost) minOf(normal, BOOST_EVERY_MS) else normal
             val wait = if ((misses[id] ?: 0) >= MISSES_TO_BACKOFF) maxOf(every, BACKOFF_MS) else every
             val late = nowMs - last - wait
             if (late > bestLate) {

@@ -80,6 +80,12 @@ data class RecorderConfig(
      * the owner's car) for replies that do not come. Nothing else about the request changes. See [QuickReplies].
      */
     val quickReplies: Boolean = false,
+    /**
+     * Asked every round: true while a Learning test runs. The instrument cluster's blocks are then read every few
+     * seconds instead of every one or two minutes ([com.fitlogger.obd.honda.ClusterSchedule.BOOST_EVERY_MS]), so the
+     * test's switch steps show up in them. Only with Honda learning on.
+     */
+    val clusterBoost: () -> Boolean = { false },
 )
 
 /** Remembers each Honda block's [BlockClass] across trips; a scheduling hint only, never data. */
