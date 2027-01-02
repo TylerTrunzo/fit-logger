@@ -10,7 +10,7 @@ import com.fitlogger.obd.warn.WarningRules
 /** The export's README, as Markdown and as (Section, Item, Detail) rows for a README sheet. */
 object Readme {
     private fun rate(t: Tier) = when (t) {
-        Tier.FAST -> "every round (~3–10 per s)"
+        Tier.FAST -> "every round (about 3 per s on this car; more with Faster recording on)"
         Tier.MEDIUM -> "every 1 s"
         Tier.SLOW -> "every 15 s"
     }
@@ -35,7 +35,11 @@ object Readme {
         else -> "phone GPS"
     }
 
-    fun sheetRows(appVersion: String, exportedAtUtc: String, rangeText: String): List<List<String>> {
+    /**
+     * [binMs]: the length of one All Readings row, 1000 for the normal workbook; shorter for the detailed one, which
+     * then gets a row saying so.
+     */
+    fun sheetRows(appVersion: String, exportedAtUtc: String, rangeText: String, binMs: Long = 1000L): List<List<String>> {
         val r = ArrayList<List<String>>()
         fun add(section: String, item: String, detail: String) { r += listOf(section, item, detail) }
         add("Export", "App version", appVersion)
@@ -46,6 +50,9 @@ object Readme {
         add("Vehicle", "Protocol", "ISO 15765-4 CAN 29-bit 500 kbps")
         add("Vehicle", "Engine ECU response header", "18DAF10E")
         add("Rules", "Per-second readings", "Numeric readings are averaged within each UTC second. A channel with no reading in a second is an empty cell, never 0 or a repeated value; seconds with no reading at all are omitted.")
+        if (binMs < 1000L) {
+            add("Rules", "Detailed export", "This workbook was exported with \"More detail\": All Readings has a row per ${binText(binMs)} instead of per second (up to ${1000 / binMs} rows a second), and time_local is the start of that ${binText(binMs)}, shown with thousandths of a second (a reading's exact time is in the Full zip's per-trip CSV). Readings are averaged only within that ${binText(binMs)}, so nearly every reading keeps its own row. A row holds only the channels read in that moment: the engine's main readings come about 3 times a second, most others once a second or less, so most cells of a row are empty. That is not a gap in the recording. The other sheets are the same as in the normal export.")
+        }
         add("Rules", "Gaps", "A reading that was not received is an empty cell.")
         add("Rules", "Units", "Metric (km, km/h, °C, kPa, g/s, V, %, s); the unit is in the column name.")
         add("Rules", "Timestamps", "Stored as UTC. Local times use the UTC offset stored with each trip, not the phone's current zone. Drive ID is the trip start in that local time.")
@@ -67,7 +74,8 @@ object Readme {
         add("Warning rules", "Purpose", "Warnings are derived from the readings by fixed rules, not read from the car. A rule whose input is missing produces nothing.")
         add("Warning rules", "Warning: ltft", "After trip: average warm long-term fuel trim outside ±${WarningRules.LTFT_LIMIT_PCT} % with at least ${WarningRules.LTFT_MIN_WARM_S} s warm running.")
         add("Warning rules", "Warning: charging", "After trip: at least ${WarningRules.CHARGING_MIN_RUNNING_S} s of engine running and module voltage never above ${WarningRules.CHARGING_MAX_V} V. Live: module voltage below ${LiveAlerts.LOW_V} V for ${LiveAlerts.LOW_V_HOLD_MS / 1000} s with rpm above ${LiveAlerts.RUNNING_RPM}.")
-        add("Warning rules", "Warning: coolant", "After trip: maximum coolant above the median maximum of the last ${WarningRules.COOLANT_HISTORY} warm trips (each warm for at least ${WarningRules.WARM_TRIP_S} s) plus ${WarningRules.COOLANT_MARGIN_C} °C, once ${WarningRules.COOLANT_LEARN_TRIPS} such trips exist; until then above ${WarningRules.COOLANT_FIXED_C} °C. Live: coolant at or above ${LiveAlerts.OVERHEAT_C} °C for ${LiveAlerts.OVERHEAT_HOLD_MS / 1000} s.")
+        add("Warning rules", "Warning: coolant", "After trip, two checks. At any speed: maximum coolant above ${WarningRules.COOLANT_FIXED_C} °C. At speed: coolant_max_at_speed_c (the maximum once the car had stayed at ${TripSummarizer.AT_SPEED_KMH} km/h or more for ${TripSummarizer.AT_SPEED_HOLD_MS / 1000} s) above the median of that figure over the last ${WarningRules.COOLANT_HISTORY} warm trips (each warm for at least ${WarningRules.WARM_TRIP_S} s) plus ${WarningRules.COOLANT_MARGIN_C} °C, once ${WarningRules.COOLANT_LEARN_TRIPS} such trips exist. Until v0.5.9 the trip's overall maximum was compared instead, which raised this warning in traffic jams: at a crawl the radiator fan lets coolant swing up to about 96 °C by design. Live: coolant at or above ${LiveAlerts.OVERHEAT_C} °C for ${LiveAlerts.OVERHEAT_HOLD_MS / 1000} s.")
+        add("Warning rules", "Warning: cvt", "Since v0.6.0, needs the Honda readings. After trip: maximum CVT fluid temperature above ${WarningRules.CVT_LIMIT_C} °C. Live: CVT fluid at or above ${LiveAlerts.CVT_HOT_C} °C for ${LiveAlerts.CVT_HOT_HOLD_MS / 1000} s. Both limits are the app's own, not Honda's: they sit well above the ${WarningRules.CVT_USUAL_MAX_C} °C this car's fluid has reached in slow traffic (95 to 96 °C on motorway climbs), so a warning means hotter than anything recorded before.")
         add("Warning rules", "Warning: dtc", "A trouble code in the trip's stored, pending or permanent codes that the previous trip did not have (after trip), or the check-engine light turning on (live).")
         add("Warning rules", "Warning: misfire", "After trip: the Mode 06 misfire count of one cylinder rose over three trips in a row and is at least ${WarningRules.MISFIRE_MARGIN} above every other cylinder.")
         add("Drive profile", "Rule", "Drive profile (Drive Context sheet) is worked out from the trip's own data: Unknown when there is no speed data (moving_s empty or 0); Short warm-up when coolant never reached ${WorkbookSheets.WARM_COOLANT_C.toInt()} °C or the trip lasted under ${(WorkbookSheets.SHORT_TRIP_S / 60).toInt()} min; otherwise by the share of moving time above 80 km/h (moving_above_80_s / moving_s): ${(WorkbookSheets.HIGHWAY_SHARE * 100).toInt()} % or more is Highway, under ${(WorkbookSheets.URBAN_SHARE * 100).toInt()} % is Urban, anything between is Mixed. The owner's tags do not change it.")
@@ -85,6 +93,8 @@ object Readme {
         add("Raw readings", "did_xxxx (4 lowercase hex digits, e.g. did_f110)", "A raw Honda data block read with Mode 22 (data identifier XXXX) during a trip while Honda learning is on (did_7022, the car's odometer, is recorded on every trip even with Honda learning off). It is undecoded: the value is empty and the block's data bytes (after the 62 XX XX reply header) are stored as upper-case hex in the raw column. Never a decoded value. They appear in the per-trip CSVs and the database file, not in the per-second sheets (they have no value).")
         add("Raw readings", "Source 18DAF10E", "The engine/CVT computer (the engine ECU's response header). Its did_ blocks come from this module.")
         add("Raw readings", "Source 18DAF128", "The stability control (VSA) module. Its did_ blocks come from this module.")
+        add("Events", "quick_replies", "Only on trips recorded with Settings > Faster recording on, written when the trip ends: how many requests were sent with a reply-line count, how many answers came back cut short, and the average time of a counted and of a plain answer. With the setting on the app adds one digit to a request it has already seen answered whole: the number of lines that answer had, so the adapter stops waiting once it has them. The digit goes to the adapter only; the car is asked exactly the same. quick_reply_cut_short: an answer was longer than counted; it was dropped (never stored) and that request is asked plainly again. quick_replies_off: three answers cut short, or five counted answers in a row slower than the plain one, so the rest of that connection asked without counts.")
+        add("Events", "low_storage", "Written at a trip start when the phone had little free space left (the detail says how much). The owner also got a notification.")
         add("Raw readings", "honda_learning event", "Events sheet and events.csv: written right after trip_start, detail on or off: whether this trip read Honda blocks. The trip summary's honda_learning column repeats it.")
         add("Raw readings", "learning_marker events", "Events sheet and events.csv: written by the guided parked test (Live → Learning test) on the trip it ran in, at the moment each step started or ended, so block bytes can be matched to known changes (A/C on, fan speed, headlights, selector position, held rpm...). Detail is <step>:start, <step>:end, <step>:skipped (the owner skipped it, e.g. no seat heater) or aborted:moving (the car moved and the test stopped). Rev steps end with the measured average rpm, e.g. rev_2000:end rpm=2010. The trip summary's learning_test column says complete or partial.")
         add("Raw readings", "honda_id records", "Codes & Tests, kind honda_id: once per trip, the Honda identification blocks that answered; code is module:DID (e.g. 0E:F110), value is the data bytes as hex, undecoded.")
@@ -97,6 +107,8 @@ object Readme {
         for ((k, doc) in WorkbookSheets.contextColumnDocs) add("Summary columns", k, doc)
         return r
     }
+
+    private fun binText(binMs: Long) = if (binMs == 200L) "fifth of a second" else "$binMs ms"
 
     fun markdown(appVersion: String, exportedAtUtc: String, rangeText: String): String {
         val sb = StringBuilder("# OBD trip export\n")

@@ -7,7 +7,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /** A local date-time written as an Excel serial; [utcOffsetMin] is the trip's stored offset. */
-class ExcelDateTime(val epochMs: Long, val utcOffsetMin: Int)
+class ExcelDateTime(val epochMs: Long, val utcOffsetMin: Int, /** Show thousandths of a second. */ val millis: Boolean = false)
 
 /** A local calendar date (floor of the local day) written as an Excel serial. */
 class ExcelDate(val epochMs: Long, val utcOffsetMin: Int)
@@ -89,7 +89,7 @@ class XlsxWriter(out: OutputStream) : AutoCloseable {
         when (v) {
             null -> Unit
             is Boolean -> w.write("<c r=\"$ref\" t=\"b\"><v>${if (v) 1 else 0}</v></c>")
-            is ExcelDateTime -> w.write("<c r=\"$ref\" s=\"2\"><v>${serial(v.epochMs, v.utcOffsetMin)}</v></c>")
+            is ExcelDateTime -> w.write("<c r=\"$ref\" s=\"${if (v.millis) 4 else 2}\"><v>${serial(v.epochMs, v.utcOffsetMin)}</v></c>")
             is ExcelDate -> {
                 val day = Math.floorDiv(v.epochMs + v.utcOffsetMin * 60_000L, DAY_MS) + EPOCH_OFFSET_DAYS
                 w.write("<c r=\"$ref\" s=\"3\"><v>$day</v></c>")
@@ -159,17 +159,19 @@ class XlsxWriter(out: OutputStream) : AutoCloseable {
         entry("xl/styles.xml") {
             append(XML_DECL)
             append("<styleSheet xmlns=\"$NS_MAIN\">")
-            append("<numFmts count=\"2\"><numFmt numFmtId=\"164\" formatCode=\"yyyy\\-mm\\-dd\\ hh:mm:ss\"/><numFmt numFmtId=\"165\" formatCode=\"yyyy\\-mm\\-dd\"/></numFmts>")
+            append("<numFmts count=\"3\"><numFmt numFmtId=\"164\" formatCode=\"yyyy\\-mm\\-dd\\ hh:mm:ss\"/><numFmt numFmtId=\"165\" formatCode=\"yyyy\\-mm\\-dd\"/>")
+            append("<numFmt numFmtId=\"166\" formatCode=\"yyyy\\-mm\\-dd\\ hh:mm:ss.000\"/></numFmts>")
             append("<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/></font>")
             append("<font><b/><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/></font></fonts>")
             append("<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>")
             append("<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>")
             append("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
-            append("<cellXfs count=\"4\">")
+            append("<cellXfs count=\"5\">")
             append("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>")
             append("<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/>")
             append("<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>")
             append("<xf numFmtId=\"165\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>")
+            append("<xf numFmtId=\"166\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>")
             append("</cellXfs>")
             append("<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>")
             append("</styleSheet>")

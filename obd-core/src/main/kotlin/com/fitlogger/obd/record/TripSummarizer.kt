@@ -23,7 +23,11 @@ data class TripSummary(val numbers: LinkedHashMap<String, Double?>, val texts: L
  */
 object TripSummarizer {
     /** Version of the summary's columns and rules; stored with each summary so old ones can be recalculated. */
-    const val VERSION = 4
+    const val VERSION = 5
+
+    /** `coolant_max_at_speed_c`: at this speed or more, without a break, for this long before a reading counts. */
+    const val AT_SPEED_KMH = 40.0
+    const val AT_SPEED_HOLD_MS = 120_000L
 
     private const val GAP_MS = 5_000L
     private const val WHEEL_GAP_MS = 10_000L
@@ -91,6 +95,9 @@ object TripSummarizer {
         "coolant_min_c" to "°C; minimum of coolant_1 samples",
         "coolant_avg_c" to "°C; plain mean of coolant_1 samples",
         "coolant_max_c" to "°C; maximum of coolant_1 samples",
+        "coolant_max_at_speed_c" to "°C; maximum of the coolant_1 samples taken after speed had stayed at 40 km/h or more for at least 120 s " +
+            "(speed samples ≤ 5 s apart, the latest ≤ 5 s old); empty when the trip had no such time. Slow traffic, where the radiator fan " +
+            "lets coolant swing up to about 96 °C, is left out, so this is the figure the after-trip coolant warning compares",
         "coolant_end_c" to "°C; last coolant_1 sample",
         "warmup_s" to "s; from trip start to the first coolant_1 sample ≥ 80 °C; null if never reached",
         "stft_avg" to "%; plain mean of stft_b1 samples",
@@ -306,6 +313,8 @@ object TripSummarizer {
         var odoEnd: Double? = null
         var cvtStart: Double? = null
         var cvtEnd: Double? = null
+        var atSpeedSince: Long? = null
+        var coolantAtSpeedMax: Double? = null
         val speedHistory = ArrayDeque<Pair<Long, Double>>()
         val slipSteady = Stat()
         val slipMoving = Stat()
@@ -337,6 +346,10 @@ object TripSummarizer {
                 "rpm" -> rpm(t, v)
                 "coolant_1" -> {
                     stat(s.key).add(v)
+                    val since = atSpeedSince
+                    if (since != null && t - since >= AT_SPEED_HOLD_MS && latest("speed", t, GAP_MS) != null) {
+                        coolantAtSpeedMax = maxOf(coolantAtSpeedMax ?: v, v)
+                    }
                     if (coolantStart == null) coolantStart = v
                     coolantEnd = v
                     if (warmupS == null && v >= 80.0) warmupS = (t - startMs) / 1000.0
@@ -398,6 +411,8 @@ object TripSummarizer {
                 movingAbove80Ms = (movingAbove80Ms ?: 0L) + if (prevSpeedV > 80.0) dt else 0L
                 idleMs = (idleMs ?: 0L) + if (prevSpeedV <= 3.0 && prevSpeedIdle) dt else 0L
             }
+            // Since when the car has been at speed without a break (a gap in the speed readings is a break).
+            atSpeedSince = if (v < AT_SPEED_KMH) null else atSpeedSince?.takeIf { pt != null && t - pt in 0..GAP_MS } ?: t
             prevSpeedT = t
             prevSpeedV = v
             prevSpeedIdle = idle(t)
@@ -641,6 +656,7 @@ object TripSummarizer {
         n["coolant_min_c"] = st("coolant_1").minOrNull
         n["coolant_avg_c"] = st("coolant_1").avgOrNull
         n["coolant_max_c"] = st("coolant_1").maxOrNull
+        n["coolant_max_at_speed_c"] = a.coolantAtSpeedMax
         n["coolant_end_c"] = a.coolantEnd
         n["warmup_s"] = a.warmupS
         n["stft_avg"] = st("stft_b1").avgOrNull

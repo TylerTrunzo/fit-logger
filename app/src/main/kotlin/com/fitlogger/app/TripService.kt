@@ -501,6 +501,7 @@ class TripService : Service() {
             val config = RecorderConfig(
                 learning = Prefs.hondaLearning(this@TripService),
                 crankWatch = Prefs.crankWatch(this@TripService),
+                quickReplies = Prefs.quickReplies(this@TripService),
             )
             val phoneOn = Prefs.phoneSensors(this@TripService)
             TripRecorder.run(

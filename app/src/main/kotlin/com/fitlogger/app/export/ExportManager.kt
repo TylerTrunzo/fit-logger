@@ -169,17 +169,21 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
     fun smallFileRanges(fromMs: Long, toMs: Long, maxRows: Long = SMALL_FILE_ROWS): List<Pair<Long, Long>> =
         splitRanges(store.trips(fromMs, toMs), fromMs, toMs, maxRows)
 
-    /** Writes the workbook of [fromMs, toMs); for [tripEventsToMs] see [plan] (a part of a split export sets it). */
+    /**
+     * Writes the workbook of [fromMs, toMs); for [tripEventsToMs] see [plan] (a part of a split export sets it).
+     * [binMs] is how long one All Readings row covers: a second, or [DETAILED_BIN_MS] for the detailed export.
+     */
     suspend fun writeWorkbook(
         out: OutputStream,
         fromMs: Long,
         toMs: Long,
         tripEventsToMs: Long = toMs,
+        binMs: Long = 1000L,
         onProgress: (ExportProgress) -> Unit = {},
     ) {
         val ctx = currentCoroutineContext()
         val plan = plan(fromMs, toMs, tripEventsToMs)
-        workbook(NonClosingStream(out), plan, ctx, onProgress)
+        workbook(NonClosingStream(out), plan, ctx, onProgress, binMs)
         out.flush()
     }
 
@@ -245,10 +249,11 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
 
     private fun contextOf(plan: Plan, m: TripMeta): TripContext = plan.contexts[m.tripId] ?: TripContext.EMPTY
 
-    private fun workbook(out: OutputStream, plan: Plan, ctx: CoroutineContext, onProgress: (ExportProgress) -> Unit) {
+    private fun workbook(out: OutputStream, plan: Plan, ctx: CoroutineContext, onProgress: (ExportProgress) -> Unit, binMs: Long = 1000L) {
         val trips = plan.trips
+        val detailed = binMs < 1000L
         XlsxWriter(out).use { w ->
-            w.sheet("README", listOf("Section", "Item", "Detail"), Readme.sheetRows(appVersion, plan.exportedAtUtc, plan.rangeText).asSequence())
+            w.sheet("README", listOf("Section", "Item", "Detail"), Readme.sheetRows(appVersion, plan.exportedAtUtc, plan.rangeText, binMs).asSequence())
             w.sheet("Trip Summary", WorkbookSheets.summaryHeader(), trips.asSequence().map { WorkbookSheets.summaryRow(it, summaryOf(plan, it), contextOf(plan, it)) })
             w.sheet("OBD Vehicle Health", WorkbookSheets.healthHeader, trips.asSequence().map { WorkbookSheets.healthRow(it, summaryOf(plan, it), contextOf(plan, it)) })
             w.sheet("Drive Context", WorkbookSheets.driveContextHeader, trips.asSequence().map { WorkbookSheets.driveContextRow(it, summaryOf(plan, it), contextOf(plan, it), appVersion) })
@@ -270,11 +275,11 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
                 var n = 0
                 trips.forEachIndexed { i, m ->
                     ctx.ensureActive()
-                    onProgress(ExportProgress("Per-second readings", i + 1, trips.size))
+                    onProgress(ExportProgress(if (detailed) "Detailed readings" else "Per-second readings", i + 1, trips.size))
                     val drive = driveId(m.startMs, m.utcOffsetMin)
-                    for ((sec, values) in SecondBinner.bins(store.samples(m.tripId), columns)) {
+                    for ((sec, values) in SecondBinner.bins(store.samples(m.tripId), columns, binMs)) {
                         if (++n % CHECK_EVERY == 0) ctx.ensureActive()
-                        yield(listOf<Any?>(m.tripId, drive, ExcelDateTime(sec, m.utcOffsetMin)) + columns.map { values[it] })
+                        yield(listOf<Any?>(m.tripId, drive, ExcelDateTime(sec, m.utcOffsetMin, millis = detailed)) + columns.map { values[it] })
                     }
                 }
             })
@@ -332,6 +337,17 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
          * new columns double that.
          */
         const val SMALL_FILE_ROWS = 40_000L
+
+        /** The detailed export: one All Readings row per fifth of a second. */
+        const val DETAILED_BIN_MS = 200L
+
+        /**
+         * Seconds of driving per small workbook of the detailed export. A detailed row holds far fewer cells than a
+         * per-second row, so a second of driving is estimated at about twice the bytes, three times with quick
+         * replies on; a third of [SMALL_FILE_ROWS] allows for that. An estimate: no detailed export of a real trip
+         * has been measured yet.
+         */
+        const val DETAILED_SMALL_FILE_SECONDS = SMALL_FILE_ROWS / 3
 
         /**
          * Cuts [fromMs, toMs) at trip starts so that the trips starting in each range have at most [maxRows]

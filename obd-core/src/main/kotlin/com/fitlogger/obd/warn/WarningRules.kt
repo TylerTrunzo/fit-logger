@@ -34,6 +34,9 @@ object WarningRules {
     const val COOLANT_LEARN_TRIPS = 10
     const val COOLANT_HISTORY = 30
     const val WARM_TRIP_S = 600.0
+    const val CVT_LIMIT_C = 110.0
+    /** The hottest CVT fluid in the owner's recordings up to v0.5.9 (slow traffic; 95 to 96 °C on motorway climbs). */
+    const val CVT_USUAL_MAX_C = 98.0
     const val MISFIRE_MARGIN = 2
 
     private const val MISFIRE_TID = 0x0B
@@ -48,6 +51,7 @@ object WarningRules {
             ltft(endMs, summary),
             charging(endMs, summary),
             coolant(endMs, summary, history),
+            cvt(endMs, summary),
             dtc(endMs, once, history),
             misfire(endMs, once, history),
         )
@@ -72,22 +76,43 @@ object WarningRules {
         )
     }
 
+    /**
+     * Two checks. At any speed: above [COOLANT_FIXED_C], past what the radiator fan allows. At speed: the maximum once
+     * the car had been at speed for a while (`coolant_max_at_speed_c`) against what is normal for this car at speed.
+     * The trip's overall maximum is not compared with a learned normal: in slow traffic the fan lets the coolant swing
+     * to about 96 °C by design, which is what used to raise this warning in traffic jams.
+     */
     private fun coolant(endMs: Long, s: TripSummary, history: List<PastTrip>): Warning? {
         val maxC = s.numbers["coolant_max_c"] ?: return null
-        val warmMaxes = history
-            .filter { (it.summary.numbers["warm_s"] ?: 0.0) >= WARM_TRIP_S }
-            .mapNotNull { it.summary.numbers["coolant_max_c"] }
-            .take(COOLANT_HISTORY)
-        val learned = warmMaxes.size >= COOLANT_LEARN_TRIPS
-        val normal = if (learned) median(warmMaxes) else null
-        val threshold = if (normal != null) normal + COOLANT_MARGIN_C else COOLANT_FIXED_C
-        if (maxC <= threshold) return null
-        val detail = if (normal != null) {
-            "Coolant max ${num(maxC)} °C, normal ${num(normal)} °C (+${num(COOLANT_MARGIN_C)} °C)"
-        } else {
-            "Coolant max ${num(maxC)} °C, fixed limit ${num(COOLANT_FIXED_C)} °C (normal not learned yet)"
+        if (maxC > COOLANT_FIXED_C) {
+            return Warning("coolant", false, endMs, maxC, COOLANT_FIXED_C, "Coolant max ${num(maxC)} °C (limit ${num(COOLANT_FIXED_C)} °C at any speed)")
         }
-        return Warning("coolant", false, endMs, maxC, threshold, detail)
+        val atSpeed = s.numbers["coolant_max_at_speed_c"] ?: return null
+        val normals = history
+            .filter { (it.summary.numbers["warm_s"] ?: 0.0) >= WARM_TRIP_S }
+            .mapNotNull { it.summary.numbers["coolant_max_at_speed_c"] }
+            .take(COOLANT_HISTORY)
+        if (normals.size < COOLANT_LEARN_TRIPS) return null
+        val normal = median(normals)
+        val threshold = normal + COOLANT_MARGIN_C
+        if (atSpeed <= threshold) return null
+        return Warning(
+            "coolant", false, endMs, atSpeed, threshold,
+            "Coolant max ${num(atSpeed)} °C at speed, normal ${num(normal)} °C (+${num(COOLANT_MARGIN_C)} °C)",
+        )
+    }
+
+    /**
+     * The limit is the app's own, not Honda's: set well above the 96 to 98 °C this car's fluid reaches on motorway
+     * climbs and in slow traffic ([CVT_USUAL_MAX_C]), so a warning means hotter than anything recorded so far.
+     */
+    private fun cvt(endMs: Long, s: TripSummary): Warning? {
+        val maxC = s.numbers["cvt_fluid_temp_max_c"] ?: return null
+        if (maxC <= CVT_LIMIT_C) return null
+        return Warning(
+            "cvt", false, endMs, maxC, CVT_LIMIT_C,
+            "CVT fluid max ${num(maxC)} °C (the app's own limit ${num(CVT_LIMIT_C)} °C; this car's usual maximum is ${num(CVT_USUAL_MAX_C)} °C)",
+        )
     }
 
     private fun dtcCodes(once: List<OncePerTripRecord>): Set<String> =

@@ -17,7 +17,11 @@ import com.fitlogger.app.MainActivity
 import com.fitlogger.obd.warn.Warning
 
 /** Text of a live alert notification. */
-internal fun liveAlertText(w: Warning): String = if (w.rule == "coolant") "${w.detail} — pull over when safe" else w.detail
+internal fun liveAlertText(w: Warning): String = when (w.rule) {
+    "coolant" -> "${w.detail} — pull over when safe"
+    "cvt" -> "${w.detail} — ease off, and stop to let it cool if it keeps rising"
+    else -> w.detail
+}
 
 /** Text of the after-trip notification: one line per warning, or "No warnings". */
 internal fun afterTripText(warnings: List<Warning>): String =

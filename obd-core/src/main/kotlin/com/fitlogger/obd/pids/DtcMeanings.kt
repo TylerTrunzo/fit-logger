@@ -5,8 +5,9 @@ package com.fitlogger.obd.pids
  *
  * Table `dtc-meanings.tsv` (code, tab, English title) is taken from OBDex, https://github.com/foerbsnavi/OBDex
  * (commit 143c98a), whose data files are CC0 1.0 (its LICENSE-DATA). The titles are used unchanged.
- * Left out: maker-specific ranges (P1, P30–P33, B1/B2, C1/C2, U1/U2), and codes whose OBDex entry says they are
- * missing from the public J2012 lists or only reserved there, so their meaning may differ per maker.
+ * Left out: maker-specific ranges (P1, P30–P33, B1/B2, C1/C2, U1/U2), codes whose OBDex entry says they are
+ * missing from the public J2012 lists or only reserved there, so their meaning may differ per maker, and all body
+ * and chassis codes (B, C): the source's titles for those could not be cross-checked against a second list.
  */
 
 private val CODE = Regex("[PCBU][0-9A-F]{4}")
