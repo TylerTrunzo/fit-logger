@@ -74,6 +74,12 @@ data class RecorderConfig(
     val multiRetryAfterMs: Long = 60_000,
     /** Honda learning: read the catalog's raw data blocks during trips (never while waiting for the engine). */
     val learning: Boolean = false,
+    /**
+     * Quick replies: once a Mode 01 or Mode 22 request's reply came whole, later sends of that request end with the
+     * number of lines it had, so the adapter answers as soon as it has them instead of waiting (about 30 of 52 ms on
+     * the owner's car) for replies that do not come. Nothing else about the request changes. See [QuickReplies].
+     */
+    val quickReplies: Boolean = false,
 )
 
 /** Remembers each Honda block's [BlockClass] across trips; a scheduling hint only, never data. */

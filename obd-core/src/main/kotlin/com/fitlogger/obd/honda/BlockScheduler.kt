@@ -47,6 +47,10 @@ class BlockScheduler(
         private const val NULL_BACKOFF_AFTER = 3
         /** At least one slot in this many goes to non-moving work. */
         const val NON_MOVING_EVERY = 4
+        /** Quick replies: the most time the block reads may save up from rounds too short for a read. */
+        const val CARRY_MAX_MS = 200L
+        /** Quick replies: the measured time of a block read is used as the estimate, but never less than this. */
+        const val MIN_READ_MS = 10L
     }
 
     private class State(val id: BlockId, val order: Int, var cls: BlockClass) {
@@ -236,8 +240,24 @@ class ClusterSchedule(private val everyMs: Map<BlockId, Long>) {
  * Time the learning scheduler may use after a standard round that took [standardMs]: its share, but never more than
  * leaves the round within [BlockScheduler.FAST_TIER_TARGET_MS].
  */
-fun learningBudgetMs(standardMs: Long, stopped: Boolean): Long {
+fun learningBudgetMs(standardMs: Long, stopped: Boolean, carryMs: Long = 0): Long =
+    minOf(
+        learningShareMs(standardMs, stopped) + carryMs.coerceAtLeast(0),
+        (BlockScheduler.FAST_TIER_TARGET_MS - standardMs).coerceAtLeast(0),
+    )
+
+/** The block reads' share of a round whose standard part took [standardMs], before any cap. */
+private fun learningShareMs(standardMs: Long, stopped: Boolean): Long {
     val share = if (stopped) BlockScheduler.STOPPED_BUDGET else BlockScheduler.BUDGET
-    val byShare = (standardMs * share / (1 - share)).toLong()
-    return minOf(byShare, (BlockScheduler.FAST_TIER_TARGET_MS - standardMs).coerceAtLeast(0))
+    return (standardMs * share / (1 - share)).toLong()
 }
+
+/**
+ * Quick replies make rounds short, often too short for a block read on their own. What the block reads carry into
+ * the next round: this round's share plus what was carried in ([carryMs]), less the time the turn really took
+ * ([spentMs], priority reads and header switches included). Never negative: a turn that ran over (the once-a-second
+ * priority reads, a slow or silent block) is forgiven, as it always was. At most [BlockScheduler.CARRY_MAX_MS], so
+ * saved time cannot pile up into one long turn.
+ */
+fun learningCarryMs(standardMs: Long, stopped: Boolean, carryMs: Long, spentMs: Long): Long =
+    (learningShareMs(standardMs, stopped) + carryMs - spentMs).coerceIn(0, BlockScheduler.CARRY_MAX_MS)

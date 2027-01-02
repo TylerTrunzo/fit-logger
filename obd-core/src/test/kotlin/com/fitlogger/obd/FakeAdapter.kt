@@ -13,7 +13,10 @@ class FakeAdapter(
     private val replyDelayMs: Long = 0,
     /** Optional dynamic override: (normalized command, 1-based count of that command so far) -> reply, or null to use the script. */
     private val replyOverride: ((String, Int) -> List<String>?)? = null,
-    /** Optional extra delay (virtual time) for a normalized command, after [replyDelayMs], e.g. a slow or silent module. */
+    /**
+     * Optional extra delay (virtual time) for a normalized command, on top of [replyDelayMs], e.g. a slow or silent
+     * module. May be negative (a reply that comes sooner), down to no delay at all.
+     */
     private val extraDelayMs: ((String) -> Long)? = null,
 ) : Transport {
     private val counts = HashMap<String, Int>()
@@ -27,11 +30,11 @@ class FakeAdapter(
     val written = mutableListOf<String>()
 
     override suspend fun write(bytes: ByteArray) {
-        if (replyDelayMs > 0) delay(replyDelayMs)
         val text = String(bytes, Charsets.ISO_8859_1)
-        written += text
         val key = text.trimEnd('\r', '\n').replace(" ", "").uppercase()
-        extraDelayMs?.invoke(key)?.let { if (it > 0) delay(it) }
+        val wait = replyDelayMs + (extraDelayMs?.invoke(key) ?: 0L)
+        if (wait > 0) delay(wait)
+        written += text
         if (key.startsWith("ATSH")) header = key.removePrefix("ATSH")
         val count = (counts[key] ?: 0) + 1
         counts[key] = count

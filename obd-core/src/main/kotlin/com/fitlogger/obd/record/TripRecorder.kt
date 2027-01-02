@@ -1,5 +1,6 @@
 package com.fitlogger.obd.record
 
+import com.fitlogger.obd.CanFrame
 import com.fitlogger.obd.Dir
 import com.fitlogger.obd.Discovery
 import com.fitlogger.obd.DiscoveryReport
@@ -113,6 +114,13 @@ internal class Recorder(
     /** The response header requests are addressed to now (null = unknown). */
     internal var lastHeader: Int? = null
         private set
+    private val quick = QuickReplies(cfg.quickReplies)
+    /** Whether the setting is on (the block reads then budget for short rounds), even after a fallback turned counts off. */
+    internal val quickReplies: Boolean get() = cfg.quickReplies
+    /** Quick replies: the block reads' time saved up from rounds too short for a read. */
+    internal var learnCarryMs = 0L
+    /** Quick replies: what an answered block read has taken lately. */
+    internal var blockReadMs = BlockScheduler.EST_READ_MS
     /** Learned data length per PID per ECU (response header); PIDs missing here are polled singly. */
     private val lengths = HashMap<Int, Map<Int, Int>>()
     private val multiFails = HashMap<Int, Int>()
@@ -272,26 +280,56 @@ internal class Recorder(
      */
     internal suspend fun requestFrom(responseHeader: Int, cmd: String): List<ByteArray>? {
         if (!select(responseHeader)) return null
-        val r = session.command(cmd)
+        val frames = exchange(responseHeader, cmd) ?: return null
+        return reassembleAll(frames)[responseHeader]?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Sends [cmd] to the module selected ([header]) and returns the reply's CAN frames, or null when there was no
+     * data reply. With quick replies the request carries the line count learned for it ([QuickReplies]); a counted
+     * reply that came back cut short is dropped here (null, as if unanswered) and never reaches a decoder.
+     */
+    private suspend fun exchange(header: Int, cmd: String): List<CanFrame>? {
+        val count = quick.countFor(header, cmd)
+        val sentAt = clock()
+        val r = session.command(if (count == null) cmd else cmd + "%X".format(count))
         if (r !is ElmResponse.Lines) return null
-        return reassembleAll(parseCanLines(r.lines))[responseHeader]?.takeIf { it.isNotEmpty() }
+        val tookMs = clock() - sentAt
+        val frames = parseCanLines(r.lines)
+        if (count == null) {
+            quick.learn(header, cmd, frames, tookMs)
+            return frames
+        }
+        val wasOn = quick.on
+        val whole = quick.accept(header, cmd, frames, tookMs)
+        if (!whole) event("quick_reply_cut_short", "${headerName(header)} $cmd: asked for $count lines, the reply was longer; asked plain again")
+        if (wasOn && !quick.on) {
+            val why = if (quick.offReason == "slower") {
+                "${QuickReplies.MAX_SLOWER} counted replies in a row were slower than the plain ones"
+            } else {
+                "${QuickReplies.MAX_CUT_SHORT} replies cut short"
+            }
+            event("quick_replies_off", "$why; the rest of this connection asks without line counts")
+        }
+        if (whole) return frames
+        // The rest of the cut-short message may still be on the wire: let it pass before the next request.
+        delay(QuickReplies.SETTLE_MS)
+        return null
     }
 
     /** All completed messages from [ecu] for [cmd], or null if it did not answer. */
     internal suspend fun requestAll(ecu: EcuInfo, cmd: String): List<ByteArray>? {
         if (!select(ecu.responseHeader)) return null
-        val r = session.command(cmd)
-        if (r !is ElmResponse.Lines) return null
-        val msgs = reassembleAll(parseCanLines(r.lines))[ecu.responseHeader]?.takeIf { it.isNotEmpty() } ?: return null
+        val frames = exchange(ecu.responseHeader, cmd) ?: return null
+        val msgs = reassembleAll(frames)[ecu.responseHeader]?.takeIf { it.isNotEmpty() } ?: return null
         lastAnswerAt = clock()
         return msgs
     }
 
     internal suspend fun request(ecu: EcuInfo, cmd: String): ByteArray? {
         if (!select(ecu.responseHeader)) return null
-        val r = session.command(cmd)
-        if (r !is ElmResponse.Lines) return null
-        val p = reassemble(parseCanLines(r.lines))[ecu.responseHeader] ?: return null
+        val frames = exchange(ecu.responseHeader, cmd) ?: return null
+        val p = reassemble(frames)[ecu.responseHeader] ?: return null
         lastAnswerAt = clock()
         return p
     }
@@ -472,6 +510,7 @@ internal class Recorder(
             pollUntilEnd(out, report, startedMs, dtcs)
         } catch (e: CancellationException) {
             flushSamples()
+            quick.summaryAndReset()?.let { event("quick_replies", it) }
             sink.tripEnded(clock(), "stopped", stats())
             stats.clear()
             saveClasses()
@@ -486,6 +525,7 @@ internal class Recorder(
             for (ecu in report.ecus) dtcRead(ecu, report, "03", "dtc_stored", "trip_end")
         } finally {
             flushSamples()
+            quick.summaryAndReset()?.let { event("quick_replies", it) }
             sink.tripEnded(endMs, reason, stats())
             stats.clear()
             saveClasses()
@@ -505,6 +545,7 @@ internal class Recorder(
         dtcs: List<String>,
     ): String {
         val schedulers = report.ecus.map { it to TierScheduler(it.mode01Pids) }
+        learnCarryMs = 0L
         var lastEmit = clock()
         valuesSinceEmit = 0
         while (true) {
