@@ -7,6 +7,7 @@ import com.fitlogger.obd.export.Csv
 import com.fitlogger.obd.export.ExcelDateTime
 import com.fitlogger.obd.export.OdometerReading
 import com.fitlogger.obd.export.Readme
+import com.fitlogger.obd.pids.DtcMeanings
 import com.fitlogger.obd.export.SecondBinner
 import com.fitlogger.obd.export.TripContext
 import com.fitlogger.obd.export.TripMeta
@@ -212,9 +213,9 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
             onProgress(ExportProgress("Trip files", i + 1, plan.trips.size))
             csv(m.sourceFile, TRIP_CSV_HEADER, store.samples(m.tripId).map { s -> sampleRow(s, m.utcOffsetMin) })
         }
-        csv("codes_and_tests.csv", listOf("trip_id", "drive_id", "time_utc", "time_local", "kind", "code", "value"), sequence {
+        csv("codes_and_tests.csv", listOf("trip_id", "drive_id", "time_utc", "time_local", "kind", "code", "value", "meaning"), sequence {
             for (m in plan.trips) for (r in store.once(m.tripId)) {
-                yield(listOf(m.tripId, driveId(m.startMs, m.utcOffsetMin), utcIso(r.tMs), local(r.tMs, m.utcOffsetMin, MILLIS), r.kind, r.code, r.value))
+                yield(listOf(m.tripId, driveId(m.startMs, m.utcOffsetMin), utcIso(r.tMs), local(r.tMs, m.utcOffsetMin, MILLIS), r.kind, r.code, r.value, meaningOf(r.code)))
             }
         })
         csv("warnings.csv", WorkbookSheets.warningsHeader, sequence {
@@ -277,9 +278,9 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
                     }
                 }
             })
-            w.sheet("Codes & Tests", listOf("trip_id", "drive_id", "time_local", "kind", "code", "value"), sequence {
+            w.sheet("Codes & Tests", listOf("trip_id", "drive_id", "time_local", "kind", "code", "value", "meaning"), sequence {
                 for (m in trips) for (r in store.once(m.tripId)) {
-                    yield(listOf(m.tripId, driveId(m.startMs, m.utcOffsetMin), ExcelDateTime(r.tMs, m.utcOffsetMin), r.kind, r.code, r.value))
+                    yield(listOf(m.tripId, driveId(m.startMs, m.utcOffsetMin), ExcelDateTime(r.tMs, m.utcOffsetMin), r.kind, r.code, r.value, meaningOf(r.code)))
                 }
             })
             w.sheet("Warnings", WorkbookSheets.warningsHeader, sequence {
@@ -371,6 +372,9 @@ class ExportManager(private val store: ExportSource, private val appVersion: Str
 
         /** Catalog order, then keys the catalog does not know, alphabetically. */
         fun orderedKeys(keys: Set<String>): List<String> = catalogOrder.filter { it in keys } + keys.filter { it !in catalogOrder }.sorted()
+
+        /** Built-in meaning for a trouble code row (`P0420`, or `<header>:P0420`); null for every other row. */
+        private fun meaningOf(code: String) = DtcMeanings.meaning(code.substringAfterLast(':'))
 
         /** The per-trip CSV inside the zip, also the workbook's Canonical source: `trips/<drive_id>_<trip_id>.csv`. */
         fun tripCsvName(tripId: Long, startMs: Long, utcOffsetMin: Int) = "trips/${driveId(startMs, utcOffsetMin)}_$tripId.csv"

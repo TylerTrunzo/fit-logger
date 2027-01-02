@@ -42,6 +42,7 @@ import com.fitlogger.app.liveControls
 import com.fitlogger.app.auto.AutoStartState
 import com.fitlogger.app.auto.CAR_CLEARED_NOTICE
 import com.fitlogger.app.data.RoomTripStore
+import com.fitlogger.obd.pids.DtcMeanings
 import com.fitlogger.obd.pids.PidCatalog
 import com.fitlogger.obd.record.RecorderStatus
 import kotlinx.coroutines.Dispatchers
@@ -153,7 +154,8 @@ fun LiveScreen(resumeTick: Int, onFix: () -> Unit, onOpenLearningTest: () -> Uni
         }
 
         val dtcs = (recorder as? RecorderStatus.Recording)?.dtcs.orEmpty()
-        Text(if (dtcs.isEmpty()) "No trouble codes" else "Trouble codes: " + dtcs.joinToString(", "), fontSize = 22.sp)
+        Text(if (dtcs.isEmpty()) "No trouble codes" else "Trouble codes:", fontSize = 22.sp)
+        dtcs.forEach { Text(DtcMeanings.label(it), fontSize = 18.sp) }
 
         OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onOpenLearningTest) { Text("Learning test") }
 
