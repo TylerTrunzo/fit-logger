@@ -65,7 +65,7 @@ object ExportFiles {
     }
 
     /** Opens the share sheet for [uris] (one or several files of type [mime]) with read permission granted. */
-    fun share(context: Context, uris: List<Uri>, mime: String) {
+    fun share(context: Context, uris: List<Uri>, mime: String, title: String = "Share export") {
         if (uris.isEmpty()) return
         val send = if (uris.size == 1) {
             Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
@@ -74,9 +74,9 @@ object ExportFiles {
         }
         send.type = mime
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        send.clipData = ClipData.newUri(context.contentResolver, "Fit Logger export", uris[0]).apply {
+        send.clipData = ClipData.newUri(context.contentResolver, "Fit Logger file", uris[0]).apply {
             uris.drop(1).forEach { addItem(ClipData.Item(it)) }
         }
-        context.startActivity(Intent.createChooser(send, "Share export").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        context.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
 }

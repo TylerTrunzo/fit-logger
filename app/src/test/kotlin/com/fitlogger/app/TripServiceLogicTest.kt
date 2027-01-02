@@ -263,4 +263,27 @@ class TripServiceLogicTest {
         assertEquals("no answer from the car; no trip", sessionEndDetail(null, watchEnded = false, recorderReason = "no_ecu", hadTrip = false))
         assertEquals("ended; no trip", sessionEndDetail(null, watchEnded = false, recorderReason = null, hadTrip = false))
     }
+
+    @Test fun lowStorageAtTripStartNotifiesAndLogsTheFreeSpace() {
+        val posted = ArrayList<String>()
+        val events = ArrayList<com.fitlogger.obd.record.TripEvent>()
+        warnIfStorageLow(5_000, { 820L * 1024 * 1024 to 1024L }, { _, m -> posted += m }, { events += it })
+        assertEquals(1, posted.size)
+        assertEquals(listOf(com.fitlogger.obd.record.TripEvent(5_000, "low_storage", "820 MB free")), events)
+    }
+
+    @Test fun enoughStorageAtTripStartDoesNothing() {
+        var calls = 0
+        warnIfStorageLow(5_000, { 5L * 1024 * 1024 * 1024 to 1024L }, { _, _ -> calls++ }, { calls++ })
+        assertEquals(0, calls)
+    }
+
+    @Test fun storageCheckFailuresAreIgnoredAndDoNotStopTheEvent() {
+        var events = 0
+        warnIfStorageLow(5_000, { throw java.io.IOException("no") }, { _, _ -> }, { events++ })
+        assertEquals(0, events)
+        warnIfStorageLow(5_000, { 0L to 0L }, { _, _ -> throw SecurityException("no") }, { events++ })
+        assertEquals(1, events)
+        warnIfStorageLow(5_000, { 0L to 0L }, { _, _ -> }, { throw IllegalStateException("disk full") })
+    }
 }

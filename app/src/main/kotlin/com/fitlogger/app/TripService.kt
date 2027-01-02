@@ -20,6 +20,8 @@ import android.os.SystemClock
 import android.util.Log
 import com.fitlogger.app.auto.AutoStartState
 import com.fitlogger.app.auto.noteNotChargingIfUnplugged
+import com.fitlogger.app.backup.StorageLevel
+import com.fitlogger.app.backup.phoneStorage
 import com.fitlogger.app.data.FitDatabase
 import com.fitlogger.app.data.RoomRecordSink
 import com.fitlogger.app.data.RoomTripStore
@@ -353,7 +355,7 @@ class TripService : Service() {
                 Log.e(TAG, "after-trip warnings failed for trip $id", e)
             }
         })
-        val recSink = ServiceSink(sink, s)
+        val recSink = ServiceSink(sink, s) { tripId, tMs -> checkStorage(st, tripId, tMs) }
         // Stamped on the current connection's wall clock, like the recorder's own events.
         s.marker = { detail -> sink.eventOnOpenTrip(TripEvent(wall.now(), LEARNING_MARKER, detail)) }
         // Fixes are stamped on the same wall clock as the OBD samples (read at each fix: it is renewed per connection).
@@ -443,6 +445,22 @@ class TripService : Service() {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Low-storage warning for the trip just started, on its own IO coroutine: the recorder never waits for it. Called
+     * once per trip (a reconnect continues the trip without starting it again).
+     */
+    private fun checkStorage(st: RoomTripStore, tripId: Long, tMs: Long) {
+        val app = applicationContext
+        eventScope.launch {
+            warnIfStorageLow(
+                tMs,
+                { phoneStorage(app) },
+                { level, message -> Notifications.lowStorage(app, level == StorageLevel.CRITICAL, message) },
+                { st.insertEvent(tripId, it) },
+            )
         }
     }
 
@@ -791,7 +809,12 @@ class TripService : Service() {
      * `paused` event (so the event belongs to the trip). A trip start that lost to the watch-end stop
      * ([WatchEndGate]) opens nothing: it cancels the recorder, and the session ends as the watch-end asked.
      */
-    private class ServiceSink(private val inner: RoomRecordSink, private val s: Session) : RecordSink by inner {
+    private class ServiceSink(
+        private val inner: RoomRecordSink,
+        private val s: Session,
+        /** Called with each new trip's id and start time; must return at once (it runs on the recorder's thread). */
+        private val onTripStarted: (tripId: Long, tMs: Long) -> Unit,
+    ) : RecordSink by inner {
         private var pausedLogged = false
 
         override fun tripStarted(tMs: Long, report: DiscoveryReport) {
@@ -799,6 +822,7 @@ class TripService : Service() {
             s.tripOpen = true
             s.hadTrip = true
             inner.tripStarted(tMs, report)
+            inner.openTripId()?.let { runCatching { onTripStarted(it, tMs) } }
         }
 
         override fun tripEnded(tMs: Long, reason: String, stats: List<PollStat>) {
