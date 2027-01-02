@@ -1,7 +1,92 @@
 # Fit Logger — handoff (read this first in a new session)
 
-Last updated 2026-12-31: **v0.5.9** (export date selector, fuel estimate × 1.10, see "v0.5.9" below; `VERSION` 0.5.9). Before it, 2026-12-30: **v0.5.8** (cluster temperature now °C, range converted from miles, see "v0.5.8" below; `VERSION` 0.5.8). Before it, 2026-12-29: **v0.5.7** (13 more cluster blocks recorded, new decoded channels, see "v0.5.7" below; `VERSION` 0.5.7). Before it, 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
+Last updated 2027-01-02: **v0.6.0** (Faster recording trial, detailed export, smarter warnings, fault code meanings, backup sharing and storage warning; see "v0.6.0" below; `VERSION` 0.6.0). Before it, 2026-12-31: **v0.5.9** (export date selector, fuel estimate × 1.10, see "v0.5.9" below). Before it, 2026-12-30: **v0.5.8** (cluster temperature now °C, range converted from miles, see "v0.5.8" below; `VERSION` 0.5.8). Before it, 2026-12-29: **v0.5.7** (13 more cluster blocks recorded, new decoded channels, see "v0.5.7" below; `VERSION` 0.5.7). Before it, 2026-12-24: **v0.5.6** (diagnostic events for late starts, see "v0.5.6" below; `VERSION` 0.5.6). Before it the same day: **v0.5.5** (export fix: "Small files for uploading", see "v0.5.5" below; `VERSION` 0.5.5); the owner runs it and its first export is analysed in "First drive data from v0.5.3 and later". Before it, 2026-12-21: **v0.5.4** (Full module scan, to be run later, no hurry; `VERSION` 0.5.4; owner steps `docs/superpowers/v0.5.4-owner-checklist.md`; see "v0.5.4" below, which also has the first scan results from the car). The owner's phone runs **v0.5.3** (more data: phone sensors, battery voltage while cranking, "Listen to the car" bus test, Module scan; `VERSION` 0.5.3; built the same evening with parallel subagents, each piece reviewed, then a final review). The owner asked for it after v0.5.2 was checked; their way back is a v0.5.2 backup on their own storage (uninstall, install v0.5.2, Restore from backup; no DB schema change in v0.5.3, still version 4). Restore only the pre-v0.5.3 backup into v0.5.2: v0.5.2 reads the new scan kinds `modules` / `listen` as a standard Honda scan. Owner steps: `docs/superpowers/v0.5.3-owner-checklist.md`. v0.5.2 (Dashboard rework) and v0.5.1 (Dashboard, lost-link search) are below.
 GitHub billing is still unfixed; CI and releases run because the repository is public. See "Next".
+
+## v0.6.0 (faster recording trial, detailed export, smarter warnings, code meanings, backups; 2027-01-02)
+The owner asked for "all" of the six larger features (2027-01-02). Four needed nothing from them and are in this
+version; two wait for the owner (see the end of this section).
+
+- **How fast the app really records (measured, trip 78, 5,447 s, from the export's OBD Metrics sheet):** FAST readings
+  (rpm, speed, MAF, load, MAP, timing, throttle, pedal, lambda, O2) 2.90 per second; MEDIUM 0.84/s; SLOW 0.07/s;
+  CVT and wheel-speed blocks 0.80/s; phone sensors 1.0/s; GPS 0.89/s; air conditioning, brake pressure, air-fuel ratio
+  about 0.14/s; fuel tank 0.06/s; odometer, range, outside temperature 0.02/s. The export averaged all of it to one
+  row per second.
+- **Where the time goes (module scan transcript, 38,187 requests):** a request takes 52 ms (median). The car's answer
+  is there after 23 ms; the adapter then waits about 32 ms (p10 26, p90 38) for further answers before it gives its
+  prompt. The app itself adds about 1 ms. So about 60 % of every request is the adapter waiting for answers that do
+  not come. The app's Bluetooth read loop polls every 5 ms (`BluetoothSppTransport.POLL_MS`) and is not the cause.
+- **Tried and dropped: "fast core"** (read rpm, speed, MAF, MAP, throttle and pedal every round, the rest of FAST twice
+  a second). In a simulation with the car's real reading list it gave the core +21 % (70 → 85 rpm samples in 30 s) and
+  cost the other FAST readings 26 %: the Honda blocks take half of all time and MEDIUM 15 %, so splitting FAST only
+  moves time around. Not shipped; the code was removed.
+- **Faster recording (Settings, "Faster recording (trial)", off by default; `RecorderConfig.quickReplies`,
+  `record/QuickReplies.kt`). NOT TRIED ON THE CAR.** An ELM327-style adapter accepts one hex digit after a request: the
+  number of reply lines to wait for; it then answers at once instead of waiting. With the switch on, a Mode 01 or Mode
+  22 request is first sent plain; once its reply was one complete positive answer to that request (1 to 15 lines, all
+  from the module addressed), later sends carry that line count (`010C0D...3`, `2226119`). The digit goes to the
+  adapter only; the car is asked exactly the same. `CommandGuard` allows the digit only after a Mode 01 or Mode 22
+  request that passes on its own (`withLineCount`). Safety, checked on every counted reply (`TripRecorder.exchange`):
+  - not one complete positive answer to its own request (cut short, a refusal, a "please wait", another request's
+    late answer): dropped, never stored; the request is asked plain again; the app waits 100 ms; event
+    `quick_reply_dropped`. Three drops: no more counts on that connection (`quick_replies_off`).
+  - right but slower than the request's plain reply by over 25 ms twice in a row: that request stays plain
+    (`quick_reply_slower`, written for the first five requests only). This covers an adapter that counts whole
+    messages instead of lines and so waits out its timeout on multi-line answers.
+  - Every trip with the switch on ends with a `quick_replies` event: requests counted, dropped, gone back to plain,
+    and the average time of a counted and of a plain reply. **That event is how to judge the trial from an export.**
+  With short rounds the Honda block reads pool their time share between rounds (`learningCarryMs`, at most 200 ms)
+  and estimate a read at what reads have taken lately (`blockReadMs`, 10 to 50 ms); with the switch off both are
+  exactly as before. Simulation with the car's reading list and 30 of 50 ms saved per request: rpm 70 → 181 samples
+  in 30 s, block reads 245 → 359, priority blocks still once a second. Real gain unknown until the owner tries it.
+  Whether the MX+ counts lines or messages for multi-line answers is not known; the fallbacks cover both.
+- **Detailed export** (Export screen, "More detail" checkbox, off each time the screen opens): All Readings gets a row
+  per fifth of a second instead of per second (`SecondBinner.bins(binMs = 200)`, `ExportManager.DETAILED_BIN_MS`),
+  time shown with thousandths (`ExcelDateTime(millis = true)`), file names end in `-detail`, the README sheet gets a
+  "Detailed export" row. Works for every trip already recorded. Small files then hold 13,333 s of driving each
+  (`DETAILED_SMALL_FILE_SECONDS`, a third of the normal 40,000): an estimate, no real detailed export has been
+  measured yet. The Full zip is unchanged (its per-trip CSVs always had every reading).
+- **Coolant warning no longer fires in traffic jams.** New summary number `coolant_max_at_speed_c`: the hottest
+  coolant reading once speed had stayed at 40 km/h or more for 120 s (`TripSummarizer.AT_SPEED_*`; summary `VERSION`
+  4 → 5, so the app recalculates stored summaries once after the update). After-trip rule: above 108 °C at any speed,
+  or `coolant_max_at_speed_c` above the median of that figure over the last 30 warm trips + 8 °C (needs 10 such
+  trips). The old rule compared the trip's overall maximum and fired twice on long crawls (96 and 92 °C against
+  83 + 8). Less sensitive than before on trips that never reach 40 km/h for two minutes: there only the 108 °C limit
+  and the live 113 °C alert apply. Warnings already stored are not re-evaluated.
+- **CVT fluid warning (new rule `cvt`):** after trip above 110 °C, live at 120 °C or more for 20 s. Both limits are
+  the app's own, not Honda's: set above the 98 °C this car reaches in slow traffic (95 to 96 °C on motorway climbs).
+  Honda's own limit is not known to us; say so if asked.
+- **Charging warning: unchanged.** It waits for the owner's battery and charging test (the voltage swings 10.1 to
+  16.3 V, and P0685 was pending at two starts on 2026-12-30).
+- **Fault code meanings** (`pids/DtcMeanings.kt`, resource `pids/dtc-meanings.tsv`, 8,567 generic P and U codes from
+  OBDex, https://github.com/foerbsnavi/OBDex commit 143c98a, data CC0 1.0; credit in the new `README.md`). Shown on
+  the Live screen, in the trip detail, in the new-code warning and as a `meaning` column (last) in Codes & Tests.
+  Maker-specific codes (P1, P30–P33, U1/U2) say "no built-in meaning (maker-specific code)". Body and chassis codes
+  (B, C) were left out on purpose: the source is new and their titles could not be cross-checked. A helper compared
+  469 P codes with a second list: differences were wording only.
+- **Backups:** a Share button per backup and "Share this new backup" / "Share latest backup" on the Backups screen
+  (the file already in Downloads goes to the share sheet). **Storage:** at each trip start the free space is checked
+  off the recording thread: LOW under max(1 GB, 2 × database), CRITICAL under max(300 MB, database / 2); a
+  notification, a red card on the Trips and Backups screens, one `low_storage` event.
+- **Google Drive:** the owner has a Drive folder for the app with an "APK" and an "App Exports" subfolder. The Drive
+  connector cannot upload files over about 7 MB (the APK is 23 MB) and cannot bring the 14 MB workbooks into a
+  session, so APKs go by the GitHub link and exports by upload in the chat.
+- Checks: `:obd-core:test :app:testDebugUnitTest :app:assembleDebug` exit 0 (869 tests). Independent review: see the
+  pull request. **Nothing in this version has run on the phone or the car.**
+- **Waiting for the owner:** (1) try Faster recording on a normal drive, then export (normal export is enough; the
+  Events sheet has the `quick_replies` line); (2) the Full module scan, run to the end while parked with the engine
+  running (for battery current and the other computers); (3) a parked switch test to name the unknown dashboard readings and settle `ac_pressure`, `air_fuel_ratio`,
+  `brake_pressure`. **Not ready yet, and not just a list of instructions:** the app's Learning test (Live screen,
+  `app/.../honda/GuidedTest.kt`, 13 groups, about 15 minutes) already walks through A/C, fan, lights, defrost,
+  steering, brake and selector with markers, but the cluster's unknown blocks are read only every 120 s
+  (`ClusterSchedule.RAW_EVERY_MS`, one cluster read per 2 s), far too slowly for 15 to 45 s steps. It needs (a) the
+  cluster blocks read every few seconds while a Learning test runs and (b) new steps for what only the dashboard
+  knows: parking brake, a door, turn signals, hazards, wipers, seat belt. Build that before asking the owner to run
+  it; (4) the battery and charging test result.
+- **More ideas given to the owner on 2027-01-02, none built, none chosen yet:** fault snapshot (freeze frame, mode
+  02), parked battery log, unrecorded-drive detector from the odometer gap, driving events (hard braking), soft-tyre
+  check from wheel speeds, service reminders (oil every 5,000 miles), cost per trip, trip notes, self-tuning fuel
+  estimate.
 
 ## v0.5.9 (export date selector, fuel estimate calibrated, range confirmed; 2026-12-31)
 - **Export screen:** the month list is gone. Three shortcuts (All, Last 7 days, Since last export) and two date
