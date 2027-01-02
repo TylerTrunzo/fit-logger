@@ -141,6 +141,7 @@ fun TripsScreen(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        StorageBanner(resumeTick)
         Text("Trips", style = MaterialTheme.typography.headlineMedium)
         Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export") }
         Button(onClick = onLogFillUp, modifier = Modifier.fillMaxWidth()) { Text("Log fill-up") }
