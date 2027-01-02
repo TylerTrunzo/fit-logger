@@ -1,5 +1,6 @@
 package com.fitlogger.obd.warn
 
+import com.fitlogger.obd.pids.DtcMeanings
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.TripSummary
 import org.junit.jupiter.api.Test
@@ -95,7 +96,16 @@ class WarningRulesTest {
         val prev = PastTrip(summary(), listOf(dtc("dtc_stored", "none")))
         val w = eval(summary(), listOf(dtc("dtc_stored", "P0420")), listOf(prev))
         assertEquals(listOf("dtc"), rules(w))
-        assertTrue(w[0].detail.contains("P0420"), w[0].detail)
+        assertEquals("New trouble code: " + DtcMeanings.label("P0420"), w[0].detail)
+    }
+
+    @Test fun newCodeFromAnotherModuleKeepsItsPrefixAndMeaning() {
+        val prev = PastTrip(summary(), listOf(dtc("dtc_stored", "none")))
+        val w = eval(summary(), listOf(dtc("dtc_stored", "18DAF11D:P0420"), dtc("dtc_stored", "P1456")), listOf(prev))
+        assertEquals(
+            "New trouble code: 18DAF11D:${DtcMeanings.label("P0420")}; P1456: no built-in meaning (maker-specific code)",
+            w[0].detail,
+        )
     }
 
     @Test fun samePendingCodeNotNew() {

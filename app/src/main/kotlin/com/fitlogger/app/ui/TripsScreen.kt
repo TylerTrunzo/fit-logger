@@ -46,6 +46,7 @@ import com.fitlogger.app.data.SummaryJson
 import com.fitlogger.app.data.TripCloser
 import com.fitlogger.app.data.SummaryRefresher
 import com.fitlogger.app.data.WeatherEntity
+import com.fitlogger.obd.pids.DtcMeanings
 import com.fitlogger.obd.export.WorkbookSheets
 import com.fitlogger.obd.fuel.TankEconomy
 import com.fitlogger.obd.fuel.TankResult
@@ -348,6 +349,7 @@ private fun SummaryTable(item: TripItem, imperial: Boolean, onBack: () -> Unit) 
                     Text(key, Modifier.weight(1f), fontSize = 15.sp)
                     Text(value ?: "-", Modifier.weight(1f), fontSize = 15.sp)
                 }
+                if (key == "dtc_codes") DtcMeanings.labelsIn(value.orEmpty()).forEach { Text(it, fontSize = 15.sp) }
             }
         }
     }

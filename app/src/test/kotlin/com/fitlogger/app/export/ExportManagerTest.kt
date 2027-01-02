@@ -1,5 +1,6 @@
 package com.fitlogger.app.export
 
+import com.fitlogger.obd.pids.DtcMeanings
 import com.fitlogger.app.data.FakeTripStore
 import com.fitlogger.app.data.WeatherEntity
 import com.fitlogger.obd.DiscoveryReport
@@ -81,6 +82,21 @@ class ExportManagerTest {
         assertEquals(12_345.0, odo.getRow(1).getCell(1).numericCellValue)
         assertEquals(12_345.0, wb.getSheet("Trip Summary").getRow(1).getCell(6).numericCellValue, "start odometer")
         assertEquals("P0420", wb.getSheet("Codes & Tests").getRow(1).map { it.toString() }.first { it == "P0420" })
+        val codes = wb.getSheet("Codes & Tests")
+        assertEquals(listOf("trip_id", "drive_id", "time_local", "kind", "code", "value", "meaning"), codes.getRow(0).map { it.stringCellValue })
+        assertEquals(DtcMeanings.meaning("P0420"), codes.getRow(1).getCell(6).stringCellValue)
+    }
+
+    @Test fun onlyDtcRowsGetAMeaning() = runBlocking {
+        val id = trip(nov3)
+        store.insertOnce(id, OncePerTripRecord(nov3 + 60, "dtc_pending", "18DAF11D:P0300", "trip_start"))
+        store.insertOnce(id, OncePerTripRecord(nov3 + 70, "readiness", "dtc_count", "1"))
+        store.insertOnce(id, OncePerTripRecord(nov3 + 80, "dtc_stored", "P1456", "trip_start"))
+        val bos = ByteArrayOutputStream()
+        manager.writeWorkbook(bos, 0, Long.MAX_VALUE)
+        val sheet = XSSFWorkbook(ByteArrayInputStream(bos.toByteArray())).getSheet("Codes & Tests")
+        val meanings = (1..sheet.lastRowNum).map { sheet.getRow(it).getCell(6)?.toString().orEmpty() }
+        assertEquals(listOf(DtcMeanings.meaning("P0420"), DtcMeanings.meaning("P0300"), "", ""), meanings)
     }
 
     @Test fun zipHasAllFiles() = runBlocking {
@@ -101,6 +117,9 @@ class ExportManagerTest {
             val wb = XSSFWorkbook(ByteArrayInputStream(entries.getValue("fit-logger.xlsx")))
             assertEquals("README", wb.getSheetName(0))
             assertEquals("sqlite", String(entries.getValue("fit.db")))
+            val codes = String(entries.getValue("codes_and_tests.csv"), Charsets.UTF_8).split("\r\n")
+            assertEquals("trip_id,drive_id,time_utc,time_local,kind,code,value,meaning", codes[0].removePrefix("\uFEFF"))
+            assertTrue(DtcMeanings.meaning("P0420")!! in codes[1], codes[1])
             val summary = String(entries.getValue("trips_summary.csv"), Charsets.UTF_8)
             assertTrue(summary.startsWith("trip_id,drive_id,"), summary)
             assertTrue(summary.contains("\r\n"))

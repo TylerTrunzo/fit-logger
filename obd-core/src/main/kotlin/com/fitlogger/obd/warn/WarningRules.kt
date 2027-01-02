@@ -1,5 +1,6 @@
 package com.fitlogger.obd.warn
 
+import com.fitlogger.obd.pids.DtcMeanings
 import com.fitlogger.obd.pids.Mode06
 import com.fitlogger.obd.record.OncePerTripRecord
 import com.fitlogger.obd.record.TripSummary
@@ -98,7 +99,12 @@ object WarningRules {
         if (previous.none { it.kind in DTC_KINDS }) return null
         val fresh = (dtcCodes(once) - dtcCodes(previous)).sorted()
         if (fresh.isEmpty()) return null
-        return Warning("dtc", false, endMs, null, null, "New trouble code: ${fresh.joinToString(", ")}")
+        // A code from another module is `<header>:<code>`; the meaning belongs to the part after the colon.
+        val named = fresh.joinToString("; ") {
+            val code = it.substringAfterLast(':')
+            it.removeSuffix(code) + DtcMeanings.label(code)
+        }
+        return Warning("dtc", false, endMs, null, null, "New trouble code: $named")
     }
 
     /** TID 0B value per cylinder (index 0..3) from the trip's mode06 reads; null where not read. */
